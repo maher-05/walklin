@@ -1,13 +1,27 @@
 
 from datetime import datetime, timezone
 from enum import Enum
+from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    status,
+)
 from pydantic import BaseModel, Field
 
+from app.core.auth import (
+    PairedClient,
+    get_current_client,
+)
 
-router = APIRouter(prefix="/sessions", tags=["Sessions"])
+
+router = APIRouter(
+    prefix="/sessions",
+    tags=["Sessions"],
+)
 
 
 class SessionStatus(str, Enum):
@@ -17,8 +31,8 @@ class SessionStatus(str, Enum):
 
 class SessionCreate(BaseModel):
     device_id: str = Field(min_length=1)
-    language: str = Field(pattern="^(en|fr)$")
-    source_type: str = "phone"
+    language: Literal["en", "fr"]
+    source_type: Literal["phone"] = "phone"
 
 
 class SessionResponse(BaseModel):
@@ -31,8 +45,23 @@ class SessionResponse(BaseModel):
     ended_at: datetime | None = None
 
 
-# Temporary storage until Zeinab's database is integrated.
+# Temporary in-memory storage.
 sessions: dict[str, SessionResponse] = {}
+
+
+def lookup_session(
+    session_id: str,
+) -> SessionResponse:
+
+    session = sessions.get(session_id)
+
+    if session is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Session not found",
+        )
+
+    return session
 
 
 @router.post(
@@ -40,10 +69,29 @@ sessions: dict[str, SessionResponse] = {}
     response_model=SessionResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_session(data: SessionCreate):
+def create_session(
+    data: SessionCreate,
+    client: Annotated[
+        PairedClient,
+        Depends(get_current_client),
+    ],
+) -> SessionResponse:
+
+    if (
+        client.client_type != "mobile"
+        or client.device_id != data.device_id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Only the paired mobile device "
+                "can create its own session"
+            ),
+        )
+
     session = SessionResponse(
         session_id=str(uuid4()),
-        device_id=data.device_id,
+        device_id=client.device_id,
         language=data.language,
         source_type=data.source_type,
         status=SessionStatus.ACTIVE,
@@ -51,36 +99,66 @@ def create_session(data: SessionCreate):
     )
 
     sessions[session.session_id] = session
+
     return session
 
 
-@router.get("/{session_id}", response_model=SessionResponse)
-def get_session(session_id: str):
-    session = sessions.get(session_id)
+@router.get(
+    "/{session_id}",
+    response_model=SessionResponse,
+)
+def get_session(
+    session_id: str,
+    client: Annotated[
+        PairedClient,
+        Depends(get_current_client),
+    ],
+) -> SessionResponse:
 
-    if session is None:
+    session = lookup_session(session_id)
+
+    if (
+        client.client_type != "dashboard"
+        and session.device_id != client.device_id
+    ):
         raise HTTPException(
-            status_code=404,
-            detail="Session not found",
+            status_code=403,
+            detail="Not allowed to access this session",
         )
 
     return session
 
 
-@router.post("/{session_id}/end", response_model=SessionResponse)
-def end_session(session_id: str):
-    session = sessions.get(session_id)
+@router.post(
+    "/{session_id}/end",
+    response_model=SessionResponse,
+)
+def end_session(
+    session_id: str,
+    client: Annotated[
+        PairedClient,
+        Depends(get_current_client),
+    ],
+) -> SessionResponse:
 
-    if session is None:
+    session = lookup_session(session_id)
+
+    if (
+        client.client_type != "mobile"
+        or session.device_id != client.device_id
+    ):
         raise HTTPException(
-            status_code=404,
-            detail="Session not found",
+            status_code=403,
+            detail=(
+                "Only the owning mobile device "
+                "can end this session"
+            ),
         )
 
-    if session.status == SessionStatus.ENDED:
-        return session
-
-    session.status = SessionStatus.ENDED
-    session.ended_at = datetime.now(timezone.utc)
+    if session.status != SessionStatus.ENDED:
+        session.status = SessionStatus.ENDED
+        session.ended_at = datetime.now(
+            timezone.utc
+        )
 
     return session

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Walklin — Dashboard Viewer Test</title>
+  <style>
+    body { max-width: 760px; margin: 36px auto; padding: 16px;
+           background: #f5f7fa; color: #192431; font-family: Arial, sans-serif; }
+    section { background: white; border: 1px solid #ddd; border-radius: 12px;
+              padding: 18px; margin: 16px 0; }
+    label { display: block; margin-top: 10px; font-weight: 600; }
+    input { width: min(100%, 560px); box-sizing: border-box; padding: 11px;
+            font-size: 16px; margin-top: 6px; }
+    button { padding: 11px 16px; margin: 12px 8px 0 0; cursor: pointer; }
+    video { width: 100%; background: #111; border-radius: 8px; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #edf2f7;
+          padding: 12px; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <h1>Walklin — Live Dashboard Viewer</h1>
+  <p>Temporary localhost test. Start the publisher in another tab first.</p>
+
+  <section>
+    <label for="code">New 6-digit pairing code (from backend terminal)</label>
+    <input id="code" maxlength="6" inputmode="numeric" placeholder="Pairing code">
+    <label for="session">Session ID (copy from publisher Refresh Stats)</label>
+    <input id="session" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+    <button id="connect">Connect Viewer</button>
+    <button id="disconnect" disabled>Disconnect Viewer</button>
+    <p id="status" role="status">Not connected</p>
+  </section>
+
+  <section>
+    <h2>Video received from Walklin backend</h2>
+    <video id="remote" autoplay playsinline muted></video>
+    <p>This is the relayed feed, not a local webcam preview.</p>
+    <button id="stats" disabled>Refresh Publisher Stats</button>
+    <pre id="output">No stats yet.</pre>
+  </section>
+
+  <script>
+    const API = "/api/v1";
+    const codeInput = document.getElementById("code");
+    const sessionInput = document.getElementById("session");
+    const connectButton = document.getElementById("connect");
+    const disconnectButton = document.getElementById("disconnect");
+    const statsButton = document.getElementById("stats");
+    const statusElement = document.getElementById("status");
+    const outputElement = document.getElementById("output");
+    const videoElement = document.getElementById("remote");
+
+    let token = null;
+    let peer = null;
+    let viewerId = null;
+    let sessionId = null;
+
+    function setStatus(value) { statusElement.textContent = value; }
+
+    async function api(path, options = {}) {
+      const headers = { ...options.headers };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const response = await fetch(API + path, { ...options, headers });
+      if (!response.ok) throw new Error(await response.text());
+      if (response.status === 204) return null;
+      return response.json();
+    }
+
+    async function waitForIceGathering(connection) {
+      if (connection.iceGatheringState === "complete") return;
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          connection.removeEventListener("icegatheringstatechange", check);
+          reject(new Error("ICE gathering timed out"));
+        }, 15000);
+        function check() {
+          if (connection.iceGatheringState === "complete") {
+            clearTimeout(timer);
+            connection.removeEventListener("icegatheringstatechange", check);
+            resolve();
+          }
+        }
+        connection.addEventListener("icegatheringstatechange", check);
+        check();
+      });
+    }
+
+    async function connectViewer() {
+      const code = codeInput.value.trim();
+      sessionId = sessionInput.value.trim();
+      if (!/^\d{6}$/.test(code) || !sessionId) {
+        setStatus("Enter a 6-digit code and the publisher's session ID.");
+        return;
+      }
+      connectButton.disabled = true;
+      try {
+        setStatus("Pairing dashboard...");
+        const paired = await api("/pairing/exchange", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pairing_code: code,
+            device_name: "Local Dashboard Test",
+            client_type: "dashboard"
+          })
+        });
+        token = paired.access_token;
+
+        peer = new RTCPeerConnection({ iceServers: [] });
+        peer.addTransceiver("video", { direction: "recvonly" });
+        peer.ontrack = event => {
+          videoElement.srcObject = event.streams[0] || new MediaStream([event.track]);
+          videoElement.play().catch(console.error);
+        };
+        const connection = peer;
+        connection.onconnectionstatechange = () => {
+          setStatus(`Viewer WebRTC: ${connection.connectionState}`);
+        };
+
+        const offer = await peer.createOffer();
+        await peer.setLocalDescription(offer);
+        await waitForIceGathering(peer);
+
+        const answer = await api("/webrtc/offer", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session_id: sessionId,
+            role: "viewer",
+            sdp: peer.localDescription.sdp,
+            type: "offer"
+          })
+        });
+        viewerId = answer.viewer_id;
+        await peer.setRemoteDescription({ type: answer.type, sdp: answer.sdp });
+        disconnectButton.disabled = false;
+        statsButton.disabled = false;
+        setStatus("Viewer negotiated. Waiting for video...");
+      } catch (error) {
+        setStatus("Error: " + error.message);
+        await disconnectViewer(false);
+      }
+    }
+
+    async function refreshStats() {
+      if (!sessionId || !token) return;
+      try {
+        const stats = await api(`/webrtc/sessions/${sessionId}/stats`);
+        outputElement.textContent = JSON.stringify(stats, null, 2);
+      } catch (error) {
+        outputElement.textContent = "Error: " + error.message;
+      }
+    }
+
+    async function disconnectViewer(updateStatus = true) {
+      if (viewerId && token && sessionId) {
+        try {
+          await api(`/webrtc/sessions/${sessionId}/viewers/${viewerId}`, {
+            method: "DELETE"
+          });
+        } catch (error) { console.error("Disconnect request failed", error); }
+      }
+      if (peer) { await peer.close(); peer = null; }
+      videoElement.srcObject = null;
+      token = null;
+      viewerId = null;
+      sessionId = null;
+      connectButton.disabled = false;
+      disconnectButton.disabled = true;
+      statsButton.disabled = true;
+      if (updateStatus) setStatus("Viewer disconnected.");
+    }
+
+    connectButton.addEventListener("click", connectViewer);
+    disconnectButton.addEventListener("click", () => disconnectViewer());
+    statsButton.addEventListener("click", refreshStats);
+  </script>
+</body>
+</html>

@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <title>Walklin WebRTC Test</title>
+
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        max-width: 760px;
+        margin: 40px auto;
+        padding: 20px;
+        background: #f5f7fa;
+        color: #17212b;
+      }
+
+      h1 {
+        margin-bottom: 8px;
+      }
+
+      .panel {
+        background: white;
+        border: 1px solid #ddd;
+        border-radius: 12px;
+        padding: 20px;
+        margin-top: 20px;
+      }
+
+      input,
+      button {
+        padding: 12px;
+        font-size: 16px;
+        margin: 6px 4px 6px 0;
+      }
+
+      button {
+        cursor: pointer;
+      }
+
+      video {
+        width: 100%;
+        max-width: 640px;
+        background: black;
+        border-radius: 8px;
+      }
+
+      pre {
+        padding: 12px;
+        background: #eef2f6;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+
+  <body>
+    <h1>Walklin WebRTC Test</h1>
+    <p>Local development test for the video receiver.</p>
+
+    <div class="panel">
+      <label for="code">Pairing code:</label>
+
+      <input
+        id="code"
+        type="text"
+        inputmode="numeric"
+        maxlength="6"
+        placeholder="6-digit code"
+      />
+
+      <div>
+        <button id="start">Start Streaming</button>
+        <button id="stop" disabled>Stop Streaming</button>
+        <button id="stats" disabled>Refresh Stats</button>
+      </div>
+
+      <p id="status" role="status">Not connected</p>
+    </div>
+
+    <div class="panel">
+      <h2>Local Camera Preview</h2>
+      <video id="preview" autoplay playsinline muted></video>
+    </div>
+
+    <div class="panel">
+      <h2>Backend Statistics</h2>
+      <pre id="output">No stream yet.</pre>
+    </div>
+
+    <script>
+      const API = "/api/v1";
+
+      const codeInput = document.getElementById("code");
+      const startButton = document.getElementById("start");
+      const stopButton = document.getElementById("stop");
+      const statsButton = document.getElementById("stats");
+      const statusElement = document.getElementById("status");
+      const outputElement = document.getElementById("output");
+      const preview = document.getElementById("preview");
+
+      let token = null;
+      let sessionId = null;
+      let peer = null;
+      let localStream = null;
+
+      function setStatus(message) {
+        statusElement.textContent = message;
+      }
+
+      async function request(path, options = {}) {
+        const headers = {
+          ...options.headers,
+        };
+
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+
+        const response = await fetch(API + path, {
+          ...options,
+          headers,
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(JSON.stringify(data));
+        }
+
+        return data;
+      }
+
+      async function waitForIceGathering(connection) {
+        if (connection.iceGatheringState === "complete") {
+          return;
+        }
+
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            connection.removeEventListener(
+              "icegatheringstatechange",
+              checkState,
+            );
+
+            reject(new Error("ICE gathering timed out."));
+          }, 15000);
+
+          function checkState() {
+            if (connection.iceGatheringState === "complete") {
+              clearTimeout(timer);
+
+              connection.removeEventListener(
+                "icegatheringstatechange",
+                checkState,
+              );
+
+              resolve();
+            }
+          }
+
+          connection.addEventListener("icegatheringstatechange", checkState);
+
+          checkState();
+        });
+      }
+
+      async function startStreaming() {
+        const pairingCode = codeInput.value.trim();
+
+        if (!/^\d{6}$/.test(pairingCode)) {
+          setStatus("Enter the 6-digit pairing code.");
+          return;
+        }
+
+        startButton.disabled = true;
+
+        try {
+          setStatus("Opening camera...");
+
+          localStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: 640,
+              height: 480,
+              frameRate: 15,
+            },
+            audio: false,
+          });
+
+          preview.srcObject = localStream;
+
+          setStatus("Pairing with Walklin...");
+
+          const paired = await request("/pairing/exchange", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              pairing_code: pairingCode,
+              device_name: "Browser Test",
+              client_type: "mobile",
+            }),
+          });
+
+          token = paired.access_token;
+
+          const session = await request("/sessions", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              device_id: paired.device_id,
+              language: "en",
+              source_type: "phone",
+            }),
+          });
+
+          sessionId = session.session_id;
+
+          setStatus("Negotiating WebRTC...");
+
+          peer = new RTCPeerConnection({
+            iceServers: [],
+          });
+
+          for (const track of localStream.getTracks()) {
+            peer.addTrack(track, localStream);
+          }
+
+          const offer = await peer.createOffer();
+
+          await peer.setLocalDescription(offer);
+          await waitForIceGathering(peer);
+
+          const answer = await request("/webrtc/offer", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              session_id: sessionId,
+              role: "publisher",
+              sdp: peer.localDescription.sdp,
+              type: "offer",
+            }),
+          });
+
+          await peer.setRemoteDescription(answer);
+
+          stopButton.disabled = false;
+          statsButton.disabled = false;
+
+          setStatus("WebRTC offer accepted. Waiting for video...");
+
+          peer.addEventListener("connectionstatechange", () => {
+            setStatus("WebRTC state: " + peer.connectionState);
+          });
+        } catch (error) {
+          setStatus("Error: " + error.message);
+          await cleanup();
+        }
+      }
+
+      async function refreshStats() {
+        if (!sessionId) {
+          return;
+        }
+
+        try {
+          const stats = await request(`/webrtc/sessions/${sessionId}/stats`);
+
+          outputElement.textContent = JSON.stringify(stats, null, 2);
+        } catch (error) {
+          outputElement.textContent = "Error: " + error.message;
+        }
+      }
+
+      async function cleanup() {
+        if (peer) {
+          await peer.close();
+          peer = null;
+        }
+
+        if (localStream) {
+          localStream.getTracks().forEach((track) => track.stop());
+
+          localStream = null;
+        }
+
+        preview.srcObject = null;
+
+        if (sessionId && token) {
+          try {
+            await request(`/sessions/${sessionId}/end`, {
+              method: "POST",
+            });
+          } catch (error) {
+            console.error(error);
+          }
+        }
+
+        sessionId = null;
+        token = null;
+
+        startButton.disabled = false;
+        stopButton.disabled = true;
+        statsButton.disabled = true;
+      }
+
+      async function stopStreaming() {
+        await refreshStats();
+        await cleanup();
+        setStatus("Streaming stopped.");
+      }
+
+      startButton.addEventListener("click", startStreaming);
+
+      stopButton.addEventListener("click", stopStreaming);
+
+      statsButton.addEventListener("click", refreshStats);
+    </script>
+  </body>
+</html>

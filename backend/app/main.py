@@ -1,7 +1,9 @@
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.api.pairing import (
@@ -10,13 +12,21 @@ from app.api.pairing import (
 from app.api.sessions import (
     router as sessions_router,
 )
+from app.api.webrtc import (
+    router as webrtc_router,
+)
 from app.core.auth import pairing_service
+from app.streaming.manager import stream_manager
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     pairing_service.start()
-    yield
+
+    try:
+        yield
+    finally:
+        await stream_manager.shutdown()
 
 
 app = FastAPI(
@@ -57,5 +67,21 @@ def health_check() -> HealthResponse:
 
 api_router.include_router(pairing_router)
 api_router.include_router(sessions_router)
+api_router.include_router(webrtc_router)
 
 app.include_router(api_router)
+
+
+@app.get(
+    "/dev/webrtc-test",
+    include_in_schema=False,
+)
+def webrtc_test_page():
+
+    html_file = (
+        Path(__file__).parent
+        / "static"
+        / "webrtc_test.html"
+    )
+
+    return FileResponse(html_file)

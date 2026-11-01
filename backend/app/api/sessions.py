@@ -16,6 +16,7 @@ from app.core.auth import (
     PairedClient,
     get_current_client,
 )
+from app.streaming.manager import stream_manager
 
 
 router = APIRouter(
@@ -45,7 +46,6 @@ class SessionResponse(BaseModel):
     ended_at: datetime | None = None
 
 
-# Temporary in-memory storage.
 sessions: dict[str, SessionResponse] = {}
 
 
@@ -133,7 +133,7 @@ def get_session(
     "/{session_id}/end",
     response_model=SessionResponse,
 )
-def end_session(
+async def end_session(
     session_id: str,
     client: Annotated[
         PairedClient,
@@ -157,8 +157,9 @@ def end_session(
 
     if session.status != SessionStatus.ENDED:
         session.status = SessionStatus.ENDED
-        session.ended_at = datetime.now(
-            timezone.utc
-        )
+        session.ended_at = datetime.now(timezone.utc)
+
+    # Stop the actual video connection as well.
+    await stream_manager.close(session_id)
 
     return session

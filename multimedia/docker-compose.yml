@@ -1,0 +1,17 @@
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: walklin-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: walklin
+      POSTGRES_USER: walklin_user
+      POSTGRES_PASSWORD: walklin_dev_password
+    ports:
+     - "5433:5432"
+    volumes:
+      - walklin_postgres_data:/var/lib/postgresql/data
+
+volumes:
+  walklin_postgres_data:

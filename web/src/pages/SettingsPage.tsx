@@ -1,0 +1,61 @@
+
+import type {
+  Language,
+  translations,
+} from '../constants/translations';
+
+type Translation = typeof translations.en | typeof translations.fr;
+
+type SettingsPageProps = {
+  language: Language;
+  onLanguageChange: (language: Language) => void;
+  t: Translation;
+};
+
+export default function SettingsPage({
+  language,
+  onLanguageChange,
+  t,
+}: SettingsPageProps) {
+  return (
+    <div className="page-stack">
+      <section className="content-card">
+        <p className="eyebrow">{t.preferences.toUpperCase()}</p>
+        <h3>{t.settings}</h3>
+        <p>{t.settingsDesc}</p>
+
+        <div className="settings-group">
+          <label htmlFor="dashboard-language">
+            {t.preferredLanguage}
+          </label>
+
+          <select
+            id="dashboard-language"
+            value={language}
+            onChange={(event) =>
+              onLanguageChange(event.target.value as Language)
+            }
+          >
+            <option value="en">English</option>
+            <option value="fr">Français</option>
+          </select>
+
+          <p>{t.savedLocally}</p>
+        </div>
+
+        <button
+          className="secondary-button reset-button"
+          onClick={() => onLanguageChange('en')}
+        >
+          {t.reset}
+        </button>
+      </section>
+
+      <section className="content-card">
+        <p className="eyebrow">{t.privacy.toUpperCase()}</p>
+        <h3>{t.pending}</h3>
+        <p>{t.privacyDesc}</p>
+      </section>
+    </div>
+  );
+}

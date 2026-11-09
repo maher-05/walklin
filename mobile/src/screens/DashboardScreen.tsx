@@ -5,6 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Animated,
+  Modal,
+  TextInput,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -48,6 +52,18 @@ export default function DashboardScreen({
 
   // Current assistant state
   const [state, setState] = useState<AssistantState>('inactive');
+
+  // Local question interface (AI backend is not connected yet)
+  const [questionModalVisible, setQuestionModalVisible] = useState(false);
+  const [questionText, setQuestionText] = useState('');
+  const [submittedQuestions, setSubmittedQuestions] = useState<string[]>([]);
+
+  const submitQuestion = () => {
+    const trimmed = questionText.trim();
+    if (!trimmed) return;
+    setSubmittedQuestions((previous) => [...previous, trimmed]);
+    setQuestionText('');
+  };
 
   // Check and request camera permission
   const [permission, requestPermission] = useCameraPermissions();
@@ -140,6 +156,7 @@ export default function DashboardScreen({
 
   // Get translations for the selected language
   const t = translations[selectedLanguage];
+  const isFrench = String(selectedLanguage).toLowerCase() === 'french' || String(selectedLanguage).toLowerCase() === 'fr';
 
   // Device states
   const cameraOn = permission?.granted ?? false;
@@ -219,11 +236,6 @@ export default function DashboardScreen({
   // Start or stop the assistant
   function handleMainPress() {
     setState(isActive ? 'stopped' : 'starting');
-  }
-
-  // Show a message for features not implemented yet
-  function showComingSoon(feature: string) {
-    Alert.alert(t.comingSoon, `${feature} ${t.futureMessage}`);
   }
 
   // Dashboard layout
@@ -412,7 +424,7 @@ export default function DashboardScreen({
             <ActionCard
               title={t.askQuestion}
               subtitle={t.talk}
-              onPress={() => showComingSoon(t.askQuestion)}
+              onPress={() => setQuestionModalVisible(true)}
             />
 
             <ActionCard
@@ -426,6 +438,72 @@ export default function DashboardScreen({
         {/* App footer */}
         <Text style={styles.footer}>{t.footer}</Text>
       </ScrollView>
+
+      {/* Ask a Question: text interface, ready for future backend integration */}
+      <Modal
+        visible={questionModalVisible}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setQuestionModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.questionOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.questionPanel}>
+            <View style={styles.questionHeader}>
+              <Text style={styles.questionTitle}>{t.askQuestion}</Text>
+              <Pressable
+                onPress={() => setQuestionModalVisible(false)}
+                accessibilityRole="button"
+                accessibilityLabel={isFrench ? 'Fermer' : 'Close'}
+              >
+                <Text style={styles.questionClose}>✕</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.questionHint}>
+              {isFrench
+                ? 'Posez une question. Les réponses IA ne sont pas encore connectées.'
+                : 'Enter a question. AI answers are not connected yet.'}
+            </Text>
+            <ScrollView style={styles.questionHistory} keyboardShouldPersistTaps="handled">
+              {submittedQuestions.map((question, index) => (
+                <View key={index} style={styles.questionEntry}>
+                  <Text style={styles.questionEntryLabel}>
+                    {isFrench ? 'Votre question' : 'Your question'}
+                  </Text>
+                  <Text style={styles.questionEntryText}>{question}</Text>
+                  <Text style={styles.questionPending}>
+                    {isFrench
+                      ? 'Réponse indisponible : serveur IA non connecté.'
+                      : 'Answer unavailable: AI backend not connected.'}
+                  </Text>
+                </View>
+              ))}
+            </ScrollView>
+            <TextInput
+              style={styles.questionInput}
+              value={questionText}
+              onChangeText={setQuestionText}
+              placeholder={isFrench ? 'Écrivez votre question...' : 'Type your question...'}
+              placeholderTextColor={colors.muted}
+              multiline
+              maxLength={500}
+              accessibilityLabel={t.askQuestion}
+            />
+            <Pressable
+              style={[styles.questionSubmit, !questionText.trim() && styles.questionSubmitDisabled]}
+              onPress={submitQuestion}
+              disabled={!questionText.trim()}
+              accessibilityRole="button"
+            >
+              <Text style={styles.questionSubmitText}>
+                {isFrench ? 'Envoyer la question' : 'Submit Question'}
+              </Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
@@ -609,4 +687,55 @@ const styles = StyleSheet.create({
   camera: {
     flex: 1,
   },
+  questionOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.65)',
+  },
+  questionPanel: {
+    backgroundColor: colors.card,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 24,
+    maxHeight: '85%',
+    minHeight: 360,
+  },
+  questionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  questionTitle: { color: colors.text, fontSize: 22, fontWeight: 'bold' },
+  questionClose: { color: colors.text, fontSize: 24, padding: 8 },
+  questionHint: { color: colors.muted, fontSize: 14, marginBottom: 16 },
+  questionHistory: { flexGrow: 0, maxHeight: 260, marginBottom: 12 },
+  questionEntry: {
+    backgroundColor: colors.background,
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 12,
+  },
+  questionEntryLabel: { color: colors.primary, fontWeight: 'bold', marginBottom: 6 },
+  questionEntryText: { color: colors.text, fontSize: 15, marginBottom: 8 },
+  questionPending: { color: colors.muted, fontSize: 12 },
+  questionInput: {
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    color: colors.text,
+    padding: 14,
+    minHeight: 90,
+    textAlignVertical: 'top',
+    marginBottom: 12,
+  },
+  questionSubmit: {
+    backgroundColor: colors.primary,
+    borderRadius: 12,
+    padding: 16,
+    alignItems: 'center',
+  },
+  questionSubmitDisabled: { opacity: 0.4 },
+  questionSubmitText: { color: colors.background, fontWeight: 'bold' },
 });

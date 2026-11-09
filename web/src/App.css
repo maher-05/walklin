@@ -493,3 +493,105 @@
     min-height: 240px;
   }
 }
+
+/* ==========================================
+   Live Session Enhancements
+   ========================================== */
+
+/* Session duration */
+.session-timer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 24px;
+  padding: 16px 20px;
+  background: #0b1220;
+  border: 1px solid #263349;
+  border-radius: 12px;
+}
+
+.session-timer span {
+  color: #9fb0c8;
+  font-size: 14px;
+}
+
+.session-timer strong {
+  color: #36d6c5;
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 1px;
+}
+
+/* Video demo appearance */
+.video-demo-active {
+  border-color: #36d6c5;
+  background: radial-gradient(
+    circle at center,
+    #152e3c 0%,
+    #0b1220 75%
+  );
+}
+
+.video-demo-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 18px;
+  padding: 8px 14px;
+  color: #36d6c5;
+  background: #19343c;
+  border: 1px solid #36d6c5;
+  border-radius: 30px;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.demo-indicator-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #36d6c5;
+}
+
+/* Conversation message header */
+.message-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.message-header time {
+  color: #9fb0c8;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Screen-reader-only announcements */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Smaller screens */
+@media (max-width: 600px) {
+  .session-timer {
+    padding: 14px;
+  }
+
+  .session-timer strong {
+    font-size: 17px;
+  }
+
+  .message-header {
+    flex-wrap: wrap;
+  }
+}

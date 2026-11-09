@@ -75,7 +75,7 @@ export default function App() {
 
         {/* Live session interface */}
         {activePage === 'Live Session' && (
-          <LiveSessionPage t={t} />
+<LiveSessionPage t={t} language={language} />
         )}
 
         {/* Application settings */}

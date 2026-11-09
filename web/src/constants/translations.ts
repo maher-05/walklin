@@ -33,6 +33,8 @@ export const translations = {
     stopDemo: 'Stop Demo Session',
     simulate: 'Simulate Conversation',
     clear: 'Clear Conversation',
+    sessionDuration: 'Session duration',
+    confirmClear: 'Are you sure you want to clear the conversation?',
     conversation: 'Conversation',
     conversationDesc: 'Sample questions and responses appear here in demo mode.',
     noConversation: 'No conversation yet',
@@ -51,6 +53,7 @@ export const translations = {
     footer: 'Walklin Web',
     note: 'No real AI or streaming is active.',
   },
+
   fr: {
     dashboard: 'Tableau de bord',
     live: 'Session en direct',
@@ -82,6 +85,8 @@ export const translations = {
     stopDemo: 'Arrêter la démo',
     simulate: 'Simuler une conversation',
     clear: 'Effacer la conversation',
+    sessionDuration: 'Durée de la session',
+    confirmClear: 'Voulez-vous vraiment effacer la conversation ?',
     conversation: 'Conversation',
     conversationDesc: 'Des échanges simulés apparaissent ici en mode démo.',
     noConversation: 'Aucune conversation',

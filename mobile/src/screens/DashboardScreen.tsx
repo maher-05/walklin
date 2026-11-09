@@ -1,4 +1,3 @@
-
 // React hooks for state, effects, and animation references
 import { useEffect, useRef, useState } from 'react';
 
@@ -13,6 +12,18 @@ import {
   Text,
   View,
 } from 'react-native';
+
+// Camera preview and permission handling
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import {
+  AudioModule,
+  useAudioRecorder,
+  useAudioRecorderState,
+  RecordingPresets,
+  setAudioModeAsync,
+  useAudioPlayer,
+  useAudioPlayerStatus,
+} from 'expo-audio';
 
 // Reusable components
 import ActionCard from '../components/ActionCard';
@@ -38,12 +49,101 @@ export default function DashboardScreen({
   // Current assistant state
   const [state, setState] = useState<AssistantState>('inactive');
 
+  // Check and request camera permission
+  const [permission, requestPermission] = useCameraPermissions();
+
+  // Check and request microphone permission
+  // Store the microphone permission status
+  const [micPermission, setMicPermission] = useState<boolean | null>(null);
+
+  // Create and monitor the audio recorder
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorderState = useAudioRecorderState(audioRecorder);
+
+  // Store the latest recording's file location
+  const [recordingUri, setRecordingUri] = useState<string | null>(null);
+
+  // Create and monitor the audio player
+  const audioPlayer = useAudioPlayer(null);
+  const playerStatus = useAudioPlayerStatus(audioPlayer);
+
+  // Check microphone permission when the screen loads
+  useEffect(() => {
+    const checkMicrophonePermission = async () => {
+      const status = await AudioModule.getRecordingPermissionsAsync();
+      setMicPermission(status.granted);
+    };
+
+    checkMicrophonePermission();
+  }, []);
+
+  // Request microphone permission when needed
+  const requestMicPermission = async () => {
+    const status = await AudioModule.requestRecordingPermissionsAsync();
+    setMicPermission(status.granted);
+  };
+
+  // Start recording audio
+  const startRecording = async () => {
+    try {
+      if (!micPermission) {
+        await requestMicPermission();
+        return;
+      }
+
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      });
+
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
+    } catch (error) {
+      Alert.alert('Recording Error', 'Could not start recording.');
+    }
+  };
+
+  // Stop recording audio
+  const stopRecording = async () => {
+    try {
+      await audioRecorder.stop();
+
+      const uri = audioRecorder.uri;
+      setRecordingUri(uri ?? null);
+
+      if (uri) {
+        audioPlayer.replace(uri);
+      }
+
+      Alert.alert(
+        'Recording Saved',
+        uri ? 'Your recording is ready to play.' : 'Recording location unavailable.'
+      );
+    } catch (error) {
+      Alert.alert('Recording Error', 'Could not stop recording.');
+    }
+  };
+
+  // Play or pause the saved recording
+  const togglePlayback = () => {
+    if (!recordingUri) {
+      Alert.alert('No Recording', 'Record audio first.');
+      return;
+    }
+
+    if (playerStatus.playing) {
+      audioPlayer.pause();
+    } else {
+      audioPlayer.play();
+    }
+  };
+
   // Get translations for the selected language
   const t = translations[selectedLanguage];
 
-  // Temporary device states (hardware integration comes later)
-  const cameraOn = false;
-  const micOn = false;
+  // Device states
+  const cameraOn = permission?.granted ?? false;
+  const micOn = micPermission ?? false;
 
   // Check the assistant's current status
   const isActive = state === 'active';
@@ -213,6 +313,33 @@ export default function DashboardScreen({
             {isActive ? t.stop : isStarting ? t.starting : t.start}
           </Text>
         </Pressable>
+        {/* Live camera preview */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Camera Preview</Text>
+
+          {!permission ? (
+            <Text style={styles.cameraMessage}>
+              Checking camera permission...
+            </Text>
+          ) : !permission.granted ? (
+            <Pressable
+              style={styles.cameraButton}
+              onPress={requestPermission}
+              accessibilityRole="button"
+            >
+              <Text style={styles.cameraButtonText}>
+                Allow Camera Access
+              </Text>
+            </Pressable>
+          ) : (
+            <View style={styles.cameraContainer}>
+              <CameraView
+                style={styles.camera}
+                facing="back"
+              />
+            </View>
+          )}
+        </View>
 
         {/* Camera and microphone status */}
         <View style={styles.section}>
@@ -237,6 +364,44 @@ export default function DashboardScreen({
               notConnectedLabel={t.notConnected}
             />
           </View>
+        </View>
+
+        {/* Microphone recording */}
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Microphone</Text>
+
+          <Text style={styles.cameraMessage}>
+            {recorderState.isRecording
+              ? 'Recording audio...'
+              : 'Microphone ready'}
+          </Text>
+
+          <Pressable
+            style={styles.cameraButton}
+            onPress={
+              recorderState.isRecording
+                ? stopRecording
+                : startRecording
+            }
+            accessibilityRole="button"
+          >
+            <Text style={styles.cameraButtonText}>
+              {recorderState.isRecording
+                ? 'Stop Recording'
+                : 'Start Recording'}
+            </Text>
+          </Pressable>
+          {recordingUri && (
+            <Pressable
+              style={styles.cameraButton}
+              onPress={togglePlayback}
+              accessibilityRole="button"
+            >
+              <Text style={styles.cameraButtonText}>
+                {playerStatus.playing ? 'Pause Playback' : 'Play Recording'}
+              </Text>
+            </Pressable>
+          )}
         </View>
 
         {/* Dashboard quick actions */}
@@ -419,5 +584,29 @@ const styles = StyleSheet.create({
     fontSize: 12,
     textAlign: 'center',
     marginTop: 8,
+  },
+  cameraMessage: {
+    color: colors.muted,
+    fontSize: 14,
+  },
+  cameraButton: {
+    backgroundColor: colors.primary,
+    padding: 16,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  cameraButtonText: {
+    color: colors.background,
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
+  cameraContainer: {
+    height: 240,
+    borderRadius: 16,
+    overflow: 'hidden',
+    backgroundColor: colors.card,
+  },
+  camera: {
+    flex: 1,
   },
 });

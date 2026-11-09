@@ -221,11 +221,3 @@ __marimo__/
 
 # VS Code local settings
 .vscode/
-
-# Downloaded AI model weights
-*.pt
-*.pth
-*.onnx
-
-# Generated inference results
-runs/

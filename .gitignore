@@ -221,3 +221,12 @@ __marimo__/
 
 # VS Code local settings
 .vscode/
+
+# Local secrets and generated model/inference artifacts
+.env
+.env.*
+!.env.example
+*.pt
+*.pth
+*.onnx
+runs/

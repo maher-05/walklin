@@ -4,7 +4,9 @@ export type AssistantState =
   | 'inactive'
   | 'starting'
   | 'active'
-  | 'stopped';
+  | 'stopped'
+  | 'stopping'
+  | 'error';
 
 // Languages currently supported by the app
 export type Language = 'English' | 'French';

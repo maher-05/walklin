@@ -52,6 +52,36 @@ export const translations = {
     reset: 'Reset to English',
     footer: 'Walklin Web',
     note: 'No real AI or streaming is active.',
+    visualHistory: 'VISUAL HISTORY',
+    frameTimeline: 'Frame Timeline',
+    frameTimelineDesc: 'Review simulated frame events during the demo session.',
+    frames: 'frames',
+    frame: 'Frame',
+    noFrames: 'No frames captured yet.',
+    simulatedFrame: 'Simulated frame — no camera image',
+    
+    deviceStatus: 'Device status',
+    connectionManagement: 'CONNECTION MANAGEMENT',
+    phonePairing: 'Phone Pairing',
+    phonePairingDesc:
+      'Prepare to connect your Walklin mobile device to this dashboard.',
+    pairingCode: 'Six-digit pairing code',
+    pairingCodeHelp:
+      'Enter the code provided by the Walklin pairing service.',
+    digits: 'digits',
+    connectPhone: 'Connect Phone',
+    retryPairing: 'Retry Connection',
+    clearCode: 'Clear Code',
+    pairingUnavailable:
+      'The pairing backend is not connected yet. No connection was established.',
+    pairingReady:
+      'Enter a six-digit code to prepare a pairing request.',
+    phoneDevice: 'Walklin Mobile',
+    noPhoneConnected: 'No phone connected',
+    connection: 'Connection',
+    pairingPreviewNote:
+      'Pairing interface preview only. Real pairing requires backend integration.',
+
   },
 
   fr: {
@@ -104,5 +134,35 @@ export const translations = {
     reset: 'Réinitialiser en anglais',
     footer: 'Walklin Web',
     note: 'Aucune IA ni diffusion réelle n’est active.',
+    visualHistory: 'HISTORIQUE VISUEL',
+    frameTimeline: 'Chronologie des images',
+    frameTimelineDesc: 'Consultez les événements visuels simulés pendant la démonstration.',
+    frames: 'images',
+    frame: 'Image',
+    noFrames: 'Aucune image capturée pour le moment.',
+    simulatedFrame: 'Image simulée — aucune image caméra',
+    
+    deviceStatus: 'État des appareils',
+    connectionManagement: 'GESTION DE LA CONNEXION',
+    phonePairing: 'Appairage du téléphone',
+    phonePairingDesc:
+      'Préparez la connexion de votre téléphone Walklin au tableau de bord.',
+    pairingCode: 'Code d’appairage à six chiffres',
+    pairingCodeHelp:
+      'Saisissez le code fourni par le service d’appairage Walklin.',
+    digits: 'chiffres',
+    connectPhone: 'Connecter le téléphone',
+    retryPairing: 'Réessayer la connexion',
+    clearCode: 'Effacer le code',
+    pairingUnavailable:
+      'Le serveur d’appairage n’est pas encore connecté. Aucune connexion établie.',
+    pairingReady:
+      'Saisissez un code à six chiffres pour préparer l’appairage.',
+    phoneDevice: 'Téléphone Walklin',
+    noPhoneConnected: 'Aucun téléphone connecté',
+    connection: 'Connexion',
+    pairingPreviewNote:
+      'Aperçu de l’interface uniquement. L’appairage réel nécessite le serveur.',
+
   },
 } as const;

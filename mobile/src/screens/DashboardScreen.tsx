@@ -39,6 +39,25 @@ import colors from '../constants/colors';
 import translations from '../constants/translations';
 import type { AssistantState, Language } from '../types/assistant';
 import { speak, stopSpeaking } from '../services/speechService';
+import {
+  checkBackend,
+  pairMobile,
+  createSession,
+  endSession,
+  type PairedDevice,
+  type WalklinSession,
+} from '../services/walklinApi';
+
+import {
+  captureCamera,
+  createPublisherConnection,
+  negotiatePublisher,
+} from '../services/webrtcService';
+
+import type {
+  MediaStream,
+  RTCPeerConnection,
+} from 'react-native-webrtc';
 
 type SavedQuestion = { id: string; text: string; createdAt: string };
 const QUESTION_HISTORY_KEY = '@walklin/questionHistory';
@@ -59,6 +78,28 @@ export default function DashboardScreen({
 
   // Current assistant state
   const [state, setState] = useState<AssistantState>('inactive');
+
+  // Backend pairing and connection state
+  const [pairedDevice, setPairedDevice] = useState<PairedDevice | null>(null);
+
+  // The six-digit pairing code entered by the user
+  const [pairingCode, setPairingCode] = useState('');
+
+  // Controls whether the pairing popup is visible
+  const [pairingModalVisible, setPairingModalVisible] = useState(false);
+
+  // Prevents repeated pairing requests
+  const [pairingBusy, setPairingBusy] = useState(false);
+
+  // Stores the current backend session
+  const [activeSession, setActiveSession] = useState<WalklinSession | null>(null);
+
+  // Keep references to the real camera stream and WebRTC connection.
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+
+  // Indicates whether the backend is reachable
+  const [backendOnline, setBackendOnline] = useState(false);
 
   // Local question interface (AI backend is not connected yet)
   const [questionModalVisible, setQuestionModalVisible] = useState(false);
@@ -109,7 +150,7 @@ export default function DashboardScreen({
       await AsyncStorage.setItem(QUESTION_HISTORY_KEY, JSON.stringify(updated));
       setSubmittedQuestions(updated);
       setQuestionText('');
-      const french = String(selectedLanguage).toLowerCase().startsWith('fr');
+      const french = ['fr', 'french'].includes(String(selectedLanguage).toLowerCase());
       if (voiceFeedbackEnabled) {
         await speak(
           french
@@ -127,7 +168,7 @@ export default function DashboardScreen({
   };
 
   const clearQuestionHistory = () => {
-    const french = String(selectedLanguage).toLowerCase().startsWith('fr');
+    const french = ['fr', 'french'].includes(String(selectedLanguage).toLowerCase());
     Alert.alert(
       french ? 'Effacer les questions ?' : 'Clear question history?',
       french ? 'Toutes les questions enregistrées seront supprimées.' : 'All saved questions will be deleted.',
@@ -157,6 +198,57 @@ export default function DashboardScreen({
 
   // Check and request camera permission
   const [permission, requestPermission] = useCameraPermissions();
+
+  // Pair the mobile device with the Walklin backend
+  const handlePairDevice = async () => {
+    const code = pairingCode.trim();
+
+    // Pairing codes must contain exactly six digits
+    if (!/^\d{6}$/.test(code)) {
+      Alert.alert(
+        'Invalid Code',
+        'Please enter a valid six-digit pairing code.'
+      );
+      return;
+    }
+
+    // Prevent multiple requests at the same time
+    if (pairingBusy) return;
+
+    setPairingBusy(true);
+
+    try {
+      // Check that the backend is reachable
+      await checkBackend();
+      setBackendOnline(true);
+
+      // Exchange the pairing code for an access token
+      const device = await pairMobile(code);
+
+      // Save the paired device in React state
+      setPairedDevice(device);
+
+      // Clear the code and close the pairing popup
+      setPairingCode('');
+      setPairingModalVisible(false);
+
+      Alert.alert(
+        'Connected Successfully',
+        'Your phone is now paired with Walklin.'
+      );
+    } catch (error) {
+      console.error('Walklin pairing failed:', error);
+
+      Alert.alert(
+        'Connection Failed',
+        error instanceof Error
+          ? error.message
+          : 'Could not connect to the Walklin backend.'
+      );
+    } finally {
+      setPairingBusy(false);
+    }
+  };
 
   // Check and request microphone permission
   // Store the microphone permission status
@@ -281,17 +373,6 @@ export default function DashboardScreen({
     },
   }[state];
 
-  // Simulate assistant startup
-  useEffect(() => {
-    if (state !== 'starting') return;
-
-    const timer = setTimeout(() => {
-      setState('active');
-    }, 1500);
-
-    return () => clearTimeout(timer);
-  }, [state]);
-
   // Reference used to animate the assistant orb
   const pulse = useRef(new Animated.Value(1)).current;
 
@@ -323,34 +404,166 @@ export default function DashboardScreen({
     return () => animation.stop();
   }, [isOn, pulse]);
 
-  // Start or stop the assistant
+  // Release the camera and close the WebRTC connection.
+  function cleanupWebRTC() {
+    // Stop every camera or microphone track.
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((track) => {
+        track.stop();
+      });
+
+      cameraStreamRef.current = null;
+    }
+
+    // Close the connection to the backend.
+    if (peerConnectionRef.current) {
+      peerConnectionRef.current.close();
+      peerConnectionRef.current = null;
+    }
+
+    console.log('Walklin WebRTC resources cleaned up.');
+  }
+
+  // Start or stop the Walklin session and real camera stream.
   async function handleMainPress() {
-    const isFrench = String(selectedLanguage).toLowerCase().startsWith('fr');
+    const french = ['fr', 'french'].includes(String(selectedLanguage).toLowerCase());
 
-    if (isActive) {
-      setState('stopped');
+    if (state === 'starting') return;
 
-      if (voiceFeedbackEnabled) await speak(
-        isFrench
-          ? 'Assistant Walklin arrêté.'
-          : 'Walklin assistant stopped.',
-        isFrench ? 'french' : 'english'
-      );
-    } else {
+    // STOP: close WebRTC and end the backend session.
+    if (state === 'active') {
+      if (!pairedDevice || !activeSession) {
+        Alert.alert('Session Error', 'No active backend session was found.');
+        return;
+      }
+
       setState('starting');
 
-      if (voiceFeedbackEnabled) await speak(
-        isFrench
-          ? 'Démarrage de l’assistant Walklin.'
-          : 'Starting Walklin assistant.',
-        isFrench ? 'french' : 'english'
+      // Release the camera immediately.
+      cleanupWebRTC();
+
+      try {
+        await endSession(
+          activeSession.session_id,
+          pairedDevice.access_token
+        );
+
+        setActiveSession(null);
+        setState('stopped');
+
+        if (voiceFeedbackEnabled) {
+          await speak(
+            french
+              ? 'Assistant Walklin arrêté.'
+              : 'Walklin assistant stopped.',
+            french ? 'french' : 'english'
+          );
+        }
+      } catch (error) {
+        // The local stream is already stopped.
+        setActiveSession(null);
+        setState('stopped');
+
+        Alert.alert(
+          'Stop Failed',
+          error instanceof Error
+            ? error.message
+            : 'Could not end the backend session.'
+        );
+      }
+
+      return;
+    }
+
+    // START: require pairing first.
+    if (!pairedDevice) {
+      setPairingModalVisible(true);
+      return;
+    }
+
+    setState('starting');
+
+    let session: WalklinSession | null = null;
+
+    try {
+      // 1. Create a real session on Maher's backend.
+      session = await createSession(
+        pairedDevice,
+        french ? 'fr' : 'en'
+      );
+
+    setActiveSession(session);
+
+// Show the session ID so it can be entered in the web dashboard.
+console.log('WALKLIN SESSION ID:', session.session_id);
+
+Alert.alert(
+  'Walklin Session Created',
+  `Session ID:\n${session.session_id}`
+);
+
+// 2. Capture the Samsung phone's rear camera.
+      const stream = await captureCamera();
+      cameraStreamRef.current = stream;
+
+      // 3. Create a WebRTC connection with that camera.
+      const peerConnection = await createPublisherConnection(stream);
+      peerConnectionRef.current = peerConnection;
+
+      // 4. Exchange the SDP offer and answer with the backend.
+      await negotiatePublisher(
+        peerConnection,
+        session.session_id,
+        pairedDevice.access_token
+      );
+
+      // Negotiation succeeded. The media connection may still
+      // need time to establish before video actually flows.
+      setState('active');
+
+      if (voiceFeedbackEnabled) {
+        await speak(
+          french
+            ? 'Assistant Walklin démarré.'
+            : 'Walklin assistant started.',
+          french ? 'french' : 'english'
+        );
+      }
+    } catch (error) {
+      // Release any camera and WebRTC resources.
+      cleanupWebRTC();
+
+      // If the session was created, try to end it.
+      if (session) {
+        try {
+          await endSession(
+            session.session_id,
+            pairedDevice.access_token
+          );
+        } catch (endError) {
+          console.error('Failed to clean up backend session:', endError);
+        }
+      }
+
+      setActiveSession(null);
+      setState('inactive');
+
+      Alert.alert(
+        'Walklin Start Failed',
+        error instanceof Error
+          ? error.message
+          : 'Could not start the camera stream.'
       );
     }
   }
 
+  // Release media resources when the dashboard is removed.
   useEffect(() => {
     return () => {
-      void stopSpeaking();
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
+      peerConnectionRef.current?.close();
+      peerConnectionRef.current = null;
     };
   }, []);
 
@@ -374,10 +587,38 @@ export default function DashboardScreen({
             <Text style={styles.logoName}>Walklin</Text>
           </View>
 
-          <View style={styles.connectionBadge}>
-            <View style={styles.connectionDot} />
-            <Text style={styles.connectionText}>Not connected</Text>
-          </View>
+
+<Pressable
+  style={styles.connectionBadge}
+  onPress={() => {
+    if (pairedDevice) {
+      Alert.alert(
+        'Walklin Connected',
+        'Your phone is paired with the Walklin backend.'
+      );
+    } else {
+      setPairingModalVisible(true);
+    }
+  }}
+  accessibilityRole="button"
+  accessibilityLabel={
+    pairedDevice ? 'Walklin connected' : 'Connect Walklin'
+  }
+>
+  <View
+    style={[
+      styles.connectionDot,
+      pairedDevice && { backgroundColor: colors.primary },
+    ]}
+  />
+
+  <Text style={styles.connectionText}>
+    {pairedDevice
+      ? isFrench ? 'Connecté' : 'Connected'
+      : isFrench ? 'Non connecté' : 'Not connected'}
+  </Text>
+</Pressable>
+
         </View>
 
         {/* Welcome message */}
@@ -466,12 +707,36 @@ export default function DashboardScreen({
             </Pressable>
           ) : (
             <View style={styles.cameraContainer}>
-              <CameraView
-                style={styles.camera}
-                facing="back"
-                accessible={false}
-                importantForAccessibility="no-hide-descendants"
-              />
+              {!isOn ? (
+  <CameraView
+    style={styles.camera}
+    facing="back"
+    accessible={false}
+    importantForAccessibility="no-hide-descendants"
+  />
+) : (
+  <View
+    style={[
+      styles.camera,
+      {
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 20,
+      },
+    ]}
+  >
+    <Text
+      style={{
+        color: colors.text,
+        textAlign: 'center',
+      }}
+    >
+      {isFrench
+        ? 'Caméra réservée à la diffusion en direct.'
+        : 'Camera reserved for live streaming.'}
+    </Text>
+  </View>
+)}
             </View>
           )}
         </View>
@@ -573,6 +838,71 @@ export default function DashboardScreen({
         {/* App footer */}
         <Text style={styles.footer}>{t.footer}</Text>
       </ScrollView>
+
+      {/* Walklin backend pairing popup */}
+      <Modal
+        visible={pairingModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPairingModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.questionOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.questionPanel}>
+            <View style={styles.questionHeader}>
+              <Text style={styles.questionTitle}>
+                {isFrench ? 'Connecter Walklin' : 'Connect Walklin'}
+              </Text>
+
+              <Pressable
+                onPress={() => setPairingModalVisible(false)}
+                accessibilityRole="button"
+                accessibilityLabel={isFrench ? 'Fermer' : 'Close'}
+              >
+                <Text style={styles.questionClose}>✕</Text>
+              </Pressable>
+            </View>
+
+            <Text style={styles.questionHint}>
+              {isFrench
+                ? 'Entrez le code à six chiffres affiché par le serveur Walklin.'
+                : 'Enter the six-digit code displayed by the Walklin server.'}
+            </Text>
+
+            <TextInput
+              style={styles.pairingInput}
+              value={pairingCode}
+              onChangeText={setPairingCode}
+              placeholder="000000"
+              placeholderTextColor={colors.muted}
+              keyboardType="number-pad"
+              maxLength={6}
+              autoFocus
+              editable={!pairingBusy}
+              accessibilityLabel="Six-digit pairing code"
+            />
+
+            <Pressable
+              style={[
+                styles.questionSubmit,
+                (pairingBusy || !/^\d{6}$/.test(pairingCode)) &&
+                  styles.questionSubmitDisabled,
+              ]}
+              onPress={handlePairDevice}
+              disabled={pairingBusy || !/^\d{6}$/.test(pairingCode)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.questionSubmitText}>
+                {pairingBusy
+                  ? isFrench ? 'Connexion...' : 'Connecting...'
+                  : isFrench ? 'Connecter' : 'Connect'}
+              </Text>
+            </Pressable>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       {/* Ask a Question: text interface, ready for future backend integration */}
       <Modal
@@ -963,4 +1293,17 @@ const styles = StyleSheet.create({
   },
   questionSubmitDisabled: { opacity: 0.4 },
   questionSubmitText: { color: colors.background, fontWeight: 'bold' },
+  pairingInput: {
+  backgroundColor: colors.background,
+  borderWidth: 1,
+  borderColor: colors.primary,
+  borderRadius: 12,
+  color: colors.text,
+  fontSize: 26,
+  fontWeight: 'bold',
+  letterSpacing: 8,
+  textAlign: 'center',
+  padding: 16,
+  marginBottom: 20,
+},
 });

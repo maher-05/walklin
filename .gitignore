@@ -228,4 +228,5 @@ __marimo__/
 *.onnx
 
 # Generated inference results
-runs/
+runs/backend/.venv312/
+backend/.venv312/

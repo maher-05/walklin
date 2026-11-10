@@ -73,10 +73,13 @@ export default function App() {
           />
         )}
 
-        {/* Live session interface */}
-        {activePage === 'Live Session' && (
-<LiveSessionPage t={t} language={language} />
-        )}
+{/* Keep the Live Session mounted to preserve its state */}
+<div
+  hidden={activePage !== 'Live Session'}
+  className="live-session-container"
+>
+  <LiveSessionPage t={t} language={language} />
+</div>
 
         {/* Application settings */}
         {activePage === 'Settings' && (

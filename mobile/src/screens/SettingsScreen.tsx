@@ -1,10 +1,10 @@
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import colors from '../constants/colors';
-import { speak } from '../services/speechService';
+import { useEffect, useState } from 'react';
+import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../services/speechService';
 import type { SpeechSpeed } from '../services/speechService';
 import type { Language } from '../types/assistant';
-import { checkFrenchVoices } from '../services/speechService';
 type SettingsScreenProps = {
   onBack: () => void;
   title: string;
@@ -39,6 +39,11 @@ export default function SettingsScreen({
   onSpeechSpeedChange,
 }: SettingsScreenProps) {
   const isFrench = selectedLanguage === 'French';
+  const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
+  useEffect(() => {
+    const unsubscribe = subscribeSpeech(setSpeechStatus);
+    return () => { unsubscribe(); void stopSpeaking(); };
+  }, []);
 
   const testVoice = () => {
     void speak(
@@ -136,10 +141,12 @@ export default function SettingsScreen({
             );
           })}
         </View>
+        {(speechStatus === 'error' || speechStatus === 'unavailable') && <Text style={styles.voiceDescription} accessibilityLiveRegion="polite">
+          {isFrench ? 'Voix indisponible. Installez une voix dans les paramètres de synthèse vocale Android.' : 'Voice unavailable. Install a voice in Android text-to-speech settings.'}
+        </Text>}
         <Pressable
           style={styles.testButton}
           onPress={() => {
-            void checkFrenchVoices();
             void testVoice();
           }}
           accessibilityRole="button"

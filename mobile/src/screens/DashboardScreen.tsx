@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // React Native components
 import {
   Alert,
+  AppState,
   Animated,
   Modal,
   TextInput,
@@ -19,7 +20,7 @@ import {
 } from 'react-native';
 
 // Camera preview and permission handling
-import { CameraView, useCameraPermissions } from 'expo-camera';
+import { useCameraPermissions } from 'expo-camera';
 import {
   AudioModule,
   useAudioRecorder,
@@ -38,8 +39,9 @@ import StatusCard from '../components/StatusCard';
 import colors from '../constants/colors';
 import translations from '../constants/translations';
 import type { AssistantState, Language } from '../types/assistant';
-import { speak, stopSpeaking } from '../services/speechService';
+import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../services/speechService';
 import {
+  ApiError,
   checkBackend,
   pairMobile,
   createSession,
@@ -54,6 +56,7 @@ import {
   negotiatePublisher,
 } from '../services/webrtcService';
 
+import { RTCView } from 'react-native-webrtc';
 import type {
   MediaStream,
   RTCPeerConnection,
@@ -76,6 +79,9 @@ export default function DashboardScreen({
   onOpenSettings,
 }: DashboardScreenProps) {
 
+  const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
+  useEffect(() => subscribeSpeech(setSpeechStatus), []);
+
   // Current assistant state
   const [state, setState] = useState<AssistantState>('inactive');
 
@@ -97,6 +103,15 @@ export default function DashboardScreen({
   // Keep references to the real camera stream and WebRTC connection.
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+
+  const mountedRef = useRef(true);
+  const operationRef = useRef(false);
+  const generationRef = useRef(0);
+  const sessionRef = useRef<{ session: WalklinSession; token: string } | null>(null);
+  const connectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  const recordingBusyRef = useRef(false);
+  const pairingBusyRef = useRef(false);
 
   // Indicates whether the backend is reachable
   const [backendOnline, setBackendOnline] = useState(false);
@@ -213,7 +228,8 @@ export default function DashboardScreen({
     }
 
     // Prevent multiple requests at the same time
-    if (pairingBusy) return;
+    if (pairingBusyRef.current) return;
+    pairingBusyRef.current = true;
 
     setPairingBusy(true);
 
@@ -226,6 +242,7 @@ export default function DashboardScreen({
       const device = await pairMobile(code);
 
       // Save the paired device in React state
+      if (!mountedRef.current) return;
       setPairedDevice(device);
 
       // Clear the code and close the pairing popup
@@ -246,7 +263,8 @@ export default function DashboardScreen({
           : 'Could not connect to the Walklin backend.'
       );
     } finally {
-      setPairingBusy(false);
+      pairingBusyRef.current = false;
+      if (mountedRef.current) setPairingBusy(false);
     }
   };
 
@@ -269,25 +287,33 @@ export default function DashboardScreen({
   useEffect(() => {
     const checkMicrophonePermission = async () => {
       const status = await AudioModule.getRecordingPermissionsAsync();
-      setMicPermission(status.granted);
+      if (mountedRef.current) setMicPermission(status.granted);
     };
 
-    checkMicrophonePermission();
+    void checkMicrophonePermission().catch(() => { if (mountedRef.current) setMicPermission(false); });
   }, []);
 
   // Request microphone permission when needed
   const requestMicPermission = async () => {
     const status = await AudioModule.requestRecordingPermissionsAsync();
     setMicPermission(status.granted);
+    return status.granted;
   };
 
   // Start recording audio
   const startRecording = async () => {
+    if (recordingBusyRef.current || operationRef.current) return;
+    const generation = generationRef.current;
+    recordingBusyRef.current = true;
+    setRecordingBusy(true);
     try {
-      if (!micPermission) {
-        await requestMicPermission();
+      if (!micPermission && !await requestMicPermission()) {
+        Alert.alert(isFrench ? 'Microphone refusé' : 'Microphone denied', isFrench ? 'Autorisez le microphone dans les paramètres Android.' : 'Allow microphone access in Android settings.');
         return;
       }
+      if (!mountedRef.current) return;
+      await stopSpeaking();
+      audioPlayer.pause();
 
       await setAudioModeAsync({
         allowsRecording: true,
@@ -295,14 +321,26 @@ export default function DashboardScreen({
       });
 
       await audioRecorder.prepareToRecordAsync();
-      audioRecorder.record();
+      if (mountedRef.current && generationRef.current === generation) {
+        audioRecorder.record();
+      } else {
+        await audioRecorder.stop().catch(() => {});
+        await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      }
     } catch (error) {
-      Alert.alert('Recording Error', 'Could not start recording.');
+      Alert.alert(isFrench ? 'Erreur audio' : 'Recording error', isFrench ? 'Enregistrement impossible.' : 'Could not start recording.');
+      await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+    } finally {
+      recordingBusyRef.current = false;
+      if (mountedRef.current) setRecordingBusy(false);
     }
   };
 
   // Stop recording audio
   const stopRecording = async () => {
+    if (recordingBusyRef.current) return;
+    recordingBusyRef.current = true;
+    setRecordingBusy(true);
     try {
       await audioRecorder.stop();
 
@@ -314,11 +352,15 @@ export default function DashboardScreen({
       }
 
       Alert.alert(
-        'Recording Saved',
-        uri ? 'Your recording is ready to play.' : 'Recording location unavailable.'
+        isFrench ? 'Enregistrement local' : 'Local recording saved',
+        uri ? (isFrench ? 'Prêt à écouter. Aucun audio envoyé au serveur.' : 'Ready to play. No audio was sent to the server.') : (isFrench ? 'Fichier indisponible.' : 'Recording location unavailable.')
       );
     } catch (error) {
-      Alert.alert('Recording Error', 'Could not stop recording.');
+      Alert.alert(isFrench ? 'Erreur audio' : 'Recording error', isFrench ? 'Arrêt impossible.' : 'Could not stop recording.');
+    } finally {
+      await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      recordingBusyRef.current = false;
+      if (mountedRef.current) setRecordingBusy(false);
     }
   };
 
@@ -341,16 +383,16 @@ export default function DashboardScreen({
   const isFrench = String(selectedLanguage).toLowerCase() === 'french' || String(selectedLanguage).toLowerCase() === 'fr';
 
   // Device states
-  const cameraOn = permission?.granted ?? false;
-  const micOn = micPermission ?? false;
+  const cameraOn = state === 'active';
+  const micOn = recorderState.isRecording;
 
   // Check the assistant's current status
-  const isActive = state === 'active';
-  const isStarting = state === 'starting';
+  const isActive = state === 'active' || (state === 'error' && activeSession !== null);
+  const isStarting = state === 'starting' || state === 'stopping';
   const isOn = isActive || isStarting;
 
   // Information displayed for each assistant state
-  const assistantInfo = {
+  const assistantInfo = recorderState.isRecording ? { symbol: '●', label: isFrench ? 'Enregistrement' : 'Recording', message: isFrench ? 'Audio local, sans reconnaissance vocale.' : 'Local audio; speech recognition unavailable.' } : speechStatus === 'speaking' ? { symbol: '?', label: isFrench ? 'Parole' : 'Speaking', message: isFrench ? 'Annonce vocale en cours.' : 'Speaking an announcement.' } : {
     inactive: {
       symbol: '○',
       label: t.inactive,
@@ -361,6 +403,8 @@ export default function DashboardScreen({
       label: t.starting,
       message: t.preparing,
     },
+    stopping: { symbol: '...', label: isFrench ? 'Arrêt...' : 'Stopping...', message: isFrench ? 'Fermeture de la session.' : 'Ending the session.' },
+    error: { symbol: '!', label: isFrench ? 'Erreur' : 'Error', message: isFrench ? 'Vérifiez la connexion et réessayez.' : 'Check the connection and retry.' },
     active: {
       symbol: '●',
       label: t.active,
@@ -406,6 +450,8 @@ export default function DashboardScreen({
 
   // Release the camera and close the WebRTC connection.
   function cleanupWebRTC() {
+    if (connectionTimerRef.current) clearTimeout(connectionTimerRef.current);
+    connectionTimerRef.current = null;
     // Stop every camera or microphone track.
     if (cameraStreamRef.current) {
       cameraStreamRef.current.getTracks().forEach((track) => {
@@ -417,6 +463,7 @@ export default function DashboardScreen({
 
     // Close the connection to the backend.
     if (peerConnectionRef.current) {
+      peerConnectionRef.current.onconnectionstatechange = null;
       peerConnectionRef.current.close();
       peerConnectionRef.current = null;
     }
@@ -424,148 +471,120 @@ export default function DashboardScreen({
     console.log('Walklin WebRTC resources cleaned up.');
   }
 
-  // Start or stop the Walklin session and real camera stream.
+  // A ref lock prevents duplicate taps before React renders the disabled state.
   async function handleMainPress() {
-    const french = ['fr', 'french'].includes(String(selectedLanguage).toLowerCase());
-
-    if (state === 'starting') return;
-
-    // STOP: close WebRTC and end the backend session.
-    if (state === 'active') {
-      if (!pairedDevice || !activeSession) {
-        Alert.alert('Session Error', 'No active backend session was found.');
+    if (operationRef.current || recordingBusyRef.current) return;
+    operationRef.current = true;
+    const generation = generationRef.current;
+    const current = () => mountedRef.current && generationRef.current === generation;
+    const french = selectedLanguage === 'French';
+    let session: WalklinSession | null = null;
+    try {
+      await stopSpeaking();
+      audioPlayer.pause();
+      if (sessionRef.current) cleanupWebRTC();
+      if (audioRecorder.isRecording) await audioRecorder.stop().catch(() => {});
+      await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      if (!current()) return;
+      // Retain a failed-to-end session so Stop retries rather than creating another.
+      if (sessionRef.current) {
+        setState('stopping');
+        cleanupWebRTC();
+        const pending = sessionRef.current;
+        await endSession(pending.session.session_id, pending.token);
+        if (!current()) return;
+        sessionRef.current = null;
+        setActiveSession(null);
+        setState('stopped');
+        if (voiceFeedbackEnabled) await speak(french ? 'Assistant Walklin arrêté.' : 'Walklin assistant stopped.', french ? 'french' : 'english');
         return;
       }
-
+      if (!pairedDevice) { setPairingModalVisible(true); return; }
       setState('starting');
-
-      // Release the camera immediately.
-      cleanupWebRTC();
-
-      try {
-        await endSession(
-          activeSession.session_id,
-          pairedDevice.access_token
-        );
-
-        setActiveSession(null);
-        setState('stopped');
-
-        if (voiceFeedbackEnabled) {
-          await speak(
-            french
-              ? 'Assistant Walklin arrêté.'
-              : 'Walklin assistant stopped.',
-            french ? 'french' : 'english'
-          );
-        }
-      } catch (error) {
-        // The local stream is already stopped.
-        setActiveSession(null);
-        setState('stopped');
-
-        Alert.alert(
-          'Stop Failed',
-          error instanceof Error
-            ? error.message
-            : 'Could not end the backend session.'
-        );
+      const cameraPermission = permission?.granted ? permission : await requestPermission();
+      if (!cameraPermission.granted) throw new Error(french ? 'Autorisez la caméra dans les paramètres Android.' : 'Allow camera access in Android settings.');
+      if (!current()) return;
+      session = await createSession(pairedDevice, french ? 'fr' : 'en');
+      sessionRef.current = { session, token: pairedDevice.access_token };
+      if (!current()) {
+        await endSession(session.session_id, pairedDevice.access_token);
+        sessionRef.current = null;
+        return;
       }
-
-      return;
-    }
-
-    // START: require pairing first.
-    if (!pairedDevice) {
-      setPairingModalVisible(true);
-      return;
-    }
-
-    setState('starting');
-
-    let session: WalklinSession | null = null;
-
-    try {
-      // 1. Create a real session on Maher's backend.
-      session = await createSession(
-        pairedDevice,
-        french ? 'fr' : 'en'
-      );
-
-    setActiveSession(session);
-
-// Show the session ID so it can be entered in the web dashboard.
-console.log('WALKLIN SESSION ID:', session.session_id);
-
-Alert.alert(
-  'Walklin Session Created',
-  `Session ID:\n${session.session_id}`
-);
-
-// 2. Capture the Samsung phone's rear camera.
+      setActiveSession(session);
       const stream = await captureCamera();
+      if (!current()) { stream.getTracks().forEach(track => track.stop()); return; }
       cameraStreamRef.current = stream;
-
-      // 3. Create a WebRTC connection with that camera.
-      const peerConnection = await createPublisherConnection(stream);
-      peerConnectionRef.current = peerConnection;
-
-      // 4. Exchange the SDP offer and answer with the backend.
-      await negotiatePublisher(
-        peerConnection,
-        session.session_id,
-        pairedDevice.access_token
-      );
-
-      // Negotiation succeeded. The media connection may still
-      // need time to establish before video actually flows.
-      setState('active');
-
-      if (voiceFeedbackEnabled) {
-        await speak(
-          french
-            ? 'Assistant Walklin démarré.'
-            : 'Walklin assistant started.',
-          french ? 'french' : 'english'
-        );
-      }
+      const peer = await createPublisherConnection(stream);
+      if (!current()) { peer.close(); return; }
+      peerConnectionRef.current = peer;
+      let announced = false;
+      const fail = () => {
+        if (!current()) return;
+        cleanupWebRTC();
+        setState('error');
+      };
+      peer.onconnectionstatechange = () => {
+        if (!current()) return;
+        if (peer.connectionState === 'connected') {
+          if (connectionTimerRef.current) clearTimeout(connectionTimerRef.current);
+          connectionTimerRef.current = null;
+          setState('active');
+          if (!announced && voiceFeedbackEnabled && !audioRecorder.isRecording) {
+            announced = true;
+            void speak(french ? 'Diffusion Walklin connectée.' : 'Walklin stream connected.', french ? 'french' : 'english');
+          }
+        } else if (peer.connectionState === 'disconnected') {
+          setState('starting');
+          if (!connectionTimerRef.current) connectionTimerRef.current = setTimeout(fail, 10000);
+        } else if (peer.connectionState === 'failed' || peer.connectionState === 'closed') fail();
+      };
+      connectionTimerRef.current = setTimeout(fail, 60000);
+      await negotiatePublisher(peer, session.session_id, pairedDevice.access_token);
+      if (!current()) return;
+      // Connection events, rather than SDP success, determine the active state.
     } catch (error) {
-      // Release any camera and WebRTC resources.
       cleanupWebRTC();
-
-      // If the session was created, try to end it.
-      if (session) {
+      if (session && pairedDevice) {
         try {
-          await endSession(
-            session.session_id,
-            pairedDevice.access_token
-          );
-        } catch (endError) {
-          console.error('Failed to clean up backend session:', endError);
-        }
+          await endSession(session.session_id, pairedDevice.access_token);
+          sessionRef.current = null;
+        } catch { /* Keep session reference for an explicit Stop retry. */ }
       }
-
-      setActiveSession(null);
-      setState('inactive');
-
-      Alert.alert(
-        'Walklin Start Failed',
-        error instanceof Error
-          ? error.message
-          : 'Could not start the camera stream.'
-      );
-    }
+      if (!current()) return;
+      if (!sessionRef.current) setActiveSession(null);
+      if (error instanceof ApiError && error.status === 401 && !sessionRef.current) setPairedDevice(null);
+      setState('error');
+      Alert.alert(french ? 'Erreur Walklin' : 'Walklin error', error instanceof Error ? error.message : (french ? 'Connexion impossible.' : 'Unable to connect.'));
+    } finally { operationRef.current = false; }
   }
 
-  // Release media resources when the dashboard is removed.
   useEffect(() => {
-    return () => {
-      cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
-      cameraStreamRef.current = null;
-      peerConnectionRef.current?.close();
-      peerConnectionRef.current = null;
+    mountedRef.current = true;
+    const stopLocal = () => {
+      generationRef.current += 1;
+      cleanupWebRTC();
+      void stopSpeaking();
+      audioPlayer.pause();
+      if (audioRecorder.isRecording) void audioRecorder.stop().catch(() => {});
+      void setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      const pending = sessionRef.current;
+      if (pending) void endSession(pending.session.session_id, pending.token).then(() => {
+        if (sessionRef.current !== pending) return;
+        sessionRef.current = null;
+        if (mountedRef.current) { setActiveSession(null); setState('stopped'); }
+      }).catch(() => { if (mountedRef.current) setState('error'); });
+      if (mountedRef.current) setState(pending ? 'stopping' : 'stopped');
     };
-  }, []);
+    const subscription = AppState.addEventListener('change', next => {
+      if (next !== 'active') stopLocal();
+    });
+    return () => {
+      mountedRef.current = false;
+      subscription.remove();
+      stopLocal();
+    };
+  }, [audioPlayer, audioRecorder]);
 
   // Dashboard layout
   return (
@@ -667,10 +686,10 @@ Alert.alert(
             pressed && !isStarting && styles.pressed,
           ]}
           onPress={handleMainPress}
-          disabled={isStarting}
+          disabled={isStarting || recordingBusy}
           accessibilityRole="button"
           accessibilityHint={isFrench ? "Appuyez deux fois pour changer l’état de l’assistant" : "Double tap to change assistant status"}
-          accessibilityState={{ disabled: isStarting }}
+          accessibilityState={{ disabled: isStarting || recordingBusy, busy: isStarting }}
           accessibilityLabel={
             isFrench ? (isActive ? 'Arrêter l’assistant' : 'Démarrer l’assistant') : (isActive ? 'Stop assistant' : 'Start assistant')
           }
@@ -682,16 +701,18 @@ Alert.alert(
               isStarting && styles.startingButtonText,
             ]}
           >
-            {isActive ? t.stop : isStarting ? t.starting : t.start}
+            {isActive ? t.stop : state === 'stopping' ? (isFrench ? 'Arrêt...' : 'Stopping...') : isStarting ? t.starting : t.start}
           </Text>
         </Pressable>
+        {activeSession && <Text selectable style={styles.cameraMessage} accessibilityLabel={isFrench ? 'ID de session' : 'Session ID'}>{activeSession.session_id}</Text>}
+        <Text style={styles.cameraMessage}>{isFrench ? 'Activation Hey Walklin indisponible. Utilisez le bouton Démarrer.' : 'Hey Walklin activation unavailable. Use Start Assistant.'}</Text>
         {/* Live camera preview */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Camera Preview</Text>
+          <Text style={styles.sectionTitle}>{isFrench ? 'Aperçu caméra' : 'Camera preview'}</Text>
 
           {!permission ? (
             <Text style={styles.cameraMessage}>
-              Checking camera permission...
+              {isFrench ? 'Vérification de la caméra...' : 'Checking camera permission...'}
             </Text>
           ) : !permission.granted ? (
             <Pressable
@@ -702,41 +723,16 @@ Alert.alert(
               accessibilityHint={isFrench ? "Ouvre la demande d’autorisation" : "Opens the camera permission request"}
             >
               <Text style={styles.cameraButtonText}>
-                Allow Camera Access
+                {isFrench ? 'Autoriser la caméra' : 'Allow camera access'}
               </Text>
             </Pressable>
           ) : (
             <View style={styles.cameraContainer}>
-              {!isOn ? (
-  <CameraView
-    style={styles.camera}
-    facing="back"
-    accessible={false}
-    importantForAccessibility="no-hide-descendants"
-  />
-) : (
-  <View
-    style={[
-      styles.camera,
-      {
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: 20,
-      },
-    ]}
-  >
-    <Text
-      style={{
-        color: colors.text,
-        textAlign: 'center',
-      }}
-    >
-      {isFrench
-        ? 'Caméra réservée à la diffusion en direct.'
-        : 'Camera reserved for live streaming.'}
-    </Text>
-  </View>
-)}
+              {state === 'active' && cameraStreamRef.current ? (
+                <RTCView style={styles.camera} streamURL={cameraStreamRef.current.toURL()} objectFit="contain" />
+              ) : <View style={[styles.camera, { justifyContent: 'center', padding: 20 }]}>
+                <Text style={styles.cameraMessage}>{isFrench ? 'La caméra démarre avec l’assistant.' : 'The camera starts with the assistant.'}</Text>
+              </View>}
             </View>
           )}
         </View>
@@ -768,24 +764,26 @@ Alert.alert(
 
         {/* Microphone recording */}
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Microphone</Text>
+          <Text style={styles.sectionTitle}>{t.microphone}</Text>
 
           <Text style={styles.cameraMessage} accessibilityLiveRegion="polite">
             {recorderState.isRecording
-              ? 'Recording audio...'
-              : 'Microphone ready'}
+              ? (isFrench ? 'Enregistrement local...' : 'Recording locally...')
+              : (isFrench ? 'Audio local. Reconnaissance vocale indisponible.' : 'Local audio. Speech recognition unavailable.')}
           </Text>
 
           <View style={styles.recordingControls}>
             <Pressable
               style={[styles.recordingButton, recorderState.isRecording && styles.recordingStopButton]}
+              disabled={recordingBusy || isStarting}
+              accessibilityState={{ disabled: recordingBusy || isStarting, busy: recordingBusy }}
               onPress={recorderState.isRecording ? stopRecording : startRecording}
               accessibilityRole="button"
               accessibilityLabel={isFrench ? (recorderState.isRecording ? "Arrêter l’enregistrement" : "Commencer l’enregistrement") : (recorderState.isRecording ? "Stop recording" : "Start recording")}
               accessibilityHint={isFrench ? "Appuyez deux fois pour contrôler le microphone" : "Double tap to start or stop recording"}
             >
               <Text style={styles.recordingButtonText}>
-                {recorderState.isRecording ? 'Stop Recording' : 'Start Recording'}
+                {isFrench ? (recorderState.isRecording ? 'Arrêter l’enregistrement' : 'Enregistrer') : (recorderState.isRecording ? 'Stop Recording' : 'Start Recording')}
               </Text>
             </Pressable>
 
@@ -798,7 +796,7 @@ Alert.alert(
                 accessibilityHint={isFrench ? "Appuyez deux fois pour contrôler la lecture audio" : "Double tap to play or pause your recording"}
               >
                 <Text style={styles.playbackButtonText}>
-                  {playerStatus.playing ? 'Pause Playback' : 'Play Recording'}
+                  {isFrench ? (playerStatus.playing ? 'Pause' : 'Écouter') : (playerStatus.playing ? 'Pause Playback' : 'Play Recording')}
                 </Text>
               </Pressable>
             )}
@@ -835,6 +833,7 @@ Alert.alert(
           </View>
         </View>
 
+        {(speechStatus === 'error' || speechStatus === 'unavailable') && <Text accessibilityLiveRegion="polite" style={styles.cameraMessage}>{isFrench ? 'Voix indisponible. Vérifiez les langues de synthèse vocale Android.' : 'Voice unavailable. Check Android text-to-speech languages.'}</Text>}
         {/* App footer */}
         <Text style={styles.footer}>{t.footer}</Text>
       </ScrollView>
@@ -850,7 +849,7 @@ Alert.alert(
           style={styles.questionOverlay}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <View style={styles.questionPanel}>
+          <View style={styles.questionPanel} accessibilityViewIsModal>
             <View style={styles.questionHeader}>
               <Text style={styles.questionTitle}>
                 {isFrench ? 'Connecter Walklin' : 'Connect Walklin'}
@@ -881,7 +880,7 @@ Alert.alert(
               maxLength={6}
               autoFocus
               editable={!pairingBusy}
-              accessibilityLabel="Six-digit pairing code"
+              accessibilityLabel={isFrench ? 'Code à six chiffres' : 'Six-digit pairing code'}
             />
 
             <Pressable

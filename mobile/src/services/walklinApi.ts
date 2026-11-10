@@ -1,3 +1,5 @@
+import { resolveApiBaseUrl } from './apiConfig';
+
 export type PairedDevice = {
   access_token: string;
   token_type: string;
@@ -21,22 +23,20 @@ export type WebRTCAnswer = {
   viewer_id?: string;
 };
 
-// IMPORTANT: Use your laptop's current Wi-Fi IPv4 address, not localhost.
-// Your phone and laptop must be able to communicate over the network.
-export const API_BASE_URL = 'http://192.168.10.35:8000/api/v1';
+// Resolve lazily so a missing setting is shown as an actionable request error.
+export function getApiBaseUrl(): string {
+  return resolveApiBaseUrl(process.env.EXPO_PUBLIC_API_BASE_URL);
+}
 
 const REQUEST_TIMEOUT_MS = 20000;
 const WEBRTC_TIMEOUT_MS = 35000;
 
-function getErrorMessage(body: unknown): string {
-  if (typeof body === 'string') return body;
-  if (body && typeof body === 'object') {
-    const value = body as Record<string, unknown>;
-    if (typeof value.detail === 'string') return value.detail;
-    if (typeof value.message === 'string') return value.message;
-    if (Array.isArray(value.detail)) return JSON.stringify(value.detail);
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super(`Application Backend request failed (HTTP ${status}).`);
+    this.status = status;
   }
-  return 'The server rejected the request.';
 }
 
 async function apiRequest<T>(
@@ -49,7 +49,7 @@ async function apiRequest<T>(
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(`${API_BASE_URL}${path}`, {
+    const response = await fetch(`${getApiBaseUrl()}${path}`, {
       ...options,
       signal: controller.signal,
       headers: {
@@ -70,7 +70,8 @@ async function apiRequest<T>(
     }
 
     if (!response.ok) {
-      throw new Error(`API error ${response.status}: ${getErrorMessage(data)}`);
+      // Validation bodies may echo submitted credentials. Never surface them.
+      throw new ApiError(response.status);
     }
 
     return data as T;
@@ -79,7 +80,7 @@ async function apiRequest<T>(
       throw new Error(`Walklin backend did not respond within ${Math.round(timeoutMs / 1000)} seconds.`);
     }
     if (error instanceof TypeError) {
-      throw new Error(`Cannot reach Walklin backend at ${API_BASE_URL}. Check the laptop IP, Wi-Fi, server, and firewall.`);
+      throw new Error('Cannot reach the Application Backend. Check configuration, Wi-Fi, server and firewall.');
     }
     throw error;
   } finally {

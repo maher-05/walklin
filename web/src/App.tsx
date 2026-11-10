@@ -20,6 +20,7 @@ import {
 import './App.css';
 
 export default function App() {
+  const [dashboardToken, setDashboardToken] = useState('');
   // Track the currently selected page
   const [activePage, setActivePage] = useState<Page>('Dashboard');
 
@@ -69,6 +70,9 @@ export default function App() {
         {activePage === 'Dashboard' && (
           <DashboardPage
             t={t}
+            language={language}
+            paired={!!dashboardToken}
+            onPaired={setDashboardToken}
             onOpenLiveSession={() => setActivePage('Live Session')}
           />
         )}
@@ -78,7 +82,7 @@ export default function App() {
   hidden={activePage !== 'Live Session'}
   className="live-session-container"
 >
-  <LiveSessionPage t={t} language={language} />
+  <LiveSessionPage t={t} language={language} dashboardToken={dashboardToken} onTokenChange={setDashboardToken} />
 </div>
 
         {/* Application settings */}

@@ -39,6 +39,12 @@ The following features have been implemented and manually tested on the backend:
 - Multimedia persistence, embeddings, search, and retrospective/temporal queries.
 - More robust OCR layout handling, performance optimization, automatic tests, retention/deletion controls, and deployment hardening.
 
+## Mobile/web integration update — November 11, 2026
+
+See [the integration report and setup guide](docs/mobile-web-integration.md) for configuration, automated results, Architecture V2 coordination, and the physical Android/browser checklist. The clients use only the Application Backend. Same-origin Vite development proxying is configured; direct cross-origin FastAPI access still needs Maher's approval of [the proposed CORS patch](docs/maher-cors-proposal.patch).
+
+Synthetic backend video relay has passed automated testing. Physical-phone-to-browser moving video has **not** been verified in this integration pass.
+
 ## Architecture
 
 ```text

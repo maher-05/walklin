@@ -1,5 +1,6 @@
 
-import { useState } from 'react';
+import { request, errorFeedback } from '../services/api';
+import { useEffect, useRef, useState } from 'react';
 import StatusCard from '../components/StatusCard';
 import type { translations } from '../constants/translations';
 
@@ -7,19 +8,27 @@ type Translation = typeof translations.en | typeof translations.fr;
 
 type DashboardPageProps = {
   t: Translation;
+  language: 'en' | 'fr';
+  paired: boolean;
+  onPaired: (token: string) => void;
   onOpenLiveSession: () => void;
 };
 
-type PairingStatus = 'idle' | 'unavailable';
+type PairingStatus = 'idle' | 'unavailable' | 'busy' | 'paired';
 
 export default function DashboardPage({
-  t,
+  t, language, paired, onPaired,
   onOpenLiveSession,
 }: DashboardPageProps) {
   const [pairingCode, setPairingCode] = useState('');
   const [pairingStatus, setPairingStatus] =
     useState<PairingStatus>('idle');
 
+  const [error, setError] = useState('');
+  const busy = useRef(false);
+  const abort = useRef<AbortController | null>(null);
+  useEffect(() => () => abort.current?.abort(), []);
+  const french = language === 'fr';
   const isValidCode = /^\d{6}$/.test(pairingCode);
 
   // Accept only six digits.
@@ -27,19 +36,38 @@ export default function DashboardPage({
     const cleaned = value.replace(/\D/g, '').slice(0, 6);
 
     setPairingCode(cleaned);
+    setError('');
     setPairingStatus('idle');
   };
 
-  // Pairing API integration will be added when the backend is ready.
-  const attemptPairing = () => {
-    if (!isValidCode) return;
-
-    // Do not claim a connection until the backend confirms it.
-    setPairingStatus('unavailable');
+  const attemptPairing = async () => {
+    if (!isValidCode || busy.current) return;
+    busy.current = true;
+    const controller = new AbortController();
+    abort.current = controller;
+    setPairingStatus('busy');
+    setError('');
+    try {
+      const device = await request<{ access_token: string; device_id: string }>('/pairing/exchange', '', {
+        method: 'POST', signal: controller.signal,
+        body: JSON.stringify({ pairing_code: pairingCode, device_name: 'Walklin Web Dashboard', client_type: 'dashboard' }),
+      });
+      if (controller.signal.aborted) return;
+      if (!device?.access_token || !device.device_id) throw new Error('Invalid pairing response');
+      onPaired(device.access_token);
+      setPairingCode('');
+      setPairingStatus('paired');
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setError(errorFeedback(error, french));
+        setPairingStatus('unavailable');
+      }
+    } finally { busy.current = false; }
   };
 
   const clearPairing = () => {
     setPairingCode('');
+    setError('');
     setPairingStatus('idle');
   };
 
@@ -93,8 +121,8 @@ export default function DashboardPage({
         <div className="pairing-heading">
           <div>
             <p className="eyebrow">{t.connectionManagement}</p>
-            <h3>{t.phonePairing}</h3>
-            <p>{t.phonePairingDesc}</p>
+            <h3>{french ? 'Appairage du tableau de bord' : 'Dashboard pairing'}</h3>
+            <p>{french ? 'Authentifiez ce navigateur avec un nouveau code du serveur.' : 'Authenticate this browser with a fresh server pairing code.'}</p>
           </div>
 
           <span className="pairing-status-badge">
@@ -102,7 +130,7 @@ export default function DashboardPage({
               className="pairing-status-dot"
               aria-hidden="true"
             />
-            {t.disconnected}
+            {paired ? (french ? 'Appairé' : 'Paired') : t.disconnected}
           </span>
         </div>
 
@@ -121,6 +149,7 @@ export default function DashboardPage({
               type="text"
               inputMode="numeric"
               autoComplete="one-time-code"
+              disabled={pairingStatus === 'busy'}
               maxLength={6}
               placeholder="000000"
               value={pairingCode}
@@ -141,12 +170,12 @@ export default function DashboardPage({
               <button
                 type="button"
                 className="primary-button"
-                onClick={attemptPairing}
-                disabled={!isValidCode}
+                onClick={() => { void attemptPairing(); }}
+                disabled={!isValidCode || pairingStatus === 'busy'}
               >
                 {pairingStatus === 'unavailable'
                   ? t.retryPairing
-                  : t.connectPhone}
+                  : (french ? 'Appairer le navigateur' : 'Pair browser')}
               </button>
 
               <button
@@ -154,7 +183,7 @@ export default function DashboardPage({
                 className="secondary-button"
                 onClick={clearPairing}
                 disabled={
-                  pairingCode.length === 0 &&
+                  pairingStatus === 'busy' || pairingCode.length === 0 &&
                   pairingStatus === 'idle'
                 }
               >
@@ -171,9 +200,7 @@ export default function DashboardPage({
               role="status"
               aria-live="polite"
             >
-              {pairingStatus === 'unavailable'
-                ? t.pairingUnavailable
-                : t.pairingReady}
+              {error || (pairingStatus === 'busy' ? (french ? 'Connexion...' : 'Connecting...') : paired ? (french ? 'Navigateur appairé. Ouvrez la session en direct.' : 'Browser paired. Open Live Session.') : t.pairingReady)}
             </div>
           </div>
 
@@ -185,8 +212,8 @@ export default function DashboardPage({
               ▣
             </span>
 
-            <h4>{t.phoneDevice}</h4>
-            <p>{t.noPhoneConnected}</p>
+            <h4>{french ? 'Tableau de bord' : 'Dashboard'}</h4>
+            <p>{paired ? (french ? 'Navigateur appairé' : 'Browser paired') : t.disconnected}</p>
 
             <div className="pairing-device-row">
               <span>{t.camera}</span>
@@ -200,13 +227,13 @@ export default function DashboardPage({
 
             <div className="pairing-device-row">
               <span>{t.connection}</span>
-              <strong>{t.offline}</strong>
+              <strong>{paired ? (french ? 'Appairé' : 'Paired') : t.offline}</strong>
             </div>
           </div>
         </div>
 
         <p className="muted-note">
-          {t.pairingPreviewNote}
+          {french ? 'Appairez séparément le téléphone. Le jeton du navigateur reste en mémoire jusqu’au rechargement.' : 'Pair the phone separately. The browser token stays in memory until reload.'}
         </p>
       </section>
 

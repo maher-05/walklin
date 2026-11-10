@@ -57,6 +57,7 @@ async function waitForIceGathering(
       settled = true;
       clearTimeout(timeout);
       peerConnection.removeEventListener('icegatheringstatechange', onChange);
+      peerConnection.removeEventListener('connectionstatechange', onConnectionChange);
       if (error) reject(error);
       else resolve();
     };
@@ -64,13 +65,20 @@ async function waitForIceGathering(
     const onChange = () => {
       if (peerConnection.iceGatheringState === 'complete') finish();
     };
+    const onConnectionChange = () => {
+      if (peerConnection.connectionState === 'closed' || peerConnection.connectionState === 'failed') {
+        finish(new Error('Publisher connection closed during ICE gathering.'));
+      }
+    };
 
     peerConnection.addEventListener('icegatheringstatechange', onChange);
+    peerConnection.addEventListener('connectionstatechange', onConnectionChange);
     timeout = setTimeout(
       () => finish(new Error('ICE gathering timed out. Check the phone network and try again.')),
       timeoutMs
     );
     onChange();
+    onConnectionChange();
   });
 }
 

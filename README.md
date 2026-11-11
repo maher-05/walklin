@@ -1,123 +1,141 @@
-# Walklin — An AI That Describes the World Out Loud
+# Walklin
 
-Walklin is a university prototype of a camera-based visual assistance system. Its goal is to help users understand what a phone camera sees through object detection, text recognition, and, as development continues, spoken interaction and questions about previously observed scenes.
+Walklin is a university prototype for camera-based visual assistance. This
+recovered milestone deliberately contains a stable backend foundation only:
+authenticated pairing, sessions, WebRTC streaming, frame buffering, and
+development test pages.
 
-**Course:** Multimedia Database and Image Processing  
-**University:** Université Antonine  
-**Project deadline:** December 2, 2026  
-**Status:** In development — WebRTC streaming, object detection, and OCR have been tested; the complete mobile-to-database-to-speech experience is not yet integrated.
+It is not a navigation or collision-avoidance system. It must never claim that
+a route or walking path is safe from camera data.
 
-> **Safety:** Walklin is an experimental assistant, not a navigation or collision-avoidance system. Object detections and recognized text can be inaccurate. It must never claim that a route or walking path is safe based on a camera image.
+> **Safety:** Walklin is an experimental visual assistant, not a navigation or collision-avoidance system. Object detections and recognized text may be inaccurate. It must never claim that a route or walking path is safe based on camera images.
 
 ## Team and responsibilities
 
-| Member | Primary responsibility                                                                                                            |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| Maher  | FastAPI backend, pairing/session authentication, WebRTC streaming, AI/vision processing and API integration                       |
-| Mario  | React Native mobile app, React/Vite dashboard, accessibility, mobile text-to-speech and foreground wake-word integration          |
-| Zeinab | PostgreSQL/pgvector multimedia data model, OpenCV frame selection/quality checks, CLIP embeddings, visual/text/temporal retrieval |
+| Member | Primary responsibility                                                                                                                        |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Maher  | FastAPI Application Backend, pairing/authentication, sessions, WebRTC, separate AI Engine, model benchmarking and API integration             |
+| Mario  | React Native mobile app, React/Vite dashboard, accessibility, mobile text-to-speech and foreground wake-word integration                      |
+| Zeinab | PostgreSQL/pgvector multimedia database, OpenCV frame selection, image storage, embeddings, temporal/textual/semantic retrieval and retention |
 
-These are primary ownership areas; integration and testing are shared responsibilities.
+Integration and testing are shared responsibilities.
 
-## Current implementation
+## Current implementation status
 
-The following features have been implemented and manually tested on the backend:
+### Application Backend — Maher
 
-- **FastAPI service** with versioned REST endpoints and interactive Swagger documentation.
-- **Local pairing and authenticated sessions** using short-lived, single-use pairing codes and bearer tokens. The current in-memory pairing/session implementation is for development; it is not a production account or internet-facing security system.
-- **WebRTC camera publishing** from a browser test client to the Python backend.
-- **Live video relay** to a separate browser viewer for validating dashboard reception.
-- **Frame sampling** from the active stream, retaining a small buffer of recent frames for AI processing.
-- **YOLO11 Medium object detection** (`yolo11m.pt`) with object labels, confidence scores and pixel bounding boxes.
-- **PaddleOCR multilingual text recognition** using `PP-OCRv5_mobile_det` and `latin_PP-OCRv5_mobile_rec`, tested on English/French text, an instruction manual, and a product label.
-- **Basic OCR postprocessing** to exclude low-confidence regions from `combined_text` and improve reading order for simple two-column documents. Raw detected lines remain in the response.
+The recovered FastAPI backend includes:
 
-### Still under development
+- Versioned REST endpoints and Swagger documentation.
+- Local pairing, bearer authentication and session management.
+- Session ownership and authorization checks.
+- WebRTC camera publishing and browser viewer relay.
+- Bounded recent-frame buffering and sampling.
+- Development publisher and viewer test pages.
+- Minimal non-AI dependency manifests.
+- Automated backend regression tests.
 
-- Production mobile and dashboard integration, including accessibility and text-to-speech.
-- Voice input, wake-word behavior, and visual question answering.
-- Multimedia persistence, embeddings, search, and retrospective/temporal queries.
-- More robust OCR layout handling, performance optimization, automatic tests, retention/deletion controls, and deployment hardening.
+Pairing and sessions currently use in-memory development state and are not intended for production or public internet deployment.
 
-## Mobile/web integration update — November 11, 2026
+The previous experimental YOLO, PaddleOCR, scene narration, Qwen3-VL and question-routing implementations were intentionally removed from the active backend. The experimental work is preserved separately.
 
-See [the integration report and setup guide](docs/mobile-web-integration.md) for configuration, automated results, Architecture V2 coordination, and the physical Android/browser checklist. The clients use only the Application Backend. Same-origin Vite development proxying is configured; direct cross-origin FastAPI access still needs Maher's approval of [the proposed CORS patch](docs/maher-cors-proposal.patch).
+Model selection and integration into the planned AI Engine remain pending benchmarking.
 
-Synthetic backend video relay has passed automated testing. Physical-phone-to-browser moving video has **not** been verified in this integration pass.
+### Mobile and web integration — Mario
 
-## Architecture
+Mario has implemented:
+
+- React Native mobile application using Expo and TypeScript.
+- React/Vite web dashboard.
+- Mobile and dashboard pairing.
+- Authenticated session creation and termination.
+- Android camera publishing through WebRTC.
+- Browser WebRTC live viewer.
+- Start Assistant and Stop Assistant controls.
+- English/French interface support.
+- Accessibility and permission handling.
+- Environment-based Application Backend URL configuration.
+- Client integration and backend compatibility tests.
+
+Mario reported successful real-time moving video from a physical Samsung phone through FastAPI to the laptop dashboard.
+
+Second-session reconnection still requires final manual verification.
+
+See [Mobile/Web Integration](docs/mobile-web-integration.md) for setup instructions, integration tests and troubleshooting.
+
+The dashboard uses a Vite same-origin development proxy. Direct cross-origin browser requests may require an explicitly configured FastAPI CORS policy.
+
+The optional [CORS proposal](docs/maher-cors-proposal.patch) has not been applied.
+
+### Multimedia Database — Zeinab
+
+The multimedia implementation is being developed separately and includes PostgreSQL/pgvector schema work, frame-processing helpers, local image storage and persistence utilities.
+
+Full Application Backend integration, embedding model selection, semantic retrieval and retention behavior still require coordinated verification.
+
+### Planned Architecture V2
+
+The project is evolving toward:
+
+- Application Backend: authentication, sessions, WebRTC, public APIs and orchestration.
+- AI Engine Backend: independent inference service for OCR, detection, speech recognition and visual reasoning.
+- Multimedia layer: Zeinab's PostgreSQL/pgvector, frame selection, embeddings, storage and retrieval.
+- Walklin Bench: reproducible model and pipeline comparisons.
+- Docker Compose: incremental and optional development integration.
+
+Mobile and dashboard clients communicate only with the Application Backend.
+
+## Current architecture
 
 ```text
-Phone app / browser test publisher
-             |
-             | WebRTC video
-             v
-       FastAPI backend
-             |
-     Stream management
-       /           \
-      v             v
-Live viewer      Sampled frames
- / dashboard       /       \
-                 v         v
-              YOLO11    PaddleOCR
-                 \         /
-                  v       v
-               JSON metadata
-                     |
-             Future multimedia DB,
-             retrieval and speech layer
+Phone/browser publisher --WebRTC--> FastAPI backend --WebRTC--> viewer page
+                                      |
+                                      +--> recent sampled-frame buffer
 ```
 
-YOLO and OCR run on demand against recent sampled frames. Slow model inference is dispatched outside the FastAPI event loop; it can still compete for CPU resources. The current frame buffer is optimized for testing rather than small-print document capture.
+The backend keeps in-memory pairing credentials, sessions, and stream state for
+local development. The publisher can send one video stream per session, and up
+to three viewers can relay it. Recent frames are sampled at most once per second,
+downscaled to no more than 640x480, and held only in a five-frame memory buffer.
 
-## Technology stack
+## Implemented backend features
 
-- **Backend:** Python 3.11, FastAPI, Uvicorn, aiortc, PyAV, NumPy
-- **Object detection:** Ultralytics YOLO11 Medium, PyTorch (CPU tested)
-- **OCR:** PaddlePaddle 3.2.0, PaddleOCR 3.x, CPU inference
-- **Mobile (in progress):** React Native
-- **Dashboard (in progress):** React + Vite
-- **Multimedia layer (in progress):** PostgreSQL, pgvector, OpenCV, OpenCLIP
+- FastAPI health and Swagger endpoints.
+- Six-digit, single-use pairing codes and bearer-token authentication.
+- Mobile-owned session creation and termination.
+- Dashboard access to paired sessions.
+- Authenticated WebRTC publisher/viewer signaling and stream statistics.
+- Development-only publisher and viewer pages.
 
-Ultralytics and other model/tool licenses must be reviewed before redistribution or commercial use. Model weights may require a download on first use.
+## Intentionally absent AI features
 
-## Development setup — Windows / PowerShell
+YOLO, PaddleOCR, scene narration, question routing, Ollama/Qwen3-VL, Gemini,
+cloud consent handling, embeddings, database retrieval, and model downloads are
+not part of this recovered backend. Model selection is pending. No vision API
+routes are currently registered.
 
-The backend has been tested locally with **Python 3.11**. Open a terminal at the repository root.
+The future design will keep API handlers independent of model packages, with
+providers introduced behind small interfaces after the non-AI backend and test
+baseline are stable.
 
-### 1. Create and activate a virtual environment
+## Windows / PowerShell setup
+
+Python 3.11 is the supported development version.
 
 ```powershell
 cd backend
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python --version
-```
-
-If a valid `backend/.venv` already exists, activate it instead of recreating it.
-
-### 2. Install backend dependencies
-
-The repository contains `backend/requirements-lock.txt`, generated from the working Windows virtual environment with `pip freeze`. It is a **platform-specific environment snapshot**, not yet a tested cross-platform lockfile.
-
-```powershell
 python -m pip install --upgrade pip
-python -m pip install -r requirements-lock.txt
-python -m pip check
+python -m pip install -r requirements-dev.txt
 ```
 
-PaddlePaddle CPU and PyTorch CPU wheels can have platform/index-specific installation requirements. If the lockfile installation fails, match Python 3.11 and the appropriate official CPU wheel source rather than silently switching to unrelated versions. The existing development machine installed PaddlePaddle CPU with:
+The runtime dependencies are intentionally limited to FastAPI/Uvicorn, WebRTC
+support, and NumPy. They do not include AI frameworks or model providers.
 
-```powershell
-python -m pip install paddlepaddle==3.2.0 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
-```
+## Run the backend
 
-Do not commit `.venv`, generated model weights, credentials, or downloaded model caches.
-
-### 3. Start the backend
-
-From the `backend` directory, with the virtual environment activated:
+From `walklin/backend` with the virtual environment activated:
 
 ```powershell
 python -m uvicorn app.main:app --reload
@@ -125,123 +143,50 @@ python -m uvicorn app.main:app --reload
 
 Useful local URLs:
 
-- Health check: `http://127.0.0.1:8000/api/v1/health`
-- Swagger API: `http://127.0.0.1:8000/docs`
-- Development camera publisher: `http://127.0.0.1:8000/dev/webrtc-test`
+- Health: `http://127.0.0.1:8000/api/v1/health`
+- Swagger: `http://127.0.0.1:8000/docs`
+- Publisher test page: `http://127.0.0.1:8000/dev/webrtc-test`
+- Viewer test page: `http://127.0.0.1:8000/api/v1/webrtc/viewer-test`
 
-The development test pages are **not** the final mobile app or dashboard. Additional viewer test routes, when enabled in the backend, are only for relay debugging.
+## Run automated tests
 
-### 4. Pair a client and start a camera session
-
-1. Locate the current pairing code in the FastAPI terminal. Codes are single use and expire.
-2. Open the development camera page, pair as the publisher, allow camera access and start a session.
-3. Keep the camera streaming. Confirm that the frame counters increase and copy the current `session_id`.
-4. In Swagger, use `POST /api/v1/pairing/exchange` with a **new** pairing code to obtain a dashboard bearer token, and click **Authorize**.
-5. Use the active session ID with the vision endpoints below.
-
-A backend restart clears the current in-memory sessions and pairing credentials. After changing Python files with `--reload`, reconnect and pair again.
-
-## Vision API
-
-Both endpoints require an authenticated client and an **active** session with a recent sampled frame. Test them using Swagger after pairing.
-
-| Method | Endpoint                                      | Purpose                                        |
-| ------ | --------------------------------------------- | ---------------------------------------------- |
-| `POST` | `/api/v1/vision/sessions/{session_id}/detect` | Detect objects in a recent video frame         |
-| `POST` | `/api/v1/vision/sessions/{session_id}/ocr`    | Recognize visible text in a recent video frame |
-
-### Object detection response
-
-YOLO11 Medium returns metadata including:
-
-```json
-{
-  "session_id": "<active-session-id>",
-  "captured_at": "2026-11-01T16:00:00Z",
-  "model": "yolo11m.pt",
-  "inference_ms": 1100.0,
-  "image_width": 640,
-  "image_height": 480,
-  "objects": [
-    { "label": "person", "confidence": 0.92, "bbox_xyxy": [80, 120, 560, 470] }
-  ]
-}
-```
-
-The sample values are illustrative. Confidence scores are **model scores, not a guarantee of correctness**. The detector recognizes a limited set of pretrained categories and may produce false positives.
-
-### OCR response
-
-PaddleOCR returns line-level text and a best-effort reading-order string:
-
-```json
-{
-  "session_id": "<active-session-id>",
-  "captured_at": "2026-11-01T16:00:00Z",
-  "detection_model": "PP-OCRv5_mobile_det",
-  "recognition_model": "latin_PP-OCRv5_mobile_rec",
-  "inference_ms": 1500.0,
-  "image_width": 640,
-  "image_height": 480,
-  "lines": [
-    {
-      "text": "BIBLIOTHÈQUE",
-      "confidence": 0.99,
-      "bbox_xyxy": [90, 80, 370, 125]
-    }
-  ],
-  "combined_text": "BIBLIOTHÈQUE"
-}
-```
-
-`lines` keeps the extracted OCR predictions, while `combined_text` applies confidence filtering and a simple positional reading-order heuristic. The latter is **not a complete document-layout engine**, and text may be misread even at high confidence.
-
-### Current CPU performance observations
-
-Measured on one development laptop; these are not latency guarantees:
-
-| Task                                        | Observed approximate warm inference |
-| ------------------------------------------- | ----------------------------------- |
-| YOLO11 Medium, single frame                 | ~1.1–1.2 seconds                    |
-| Optimized OCR, simple synthetic image       | ~0.52 seconds                       |
-| OCR, product packaging through webcam       | ~1.4–1.5 seconds                    |
-| OCR, dense two-column manual through webcam | ~7–15 seconds                       |
-
-First requests may be slower because models initialize or download. Detailed OCR can also be limited by image resolution, motion blur, lighting, and document layout.
-
-## Manual tests
-
-From the `backend` directory:
+From `walklin/backend`:
 
 ```powershell
-python tests/manual/test_ocr.py
+python -m pytest
 ```
 
-This creates a temporary image with English and French text, runs PaddleOCR several times, and prints initialization and inference timings. The test currently uses a Windows Arial font path.
+The tests use FastAPI's in-process test client and mocks. They do not need a
+camera, mobile device, database, GPU, AI weights, Ollama server, Gemini key, or
+external AI service.
 
-For end-to-end video testing, start the backend, pair the development WebRTC publisher, and use `/docs` to call the object detection and OCR endpoints while the webcam is streaming.
+## Current API
 
-The `app/static/` HTML pages are temporary developer test interfaces; they are not intended to ship as a user-facing feature.
+| Method   | Endpoint                                                   | Purpose                                    |
+| -------- | ---------------------------------------------------------- | ------------------------------------------ |
+| `GET`    | `/api/v1/health`                                           | Backend health status                      |
+| `POST`   | `/api/v1/pairing/exchange`                                 | Exchange a pairing code for a bearer token |
+| `POST`   | `/api/v1/sessions`                                         | Create a mobile-owned session              |
+| `GET`    | `/api/v1/sessions/{session_id}`                            | Read an authorized session                 |
+| `POST`   | `/api/v1/sessions/{session_id}/end`                        | End a mobile-owned session                 |
+| `POST`   | `/api/v1/webrtc/offer`                                     | Submit publisher or viewer signaling offer |
+| `GET`    | `/api/v1/webrtc/sessions/{session_id}/stats`               | Read authorized stream stats               |
+| `DELETE` | `/api/v1/webrtc/sessions/{session_id}/viewers/{viewer_id}` | Disconnect an authorized viewer            |
 
-## Privacy, security, and accessibility
+## WebRTC limitations
 
-- The current implementation is **local-development-first**. Do not expose pairing, camera, or vision routes publicly without stronger authentication, authorization, transport encryption, and configuration review.
-- Frames and recognized content can contain personal or sensitive information. Database storage, a 24-hour default retention policy, and manual deletion are planned but must not be described as implemented until tested.
-- Detection output is assistive context only. Never use it to make definitive safety or obstacle-clearance claims.
-- The final user experience should support accessible controls, spoken output, explicit consent for any optional cloud processing, and English/French interaction.
+This is a local-development prototype. Pairing state, tokens, sessions, and
+stream state are in memory and are lost on restart. The signaling implementation
+uses no configured ICE servers, so it is suitable for local testing rather than
+internet deployment. The test pages are developer tools, not final mobile or
+dashboard interfaces.
 
-## Collaboration and branches
+## Team scope
 
-We use **GitHub Desktop** for everyday Git operations.
+- Maher: backend, authentication, WebRTC, stream processing, future AI integration.
+- Mario: React Native mobile app, dashboard, accessibility, speech interaction.
+- Zeinab: multimedia database, frame-quality work, embeddings, and retrieval.
 
-- `main` — stable reviewed milestone/demo branch (two required approvals configured where repository enforcement is supported).
-- `develop` — shared integration branch.
-- `feature/maher-backend-ai` — backend and AI work.
-- `feature/mario-mobile-web` — mobile and dashboard work.
-- `feature/zeinab-multimedia` — multimedia database and image processing work.
-
-Work on your feature branch, test it, commit, and merge into `develop` for integration. Keep `main` reserved for stable, reviewed work. Avoid committing local settings, `.env` files, tokens, caches, Python environments, or model weights.
-
-## Development notes
-
-This README describes the implementation as of **November 1, 2026**. Update it when an endpoint, model, setup requirement, or integration status changes. The source code and `/docs` are the reference for the latest API parameter schemas.
+Do not add model providers, database implementations, or cloud inference to
+this recovered baseline until the architecture and benchmark decisions are
+approved.

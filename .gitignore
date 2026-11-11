@@ -222,11 +222,17 @@ __marimo__/
 # VS Code local settings
 .vscode/
 
-# Downloaded AI model weights
+# Local secrets and generated model/inference artifacts
+.env
+.env.*
+!.env.example
 *.pt
 *.pth
 *.onnx
 
 # Generated inference results
-runs/backend/.venv312/
+runs/
+
+# Mario's Python virtual environment
 backend/.venv312/
+

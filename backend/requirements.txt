@@ -1,0 +1,5 @@
+# Recovered non-AI FastAPI backend runtime dependencies (Python 3.11+).
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.29,<1.0
+aiortc>=1.9,<2.0
+numpy>=1.26,<3.0

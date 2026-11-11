@@ -8,6 +8,83 @@ development test pages.
 It is not a navigation or collision-avoidance system. It must never claim that
 a route or walking path is safe from camera data.
 
+> **Safety:** Walklin is an experimental visual assistant, not a navigation or collision-avoidance system. Object detections and recognized text may be inaccurate. It must never claim that a route or walking path is safe based on camera images.
+
+## Team and responsibilities
+
+| Member | Primary responsibility                                                                                                                        |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Maher  | FastAPI Application Backend, pairing/authentication, sessions, WebRTC, separate AI Engine, model benchmarking and API integration             |
+| Mario  | React Native mobile app, React/Vite dashboard, accessibility, mobile text-to-speech and foreground wake-word integration                      |
+| Zeinab | PostgreSQL/pgvector multimedia database, OpenCV frame selection, image storage, embeddings, temporal/textual/semantic retrieval and retention |
+
+Integration and testing are shared responsibilities.
+
+## Current implementation status
+
+### Application Backend — Maher
+
+The recovered FastAPI backend includes:
+
+- Versioned REST endpoints and Swagger documentation.
+- Local pairing, bearer authentication and session management.
+- Session ownership and authorization checks.
+- WebRTC camera publishing and browser viewer relay.
+- Bounded recent-frame buffering and sampling.
+- Development publisher and viewer test pages.
+- Minimal non-AI dependency manifests.
+- Automated backend regression tests.
+
+Pairing and sessions currently use in-memory development state and are not intended for production or public internet deployment.
+
+The previous experimental YOLO, PaddleOCR, scene narration, Qwen3-VL and question-routing implementations were intentionally removed from the active backend. The experimental work is preserved separately.
+
+Model selection and integration into the planned AI Engine remain pending benchmarking.
+
+### Mobile and web integration — Mario
+
+Mario has implemented:
+
+- React Native mobile application using Expo and TypeScript.
+- React/Vite web dashboard.
+- Mobile and dashboard pairing.
+- Authenticated session creation and termination.
+- Android camera publishing through WebRTC.
+- Browser WebRTC live viewer.
+- Start Assistant and Stop Assistant controls.
+- English/French interface support.
+- Accessibility and permission handling.
+- Environment-based Application Backend URL configuration.
+- Client integration and backend compatibility tests.
+
+Mario reported successful real-time moving video from a physical Samsung phone through FastAPI to the laptop dashboard.
+
+Second-session reconnection still requires final manual verification.
+
+See [Mobile/Web Integration](docs/mobile-web-integration.md) for setup instructions, integration tests and troubleshooting.
+
+The dashboard uses a Vite same-origin development proxy. Direct cross-origin browser requests may require an explicitly configured FastAPI CORS policy.
+
+The optional [CORS proposal](docs/maher-cors-proposal.patch) has not been applied.
+
+### Multimedia Database — Zeinab
+
+The multimedia implementation is being developed separately and includes PostgreSQL/pgvector schema work, frame-processing helpers, local image storage and persistence utilities.
+
+Full Application Backend integration, embedding model selection, semantic retrieval and retention behavior still require coordinated verification.
+
+### Planned Architecture V2
+
+The project is evolving toward:
+
+- Application Backend: authentication, sessions, WebRTC, public APIs and orchestration.
+- AI Engine Backend: independent inference service for OCR, detection, speech recognition and visual reasoning.
+- Multimedia layer: Zeinab's PostgreSQL/pgvector, frame selection, embeddings, storage and retrieval.
+- Walklin Bench: reproducible model and pipeline comparisons.
+- Docker Compose: incremental and optional development integration.
+
+Mobile and dashboard clients communicate only with the Application Backend.
+
 ## Current architecture
 
 ```text
@@ -85,16 +162,16 @@ external AI service.
 
 ## Current API
 
-| Method | Endpoint | Purpose |
-| --- | --- | --- |
-| `GET` | `/api/v1/health` | Backend health status |
-| `POST` | `/api/v1/pairing/exchange` | Exchange a pairing code for a bearer token |
-| `POST` | `/api/v1/sessions` | Create a mobile-owned session |
-| `GET` | `/api/v1/sessions/{session_id}` | Read an authorized session |
-| `POST` | `/api/v1/sessions/{session_id}/end` | End a mobile-owned session |
-| `POST` | `/api/v1/webrtc/offer` | Submit publisher or viewer signaling offer |
-| `GET` | `/api/v1/webrtc/sessions/{session_id}/stats` | Read authorized stream stats |
-| `DELETE` | `/api/v1/webrtc/sessions/{session_id}/viewers/{viewer_id}` | Disconnect an authorized viewer |
+| Method   | Endpoint                                                   | Purpose                                    |
+| -------- | ---------------------------------------------------------- | ------------------------------------------ |
+| `GET`    | `/api/v1/health`                                           | Backend health status                      |
+| `POST`   | `/api/v1/pairing/exchange`                                 | Exchange a pairing code for a bearer token |
+| `POST`   | `/api/v1/sessions`                                         | Create a mobile-owned session              |
+| `GET`    | `/api/v1/sessions/{session_id}`                            | Read an authorized session                 |
+| `POST`   | `/api/v1/sessions/{session_id}/end`                        | End a mobile-owned session                 |
+| `POST`   | `/api/v1/webrtc/offer`                                     | Submit publisher or viewer signaling offer |
+| `GET`    | `/api/v1/webrtc/sessions/{session_id}/stats`               | Read authorized stream stats               |
+| `DELETE` | `/api/v1/webrtc/sessions/{session_id}/viewers/{viewer_id}` | Disconnect an authorized viewer            |
 
 ## WebRTC limitations
 

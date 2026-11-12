@@ -6,6 +6,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Protocol
 from uuid import uuid4
 
 import numpy as np
@@ -21,6 +22,19 @@ from fastapi import HTTPException
 
 
 logger = logging.getLogger("walklin.streaming")
+
+
+class FrameSubscriber(Protocol):
+    """Optional non-blocking consumer for already-sampled frames."""
+
+    def submit_sample(
+        self,
+        session_id: str,
+        captured_at: datetime,
+        image_bgr: np.ndarray,
+    ) -> bool: ...
+
+    async def end_session(self, session_id: str) -> None: ...
 
 
 @dataclass
@@ -68,6 +82,14 @@ class StreamManager:
 
     def __init__(self) -> None:
         self._streams: dict[str, StreamState] = {}
+        self._frame_subscriber: FrameSubscriber | None = None
+
+    def set_frame_subscriber(
+        self,
+        subscriber: FrameSubscriber | None,
+    ) -> None:
+        """Attach an optional sampled-frame hook without changing relay flow."""
+        self._frame_subscriber = subscriber
 
     def register(
         self,
@@ -233,14 +255,25 @@ class StreamManager:
                     format="bgr24",
                 )
 
-                state.samples.append(
-                    SampledFrame(
-                        captured_at=captured_at,
-                        image_bgr=resized.to_ndarray().copy(),
-                    )
+                sample = SampledFrame(
+                    captured_at=captured_at,
+                    image_bgr=resized.to_ndarray().copy(),
                 )
+                state.samples.append(sample)
 
                 state.frames_sampled += 1
+
+                # This must never await image processing or persistence.
+                subscriber = self._frame_subscriber
+                if subscriber is not None:
+                    try:
+                        subscriber.submit_sample(
+                            state.session_id,
+                            sample.captured_at,
+                            sample.image_bgr,
+                        )
+                    except Exception:
+                        logger.exception("Optional multimedia frame hook failed")
 
         except MediaStreamError:
             logger.info(
@@ -316,6 +349,13 @@ class StreamManager:
             return
 
         self._streams.pop(session_id, None)
+
+        subscriber = self._frame_subscriber
+        if subscriber is not None:
+            try:
+                await subscriber.end_session(session_id)
+            except Exception:
+                logger.exception("Optional multimedia session cleanup failed")
 
         viewers = list(state.viewers.values())
         state.viewers.clear()

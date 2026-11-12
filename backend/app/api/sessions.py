@@ -16,6 +16,7 @@ from app.core.auth import (
     PairedClient,
     get_current_client,
 )
+from app.multimedia.runtime import multimedia_runtime
 from app.streaming.manager import stream_manager
 
 
@@ -69,7 +70,7 @@ def lookup_session(
     response_model=SessionResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_session(
+async def create_session(
     data: SessionCreate,
     client: Annotated[
         PairedClient,
@@ -99,6 +100,7 @@ def create_session(
     )
 
     sessions[session.session_id] = session
+    await multimedia_runtime.session_created(session.session_id)
 
     return session
 
@@ -161,5 +163,6 @@ async def end_session(
 
     # Stop the actual video connection as well.
     await stream_manager.close(session_id)
+    await multimedia_runtime.session_ended(session_id)
 
     return session

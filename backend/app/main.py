@@ -16,17 +16,20 @@ from app.api.webrtc import (
     router as webrtc_router,
 )
 from app.core.auth import pairing_service
+from app.multimedia.runtime import multimedia_runtime
 from app.streaming.manager import stream_manager
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     pairing_service.start()
+    await multimedia_runtime.start(stream_manager)
 
     try:
         yield
     finally:
         await stream_manager.shutdown()
+        await multimedia_runtime.shutdown(stream_manager)
 
 
 app = FastAPI(

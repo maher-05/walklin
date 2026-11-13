@@ -16,6 +16,7 @@ from app.core.auth import (
     PairedClient,
     get_current_client,
 )
+from app.core.dashboard_links import dashboard_link_service
 from app.multimedia.runtime import multimedia_runtime
 from app.streaming.manager import stream_manager
 
@@ -119,10 +120,11 @@ def get_session(
 
     session = lookup_session(session_id)
 
-    if (
-        client.client_type != "dashboard"
-        and session.device_id != client.device_id
-    ):
+    if client.client_type == "dashboard":
+        if not dashboard_link_service.authorized(client, session.device_id):
+            # Deliberately non-enumerating for unrelated dashboards.
+            raise HTTPException(status_code=404, detail="Session not found")
+    elif session.device_id != client.device_id:
         raise HTTPException(
             status_code=403,
             detail="Not allowed to access this session",

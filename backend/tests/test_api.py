@@ -17,6 +17,24 @@ def create_mobile_session(client: TestClient) -> tuple[dict[str, str], str, str]
     return headers, device_id, response.json()["session_id"]
 
 
+def authorize_dashboard(
+    client: TestClient, mobile_headers: dict[str, str], dashboard_headers: dict[str, str]
+) -> None:
+    request = client.post("/api/v1/dashboard/link-requests", headers=dashboard_headers)
+    assert request.status_code == 201
+    code = request.json()["approval_code"]
+    assert client.post(
+        "/api/v1/mobile/dashboard-links/preview",
+        json={"approval_code": code},
+        headers=mobile_headers,
+    ).status_code == 200
+    assert client.post(
+        "/api/v1/mobile/dashboard-links/approve",
+        json={"approval_code": code},
+        headers=mobile_headers,
+    ).status_code == 201
+
+
 def test_lifespan_health_and_development_pages(client: TestClient) -> None:
     health = client.get("/api/v1/health")
 
@@ -73,6 +91,7 @@ def test_session_authentication_ownership_and_termination(client: TestClient) ->
     assert device_id
 
     dashboard_headers, _ = pair_client(client, "dashboard", "test-dashboard")
+    authorize_dashboard(client, mobile_headers, dashboard_headers)
     assert client.get(
         f"/api/v1/sessions/{session_id}", headers=dashboard_headers
     ).status_code == 200
@@ -121,6 +140,7 @@ def test_stream_stats_and_viewer_disconnect_authorization(
     dashboard_headers, dashboard_device = pair_client(
         client, "dashboard", "test-dashboard"
     )
+    authorize_dashboard(client, mobile_headers, dashboard_headers)
 
     assert client.get(
         f"/api/v1/webrtc/sessions/{session_id}/stats", headers=dashboard_headers

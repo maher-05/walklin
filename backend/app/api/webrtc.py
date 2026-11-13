@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.api.sessions import SessionStatus, lookup_session
 from app.core.auth import PairedClient, get_current_client
+from app.core.dashboard_links import dashboard_link_service
 from app.streaming.manager import stream_manager
 
 logger = logging.getLogger("walklin.webrtc")
@@ -59,6 +60,8 @@ async def handle_offer(
             raise HTTPException(403, "Only the session owner can publish video.")
     elif client.client_type != "dashboard":
         raise HTTPException(403, "Only a paired dashboard can view video.")
+    elif not dashboard_link_service.authorized(client, session.device_id):
+        raise HTTPException(404, "Session not found.")
 
     if "m=video" not in offer.sdp:
         raise HTTPException(422, "WebRTC offer must contain video.")
@@ -97,7 +100,12 @@ async def handle_offer(
                 raise HTTPException(422, "No incoming video track in the offer.")
         else:
             viewer_id, video_track = stream_manager.add_viewer(
-                offer.session_id, peer, client.device_id
+                offer.session_id,
+                peer,
+                client.device_id,
+                authorization_check=lambda: dashboard_link_service.authorized(
+                    client, session.device_id
+                ),
             )
             peer.addTrack(video_track)
 
@@ -135,7 +143,10 @@ def get_stream_stats(
     client: Annotated[PairedClient, Depends(get_current_client)],
 ) -> StreamStats:
     session = lookup_session(session_id)
-    if client.client_type != "dashboard" and session.device_id != client.device_id:
+    if client.client_type == "dashboard":
+        if not dashboard_link_service.authorized(client, session.device_id):
+            raise HTTPException(404, "Session not found.")
+    elif session.device_id != client.device_id:
         raise HTTPException(403, "Not allowed to view this stream.")
     return StreamStats(**stream_manager.get_stats(session_id))
 

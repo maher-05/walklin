@@ -6,7 +6,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Protocol
+from typing import Callable, Literal, Protocol
 from uuid import uuid4
 
 import numpy as np
@@ -137,7 +137,13 @@ class StreamManager:
         session_id: str,
         peer: RTCPeerConnection,
         device_id: str,
+        authorization_check: Callable[[], bool] | None = None,
     ) -> tuple[str, MediaStreamTrack]:
+
+        # The caller may have awaited SDP processing since its first check.
+        # Recheck at the last non-awaiting point before registering the viewer.
+        if authorization_check is not None and not authorization_check():
+            raise HTTPException(status_code=404, detail="Session not found.")
 
         state = self._streams.get(session_id)
 
@@ -167,6 +173,41 @@ class StreamManager:
         )
 
         return viewer_id, outgoing_track
+
+    def publisher_state(
+        self, session_id: str
+    ) -> Literal["ready", "waiting_for_publisher"]:
+        state = self._streams.get(session_id)
+        if (
+            state is None
+            or state.source_track is None
+            or state.peer.connectionState in ("failed", "closed")
+        ):
+            return "waiting_for_publisher"
+        return "ready"
+
+    async def close_viewers_for_dashboard(
+        self,
+        session_ids: set[str],
+        dashboard_device_id: str,
+    ) -> None:
+        """Close only the revoked dashboard's viewers, never the publisher."""
+        for session_id in session_ids:
+            state = self._streams.get(session_id)
+            if state is None:
+                continue
+            matches = [
+                (viewer_id, viewer.peer)
+                for viewer_id, viewer in state.viewers.items()
+                if viewer.device_id == dashboard_device_id
+            ]
+            for viewer_id, peer in matches:
+                await self.close_viewer(
+                    session_id,
+                    viewer_id,
+                    expected_peer=peer,
+                    requester_device_id=dashboard_device_id,
+                )
 
     async def close_viewer(
         self,

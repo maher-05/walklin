@@ -12,21 +12,28 @@ from app.api.pairing import (
 from app.api.sessions import (
     router as sessions_router,
 )
+from app.api.dashboard_links import router as dashboard_links_router
 from app.api.webrtc import (
     router as webrtc_router,
 )
 from app.core.auth import pairing_service
+from app.core.dashboard_links import dashboard_link_service
+from app.multimedia.runtime import multimedia_runtime
 from app.streaming.manager import stream_manager
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     pairing_service.start()
+    # Links use the same local-development, process-memory lifecycle as tokens.
+    dashboard_link_service.reset()
+    await multimedia_runtime.start(stream_manager)
 
     try:
         yield
     finally:
         await stream_manager.shutdown()
+        await multimedia_runtime.shutdown(stream_manager)
 
 
 app = FastAPI(
@@ -67,6 +74,7 @@ def health_check() -> HealthResponse:
 
 api_router.include_router(pairing_router)
 api_router.include_router(sessions_router)
+api_router.include_router(dashboard_links_router)
 api_router.include_router(webrtc_router)
 
 app.include_router(api_router)

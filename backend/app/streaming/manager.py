@@ -6,6 +6,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Callable, Literal, Protocol
 from uuid import uuid4
 
 import numpy as np
@@ -21,6 +22,19 @@ from fastapi import HTTPException
 
 
 logger = logging.getLogger("walklin.streaming")
+
+
+class FrameSubscriber(Protocol):
+    """Optional non-blocking consumer for already-sampled frames."""
+
+    def submit_sample(
+        self,
+        session_id: str,
+        captured_at: datetime,
+        image_bgr: np.ndarray,
+    ) -> bool: ...
+
+    async def end_session(self, session_id: str) -> None: ...
 
 
 @dataclass
@@ -68,6 +82,14 @@ class StreamManager:
 
     def __init__(self) -> None:
         self._streams: dict[str, StreamState] = {}
+        self._frame_subscriber: FrameSubscriber | None = None
+
+    def set_frame_subscriber(
+        self,
+        subscriber: FrameSubscriber | None,
+    ) -> None:
+        """Attach an optional sampled-frame hook without changing relay flow."""
+        self._frame_subscriber = subscriber
 
     def register(
         self,
@@ -115,7 +137,13 @@ class StreamManager:
         session_id: str,
         peer: RTCPeerConnection,
         device_id: str,
+        authorization_check: Callable[[], bool] | None = None,
     ) -> tuple[str, MediaStreamTrack]:
+
+        # The caller may have awaited SDP processing since its first check.
+        # Recheck at the last non-awaiting point before registering the viewer.
+        if authorization_check is not None and not authorization_check():
+            raise HTTPException(status_code=404, detail="Session not found.")
 
         state = self._streams.get(session_id)
 
@@ -145,6 +173,41 @@ class StreamManager:
         )
 
         return viewer_id, outgoing_track
+
+    def publisher_state(
+        self, session_id: str
+    ) -> Literal["ready", "waiting_for_publisher"]:
+        state = self._streams.get(session_id)
+        if (
+            state is None
+            or state.source_track is None
+            or state.peer.connectionState in ("failed", "closed")
+        ):
+            return "waiting_for_publisher"
+        return "ready"
+
+    async def close_viewers_for_dashboard(
+        self,
+        session_ids: set[str],
+        dashboard_device_id: str,
+    ) -> None:
+        """Close only the revoked dashboard's viewers, never the publisher."""
+        for session_id in session_ids:
+            state = self._streams.get(session_id)
+            if state is None:
+                continue
+            matches = [
+                (viewer_id, viewer.peer)
+                for viewer_id, viewer in state.viewers.items()
+                if viewer.device_id == dashboard_device_id
+            ]
+            for viewer_id, peer in matches:
+                await self.close_viewer(
+                    session_id,
+                    viewer_id,
+                    expected_peer=peer,
+                    requester_device_id=dashboard_device_id,
+                )
 
     async def close_viewer(
         self,
@@ -233,14 +296,25 @@ class StreamManager:
                     format="bgr24",
                 )
 
-                state.samples.append(
-                    SampledFrame(
-                        captured_at=captured_at,
-                        image_bgr=resized.to_ndarray().copy(),
-                    )
+                sample = SampledFrame(
+                    captured_at=captured_at,
+                    image_bgr=resized.to_ndarray().copy(),
                 )
+                state.samples.append(sample)
 
                 state.frames_sampled += 1
+
+                # This must never await image processing or persistence.
+                subscriber = self._frame_subscriber
+                if subscriber is not None:
+                    try:
+                        subscriber.submit_sample(
+                            state.session_id,
+                            sample.captured_at,
+                            sample.image_bgr,
+                        )
+                    except Exception:
+                        logger.exception("Optional multimedia frame hook failed")
 
         except MediaStreamError:
             logger.info(
@@ -316,6 +390,13 @@ class StreamManager:
             return
 
         self._streams.pop(session_id, None)
+
+        subscriber = self._frame_subscriber
+        if subscriber is not None:
+            try:
+                await subscriber.end_session(session_id)
+            except Exception:
+                logger.exception("Optional multimedia session cleanup failed")
 
         viewers = list(state.viewers.values())
         state.viewers.clear()

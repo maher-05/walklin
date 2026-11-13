@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.api.sessions import sessions
 from app.core import auth
+from app.core.dashboard_links import dashboard_link_service
 from app.main import app
 
 
@@ -13,11 +14,13 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """Start a fresh in-memory application with a predictable pairing code."""
     monkeypatch.setattr(auth.secrets, "randbelow", lambda _: 123456)
     sessions.clear()
+    dashboard_link_service.reset()
 
     with TestClient(app) as test_client:
         yield test_client
 
     sessions.clear()
+    dashboard_link_service.reset()
 
 
 def pair_client(

@@ -233,6 +233,9 @@ __marimo__/
 # Generated inference results
 runs/
 
+# Node.js dependencies (mobile and web)
+node_modules/
+
 # Mario's Python virtual environment
 backend/.venv312/
 

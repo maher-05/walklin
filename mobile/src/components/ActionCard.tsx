@@ -38,7 +38,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: 18,
-    padding: 18,
+    padding: 22,
+    minHeight: 90,
   },
   actionTitle: {
     color: colors.text,
@@ -49,6 +50,7 @@ const styles = StyleSheet.create({
   actionSubtitle: {
     color: colors.muted,
     fontSize: 13,
+    lineHeight: 20,
   },
   pressed: {
     opacity: 0.75,

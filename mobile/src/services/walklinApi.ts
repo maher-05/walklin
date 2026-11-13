@@ -33,24 +33,27 @@ const WEBRTC_TIMEOUT_MS = 35000;
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly code?: string;
+  constructor(status: number, code?: string) {
     super(`Application Backend request failed (HTTP ${status}).`);
     this.status = status;
+    this.code = code;
   }
 }
 
-async function apiRequest<T>(
+export async function apiRequest<T>(
   path: string,
-  options: RequestInit = {},
+  options: RequestInit & { expectedStatus?: number } = {},
   token?: string,
   timeoutMs = REQUEST_TIMEOUT_MS
 ): Promise<T> {
   const controller = new AbortController();
+  const { expectedStatus, ...fetchOptions } = options;
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
-      ...options,
+      ...fetchOptions,
       signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
@@ -71,9 +74,11 @@ async function apiRequest<T>(
 
     if (!response.ok) {
       // Validation bodies may echo submitted credentials. Never surface them.
-      throw new ApiError(response.status);
+      const code = (data as { detail?: { code?: unknown } } | null)?.detail?.code;
+      throw new ApiError(response.status, typeof code === 'string' && /^[a-z_]{1,80}$/.test(code) ? code : undefined);
     }
 
+    if (expectedStatus !== undefined && response.status !== expectedStatus) throw new Error('Unexpected backend response status.');
     return data as T;
   } catch (error) {
     if (controller.signal.aborted) {

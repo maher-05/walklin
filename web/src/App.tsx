@@ -7,7 +7,7 @@ import Topbar from './components/Topbar';
 
 // Dashboard pages
 import DashboardPage from './pages/DashboardPage';
-import LiveSessionPage from './pages/LiveSessionPage';
+import LiveSessionPage, { type Overview } from './pages/LiveSessionPage';
 import SettingsPage from './pages/SettingsPage';
 
 // Language translations
@@ -21,6 +21,7 @@ import './App.css';
 
 export default function App() {
   const [dashboardToken, setDashboardToken] = useState('');
+  const [overview, setOverview] = useState<Overview>({ token: '', phones: 0, sessions: 0, online: false });
   // Track the currently selected page
   const [activePage, setActivePage] = useState<Page>('Dashboard');
 
@@ -63,6 +64,7 @@ export default function App() {
         {/* Page title and demo status */}
         <Topbar
           activePage={activePage}
+          paired={!!dashboardToken}
           t={t}
         />
 
@@ -72,6 +74,7 @@ export default function App() {
             t={t}
             language={language}
             paired={!!dashboardToken}
+            overview={overview.token === dashboardToken ? overview : undefined}
             onPaired={setDashboardToken}
             onOpenLiveSession={() => setActivePage('Live Session')}
           />
@@ -82,7 +85,7 @@ export default function App() {
   hidden={activePage !== 'Live Session'}
   className="live-session-container"
 >
-  <LiveSessionPage t={t} language={language} dashboardToken={dashboardToken} onTokenChange={setDashboardToken} />
+  <LiveSessionPage t={t} language={language} dashboardToken={dashboardToken} onTokenChange={setDashboardToken} onOverview={setOverview} />
 </div>
 
         {/* Application settings */}

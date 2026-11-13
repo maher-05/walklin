@@ -176,7 +176,7 @@ export default function SettingsScreen({
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  content: { flexGrow: 1, padding: 24, justifyContent: 'center' },
+  content: { flexGrow: 1, width: '100%', maxWidth: 720, alignSelf: 'center', padding: 24, paddingTop: 48, paddingBottom: 48 },
   title: { color: colors.text, fontSize: 28, fontWeight: 'bold', marginBottom: 10 },
   description: { color: colors.muted, fontSize: 15, marginBottom: 40 },
   sectionTitle: { color: colors.text, fontSize: 18, fontWeight: 'bold', marginBottom: 12 },

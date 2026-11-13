@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // React Native components
 import {
   Alert,
+  AccessibilityInfo,
   AppState,
   Animated,
   Modal,
@@ -33,6 +34,7 @@ import {
 
 // Reusable components
 import ActionCard from '../components/ActionCard';
+import LinkedDashboards from '../components/LinkedDashboards';
 import StatusCard from '../components/StatusCard';
 
 // Shared constants and types
@@ -78,6 +80,10 @@ export default function DashboardScreen({
   voiceFeedbackEnabled,
   onOpenSettings,
 }: DashboardScreenProps) {
+  const preferencesRef = useRef({ selectedLanguage, voiceFeedbackEnabled });
+  useEffect(() => {
+    preferencesRef.current = { selectedLanguage, voiceFeedbackEnabled };
+  }, [selectedLanguage, voiceFeedbackEnabled]);
 
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
   useEffect(() => subscribeSpeech(setSpeechStatus), []);
@@ -87,6 +93,7 @@ export default function DashboardScreen({
 
   // Backend pairing and connection state
   const [pairedDevice, setPairedDevice] = useState<PairedDevice | null>(null);
+  const [authenticationNotice, setAuthenticationNotice] = useState<'expired' | 'cleanup-unconfirmed' | null>(null);
 
   // The six-digit pairing code entered by the user
   const [pairingCode, setPairingCode] = useState('');
@@ -244,6 +251,7 @@ export default function DashboardScreen({
       // Save the paired device in React state
       if (!mountedRef.current) return;
       setPairedDevice(device);
+      setAuthenticationNotice(null);
 
       // Clear the code and close the pairing popup
       setPairingCode('');
@@ -387,6 +395,13 @@ export default function DashboardScreen({
   const micOn = recorderState.isRecording;
 
   // Check the assistant's current status
+  const [sessionSeconds, setSessionSeconds] = useState(0);
+  useEffect(() => {
+    if (!activeSession) { setSessionSeconds(0); return; }
+    const update = () => setSessionSeconds(Math.max(0, Math.floor((Date.now() - Date.parse(activeSession.started_at)) / 1000)));
+    update(); const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [activeSession]);
   const isActive = state === 'active' || (state === 'error' && activeSession !== null);
   const isStarting = state === 'starting' || state === 'stopping';
   const isOn = isActive || isStarting;
@@ -419,10 +434,17 @@ export default function DashboardScreen({
 
   // Reference used to animate the assistant orb
   const pulse = useRef(new Animated.Value(1)).current;
+  const [reduceMotion, setReduceMotion] = useState(true);
+  useEffect(() => {
+    let alive = true;
+    void AccessibilityInfo.isReduceMotionEnabled().then(value => { if (alive) setReduceMotion(value); }).catch(() => {});
+    const subscription = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
+    return () => { alive = false; subscription.remove(); };
+  }, []);
 
   // Animate the orb while the assistant is active or starting
   useEffect(() => {
-    if (!isOn) {
+    if (!isOn || reduceMotion) {
       pulse.stopAnimation();
       pulse.setValue(1);
       return;
@@ -431,7 +453,7 @@ export default function DashboardScreen({
     const animation = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, {
-          toValue: 1.15,
+          toValue: 1.05,
           duration: 1200,
           useNativeDriver: true,
         }),
@@ -446,7 +468,7 @@ export default function DashboardScreen({
     animation.start();
 
     return () => animation.stop();
-  }, [isOn, pulse]);
+  }, [isOn, pulse, reduceMotion]);
 
   // Release the camera and close the WebRTC connection.
   function cleanupWebRTC() {
@@ -469,6 +491,22 @@ export default function DashboardScreen({
     }
 
     console.log('Walklin WebRTC resources cleaned up.');
+  }
+
+  function invalidateAuthentication() {
+    const cleanupUnconfirmed = sessionRef.current !== null;
+    generationRef.current += 1;
+    cleanupWebRTC();
+    void stopSpeaking();
+    audioPlayer.pause();
+    if (audioRecorder.isRecording) void audioRecorder.stop().catch(() => {});
+    void setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+    sessionRef.current = null;
+    setActiveSession(null);
+    setState('inactive');
+    setPairedDevice(null);
+    setBackendOnline(false);
+    setAuthenticationNotice(cleanupUnconfirmed ? 'cleanup-unconfirmed' : 'expired');
   }
 
   // A ref lock prevents duplicate taps before React renders the disabled state.
@@ -496,7 +534,9 @@ export default function DashboardScreen({
         sessionRef.current = null;
         setActiveSession(null);
         setState('stopped');
-        if (voiceFeedbackEnabled) await speak(french ? 'Assistant Walklin arrêté.' : 'Walklin assistant stopped.', french ? 'french' : 'english');
+        const preferences = preferencesRef.current;
+        const stopFrench = preferences.selectedLanguage === 'French';
+        if (preferences.voiceFeedbackEnabled) await speak(stopFrench ? 'Assistant Walklin arrêté.' : 'Walklin assistant stopped.', stopFrench ? 'french' : 'english');
         return;
       }
       if (!pairedDevice) { setPairingModalVisible(true); return; }
@@ -505,12 +545,11 @@ export default function DashboardScreen({
       if (!cameraPermission.granted) throw new Error(french ? 'Autorisez la caméra dans les paramètres Android.' : 'Allow camera access in Android settings.');
       if (!current()) return;
       session = await createSession(pairedDevice, french ? 'fr' : 'en');
-      sessionRef.current = { session, token: pairedDevice.access_token };
       if (!current()) {
-        await endSession(session.session_id, pairedDevice.access_token);
-        sessionRef.current = null;
+        await endSession(session.session_id, pairedDevice.access_token).catch(() => {});
         return;
       }
+      sessionRef.current = { session, token: pairedDevice.access_token };
       setActiveSession(session);
       const stream = await captureCamera();
       if (!current()) { stream.getTracks().forEach(track => track.stop()); return; }
@@ -530,9 +569,11 @@ export default function DashboardScreen({
           if (connectionTimerRef.current) clearTimeout(connectionTimerRef.current);
           connectionTimerRef.current = null;
           setState('active');
-          if (!announced && voiceFeedbackEnabled && !audioRecorder.isRecording) {
+          const preferences = preferencesRef.current;
+          const announcementFrench = preferences.selectedLanguage === 'French';
+          if (!announced && preferences.voiceFeedbackEnabled && !audioRecorder.isRecording) {
             announced = true;
-            void speak(french ? 'Diffusion Walklin connectée.' : 'Walklin stream connected.', french ? 'french' : 'english');
+            void speak(announcementFrench ? 'Diffusion Walklin connectée.' : 'Walklin stream connected.', announcementFrench ? 'french' : 'english');
           }
         } else if (peer.connectionState === 'disconnected') {
           setState('starting');
@@ -544,16 +585,26 @@ export default function DashboardScreen({
       if (!current()) return;
       // Connection events, rather than SDP success, determine the active state.
     } catch (error) {
+      if (!current()) return;
       cleanupWebRTC();
+      if (error instanceof ApiError && error.status === 401) {
+        invalidateAuthentication();
+        return;
+      }
       if (session && pairedDevice) {
         try {
           await endSession(session.session_id, pairedDevice.access_token);
           sessionRef.current = null;
-        } catch { /* Keep session reference for an explicit Stop retry. */ }
+        } catch (cleanupError) {
+          if (current() && cleanupError instanceof ApiError && cleanupError.status === 401) {
+            invalidateAuthentication();
+            return;
+          }
+          // Other failures retain the session for an explicit Stop retry.
+        }
       }
       if (!current()) return;
       if (!sessionRef.current) setActiveSession(null);
-      if (error instanceof ApiError && error.status === 401 && !sessionRef.current) setPairedDevice(null);
       setState('error');
       Alert.alert(french ? 'Erreur Walklin' : 'Walklin error', error instanceof Error ? error.message : (french ? 'Connexion impossible.' : 'Unable to connect.'));
     } finally { operationRef.current = false; }
@@ -573,7 +624,11 @@ export default function DashboardScreen({
         if (sessionRef.current !== pending) return;
         sessionRef.current = null;
         if (mountedRef.current) { setActiveSession(null); setState('stopped'); }
-      }).catch(() => { if (mountedRef.current) setState('error'); });
+      }).catch(error => {
+        if (!mountedRef.current || sessionRef.current !== pending) return;
+        if (error instanceof ApiError && error.status === 401) invalidateAuthentication();
+        else setState('error');
+      });
       if (mountedRef.current) setState(pending ? 'stopping' : 'stopped');
     };
     const subscription = AppState.addEventListener('change', next => {
@@ -704,9 +759,14 @@ export default function DashboardScreen({
             {isActive ? t.stop : state === 'stopping' ? (isFrench ? 'Arrêt...' : 'Stopping...') : isStarting ? t.starting : t.start}
           </Text>
         </Pressable>
+        {activeSession && <Text accessibilityLiveRegion="none" style={styles.assistantMessage}>{isFrench ? 'Durée de session' : 'Session duration'} · {Math.floor(sessionSeconds / 60)}:{String(sessionSeconds % 60).padStart(2, '0')}</Text>}
         {activeSession && <Text selectable style={styles.cameraMessage} accessibilityLabel={isFrench ? 'ID de session' : 'Session ID'}>{activeSession.session_id}</Text>}
         <Text style={styles.cameraMessage}>{isFrench ? 'Activation Hey Walklin indisponible. Utilisez le bouton Démarrer.' : 'Hey Walklin activation unavailable. Use Start Assistant.'}</Text>
         {/* Live camera preview */}
+        {authenticationNotice && <Text accessibilityRole="alert" style={styles.cameraMessage}>
+          {isFrench ? 'Authentification expirée. Appairez à nouveau le téléphone.' : 'Authentication expired. Pair your phone again.'}
+          {authenticationNotice === 'cleanup-unconfirmed' && (isFrench ? ' La caméra locale est arrêtée ; la fermeture de la session sur le serveur n’a pas pu être confirmée.' : ' Local camera has stopped; remote session cleanup could not be confirmed.')}
+        </Text>}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>{isFrench ? 'Aperçu caméra' : 'Camera preview'}</Text>
 
@@ -740,6 +800,7 @@ export default function DashboardScreen({
         {/* Camera and microphone status */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>{t.deviceStatus}</Text>
+          <Text style={styles.permissionText}>{isFrench ? 'Autorisations' : 'Permissions'} · {t.camera}: {permission?.granted ? (isFrench ? 'accordée' : 'allowed') : (isFrench ? 'requise' : 'required')} · {t.microphone}: {micPermission ? (isFrench ? 'accordée' : 'allowed') : (isFrench ? 'requise' : 'required')}</Text>
 
           <View style={styles.statusCards}>
             <StatusCard
@@ -803,6 +864,10 @@ export default function DashboardScreen({
           </View>
         </View>
 
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>{isFrench ? 'Accès aux caméras' : 'Camera access'}</Text>
+          {pairedDevice ? <LinkedDashboards key={pairedDevice.access_token} token={pairedDevice.access_token} french={isFrench} onAuthLost={invalidateAuthentication} /> : <Text style={styles.cameraMessage}>{isFrench ? 'Appairez le téléphone avant d’associer un tableau de bord.' : 'Pair your phone before linking a dashboard.'}</Text>}
+        </View>
         {/* Dashboard quick actions */}
         <View style={styles.section}>
           <Text style={styles.sectionTitle}>{t.quickActions}</Text>
@@ -1033,7 +1098,10 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: 24,
-    paddingTop: 16,
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+    paddingTop: 24,
     paddingBottom: 32,
   },
   header: {
@@ -1103,6 +1171,12 @@ const styles = StyleSheet.create({
   orbSection: {
     alignItems: 'center',
     marginBottom: 28,
+    paddingVertical: 32,
+    paddingHorizontal: 20,
+    borderRadius: 28,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   orb: {
     width: 130,
@@ -1129,9 +1203,9 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   mainButton: {
-    minHeight: 72,
-    height: 72,
-    borderRadius: 40,
+    minHeight: 60,
+    height: 60,
+    borderRadius: 18,
     backgroundColor: colors.primary,
     justifyContent: 'center',
     alignItems: 'center',
@@ -1170,8 +1244,10 @@ const styles = StyleSheet.create({
   },
   statusCards: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 12,
   },
+  permissionText: { color: colors.muted, fontSize: 12, lineHeight: 20, marginBottom: 14 },
   actionCards: {
     gap: 12,
   },

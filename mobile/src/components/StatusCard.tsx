@@ -52,6 +52,7 @@ export default function StatusCard({
 const styles = StyleSheet.create({
   statusCard: {
     flex: 1,
+    minWidth: 130,
     backgroundColor: colors.card,
     borderWidth: 1,
     borderColor: colors.border,
@@ -80,7 +81,7 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
   },
   cardDescription: {
-    color: colors.dim,
+    color: colors.muted,
     fontSize: 12,
   },
 });

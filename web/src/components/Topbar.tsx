@@ -7,9 +7,10 @@ type Translation = typeof translations.en | typeof translations.fr;
 type TopbarProps = {
   activePage: Page;
   t: Translation;
+  paired: boolean;
 };
 
-export default function Topbar({ activePage, t }: TopbarProps) {
+export default function Topbar({ activePage, t, paired }: TopbarProps) {
   const title =
     activePage === 'Dashboard'
       ? t.dashboard
@@ -26,7 +27,7 @@ export default function Topbar({ activePage, t }: TopbarProps) {
         <h2>{title}</h2>
       </div>
 
-      <span className="connection-status">{t.demo}</span>
+      <span className="connection-status">{paired ? t.paired : t.disconnected}</span>
     </header>
   );
 }

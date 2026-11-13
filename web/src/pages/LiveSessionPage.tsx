@@ -1,234 +1,163 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createViewer } from '../services/viewer';
-import { errorFeedback } from '../services/api';
+import { ApiError, errorFeedback } from '../services/api';
+import { linkedPhones, activeSessions } from '../services/dashboardLinks';
+import { eligibleSessions, chooseSession, type ActiveSession, type PhoneLink } from '../services/linkContract';
+import { poll } from '../services/polling';
+import DeviceLinking from '../components/DeviceLinking';
 import type { translations } from '../constants/translations';
-
-type Translation = typeof translations.en | typeof translations.fr;
-type Message = { id: number; role: 'user' | 'assistant'; text: string; timestamp: number };
-type LiveSessionPageProps = { t: Translation; language: 'en' | 'fr'; dashboardToken: string; onTokenChange: (token: string) => void };
-
-export default function LiveSessionPage({ t, language, dashboardToken, onTokenChange }: LiveSessionPageProps) {
-  const [sessionId, setSessionId] = useState('');
-  const [connectionState, setConnectionState] = useState<'offline' | 'connecting' | 'connected' | 'disconnected'>('offline');
-  const [errorMessage, setErrorMessage] = useState('');
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const viewerRef = useRef<ReturnType<typeof createViewer> | null>(null);
-  const [playbackError, setPlaybackError] = useState(false);
-  const [hasFrames, setHasFrames] = useState(false);
-  const attemptRef = useRef(0);
-  const startedAtRef = useRef<number | null>(null);
-
+export type Overview = { token: string; phones: number; sessions: number; online: boolean };
+type ViewerError = { kind: 'interrupted' | 'fullscreen' | 'statistics' } | { kind: 'api'; cause: unknown };
+type Props = { t: typeof translations.en | typeof translations.fr; language: 'en' | 'fr'; dashboardToken: string; onTokenChange: (token: string) => void; onOverview?: (overview: Overview) => void };
+export default function LiveSessionPage({ language, dashboardToken: token, onTokenChange, onOverview }: Props) {
   const french = language === 'fr';
-  const isConnected = connectionState === 'connected';
-  const isDisconnected = connectionState === 'disconnected';
-  const isConnecting = connectionState === 'connecting';
-
-  const disconnect = useCallback(() => {
-    attemptRef.current += 1;
-    viewerRef.current?.close();
-    viewerRef.current = null;
-    setPlaybackError(false);
-    setHasFrames(false);
-    if (videoRef.current) videoRef.current.srcObject = null;
-    startedAtRef.current = null;
-    setConnectionState('offline');
-    setElapsedSeconds(0);
-  }, []);
-
-  useEffect(() => () => {
-    attemptRef.current += 1;
-    viewerRef.current?.close();
-    viewerRef.current = null;
-  }, []);
-
+  const [phones, setPhones] = useState<PhoneLink[]>([]);
+  const [sessions, setSessions] = useState<ActiveSession[]>([]);
+  const [selected, setSelected] = useState('');
+  const [manualId, setManualId] = useState('');
+  const [manual, setManual] = useState('');
+  const [tokenDraft, setTokenDraft] = useState('');
+  const [state, setState] = useState('offline');
+  const [error, setError] = useState<ViewerError | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<unknown>(null);
+  const [reachable, setOnline] = useState(false);
+  const [observedToken, setObservedToken] = useState('');
+  const online = reachable && observedToken === token;
+  const [playing, setPlaying] = useState(false);
+  const [playbackBlocked, setPlaybackBlocked] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [pausedSession, setPausedSession] = useState('');
+  const [statistics, setStatistics] = useState<Record<string, number>>({});
+  const [now, setNow] = useState(() => Date.now());
+  const video = useRef<HTMLVideoElement>(null);
+  const viewerRef = useRef<ReturnType<typeof createViewer> | null>(null);
+  const viewerSessionRef = useRef('');
+  const sessionsRef = useRef<ActiveSession[]>([]);
+  useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
+  const authLost = useCallback(() => onTokenChange(''), [onTokenChange]);
+  const ready = eligibleSessions(sessions, phones);
+  const automatic = chooseSession(ready, selected);
+  const candidate = token ? manual || (online ? automatic : '') : '';
+  const target = candidate === pausedSession ? '' : candidate;
+  const session = sessions.find(item => item.session_id === target);
+  const authorizedCount = phones.filter(item => item.status === 'active').length;
   useEffect(() => {
-    if (!isConnected) return;
-    const timer = window.setInterval(() => {
-      if (startedAtRef.current !== null) {
-        setElapsedSeconds(Math.floor((Date.now() - startedAtRef.current) / 1000));
+    if (!token) return;
+    return poll(async signal => {
+      const links = await linkedPhones(token, signal);
+      if (signal.aborted) return false;
+      // Authorization is authoritative independently of the slower session list.
+      setObservedToken(token); setPhones(links);
+      setManual(current => current && sessionsRef.current.some(item => item.session_id === current && !links.some(link => link.link_id === item.link_id && link.status === 'active')) ? '' : current);
+      const currentSession = sessionsRef.current.find(item => item.session_id === viewerSessionRef.current);
+      if (currentSession && !links.some(link => link.link_id === currentSession.link_id && link.status === 'active')) {
+        viewerRef.current?.close();
+        if (video.current) video.current.srcObject = null;
       }
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [isConnected]);
-
-  const connect = async () => {
-    const id = sessionId.trim();
-    const token = dashboardToken.trim();
-    if (!id || !token) {
-      setErrorMessage(french ? 'Saisissez un ID de session et un jeton du tableau de bord.' : 'Enter a session ID and dashboard access token.');
-      return;
-    }
-
-    disconnect();
-    const attempt = attemptRef.current;
-    setErrorMessage('');
-    setConnectionState('connecting');
-    const viewer = createViewer({
-      sessionId: id, token,
+      const found = links.some(link => link.status === 'active') ? await activeSessions(token, signal) : [];
+      if (signal.aborted) return false;
+      setSessions(found); setOnline(true); setDiscoveryError(null);
+      onOverview?.({ token, phones: links.filter(link => link.status === 'active').length, sessions: found.length, online: true });
+      // Diagnostics must also close when an authorization disappears.
+      setManual(current => current && found.some(item => item.session_id === current && links.some(link => link.link_id === item.link_id && link.status === 'active')) ? current : '');
+    }, error => {
+      setOnline(false); setPhones([]); setSessions([]);
+      if (error instanceof ApiError && [401, 403].includes(error.status)) setManual('');
+      onOverview?.({ token, phones: 0, sessions: 0, online: false });
+      setDiscoveryError(error);
+      if (error instanceof ApiError && error.status === 401) { authLost(); return false; }
+      return error instanceof ApiError && error.status === 429 ? 15000 : 6000;
+    });
+  }, [token, authLost, onOverview]);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    if (!target) return;
+    let disposed = false;
+    const viewer = createViewer({ sessionId: target, token,
       onStream: stream => {
-        if (attemptRef.current !== attempt || !videoRef.current) return;
-        videoRef.current.srcObject = stream;
-        void videoRef.current.play().catch(() => {
-          if (attemptRef.current === attempt) setPlaybackError(true);
-        });
+        if (disposed || !video.current) return;
+        video.current.srcObject = stream;
+        void video.current.play().catch(() => { if (!disposed) setPlaybackBlocked(true); });
       },
-      onState: state => {
-        if (attemptRef.current !== attempt) return;
-        if (state === 'connected') {
-          startedAtRef.current ??= Date.now();
-          setConnectionState('connected');
-          setErrorMessage('');
-        } else if (state === 'disconnected') {
-          setConnectionState('disconnected');
-          setErrorMessage(french ? 'Réseau interrompu. Reconnexion en cours...' : 'Network interrupted. Reconnecting...');
-        } else if (state === 'failed' || state === 'closed') {
-          disconnect();
-          setErrorMessage(french ? 'Flux interrompu. Vérifiez le téléphone et réessayez.' : 'Stream interrupted. Check the phone and retry.');
+      onState: next => {
+        if (disposed) return;
+        setState(next);
+        if (next === 'connecting') { setError(null); setPlaying(false); setPlaybackBlocked(false); setStatistics({}); }
+        if (next === 'failed' || next === 'closed') {
+          setPlaying(false);
+          if (video.current) video.current.srcObject = null;
+          setError({ kind: 'interrupted' });
         }
       },
     });
     viewerRef.current = viewer;
-    try {
-      await viewer.start();
-    } catch (error) {
-      if (attemptRef.current !== attempt) return;
-      disconnect();
-      setErrorMessage(errorFeedback(error, french));
-    }
-  };
-
-  const formatDuration = (seconds: number) => [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60]
-    .map((value) => String(value).padStart(2, '0')).join(':');
-  const formatTimestamp = (timestamp: number) => new Intl.DateTimeFormat(french ? 'fr-FR' : 'en-US', {
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
-  }).format(new Date(timestamp));
-
-  const clearConversation = () => {
-    if (window.confirm(t.confirmClear)) setMessages([]);
-  };
-
-  return (
-    <div className="live-page">
-      <section className="content-card">
-        <div className="live-heading">
-          <div>
-            <p className="eyebrow">LIVE MONITORING</p>
-            <h3>{t.session}</h3>
-            <p>{french ? 'Caméra du téléphone via le serveur Application Backend.' : 'Phone camera through the Application Backend.'}</p>
-          </div>
-          <span className={`session-badge ${isConnected ? 'demo' : ''}`} role="status">
-            {isConnected ? (hasFrames ? (french ? 'EN DIRECT' : 'LIVE') : (french ? 'Connecté, attente vidéo' : 'Connected, awaiting video')) : isDisconnected ? t.disconnected : isConnecting ? (french ? 'Connexion...' : 'Connecting...') : t.offline}
-          </span>
-        </div>
-
-        <div className="session-timer">
-          <span>{t.sessionDuration}</span>
-          <strong aria-label={`${t.sessionDuration}: ${formatDuration(elapsedSeconds)}`}>{formatDuration(elapsedSeconds)}</strong>
-        </div>
-
-        <div className={`video-placeholder ${isConnected ? 'video-demo-active' : ''}`} style={{ position: 'relative', overflow: 'hidden' }}>
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            onPlaying={() => setHasFrames(true)}
-            controls
-            onError={() => setPlaybackError(true)}
-            aria-label={french ? 'Vidéo en direct de la caméra du téléphone' : 'Live phone camera video'}
-            style={{ display: isConnected ? 'block' : 'none', width: '100%', maxHeight: 440, objectFit: 'contain', background: '#000' }}
-          />
-          {!isConnected && (
-            <div className="video-placeholder-content">
-              <span className="video-icon" aria-hidden="true">◎</span>
-              <h3>{isConnecting ? (french ? 'Connexion au flux...' : 'Connecting to stream...') : t.noVideo}</h3>
-              <p>{isConnecting ? (french ? 'Négociation WebRTC en cours' : 'Negotiating WebRTC connection') : t.streamPending}</p>
-            </div>
-          )}
-        </div>
-
-        {playbackError && <div role="alert">
-          <p>{french ? 'Lecture vidéo interrompue.' : 'Video playback interrupted.'}</p>
-          <button type="button" className="secondary-button" onClick={() => {
-            void videoRef.current?.play().then(() => setPlaybackError(false)).catch(() => setPlaybackError(true));
-          }}>{french ? 'Lire la vidéo' : 'Play video'}</button>
-        </div>}
-        <div className="demo-controls" style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 18 }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <span>{french ? 'ID de session' : 'Session ID'}</span>
-            <input value={sessionId} onChange={(e) => setSessionId(e.target.value)} disabled={isConnecting || isConnected || isDisconnected}
-              placeholder={french ? 'ID de session du téléphone' : 'Session ID from phone/backend'}
-              autoComplete="off" style={{ padding: 12, borderRadius: 8, width: '100%', boxSizing: 'border-box' }} />
-          </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <span>{french ? 'Jeton du tableau de bord' : 'Dashboard access token'}</span>
-            <input type="password" value={dashboardToken} onChange={(e) => onTokenChange(e.target.value)} disabled={isConnecting || isConnected || isDisconnected}
-              placeholder={french ? 'Jeton du client dashboard' : 'Token issued to dashboard client'}
-              autoComplete="off" style={{ padding: 12, borderRadius: 8, width: '100%', boxSizing: 'border-box' }} />
-          </label>
-          <button type="button" className="primary-button" onClick={isConnecting || isConnected || isDisconnected ? disconnect : () => { void connect(); }}>
-            {isConnecting ? (french ? 'Annuler' : 'Cancel') : isConnected || isDisconnected ? (french ? 'Déconnecter' : 'Disconnect') : (french ? 'Voir la caméra en direct' : 'View Live Camera')}
-          </button>
-        </div>
-        {errorMessage && <p role="alert" style={{ color: '#ff7777', overflowWrap: 'anywhere' }}>{errorMessage}</p>}
-        <p className="muted-note">{french
-          ? 'Démarrez la diffusion sur le téléphone. Utilisez un jeton du client dashboard, pas celui du téléphone. Les deux appareils doivent accéder au serveur.'
-          : 'Start streaming on the phone first. Use a dashboard-client token, not the phone token. Both devices must reach the backend.'}</p>
-
-        <section className="frame-timeline" aria-label={t.frameTimeline}>
-          <div className="frame-timeline-heading">
-            <div>
-              <p className="eyebrow">{t.visualHistory}</p>
-              <h3>{t.frameTimeline}</h3>
-              <p>{french ? 'Historique en attente du contrat API.' : 'History awaiting the API contract.'}</p>
-            </div>
-            <span className="frame-count">0 {t.frames}</span>
-          </div>
-          <div className="frame-timeline-empty">
-            <span aria-hidden="true">▧</span>
-            <p>{french ? 'La capture des images n’est pas encore connectée.' : 'Frame capture is not connected yet.'}</p>
-          </div>
-        </section>
-
-        <div className="session-devices">
-          <div className="device-info"><span>{t.camera}</span><strong>{isConnected ?(language === 'fr' ? 'Connecté' : 'Connected'): t.disconnected}</strong></div>
-          <div className="device-info"><span>{t.microphone}</span><strong>{t.disconnected}</strong></div>
-          <div className="device-info"><span>{t.assistant}</span><strong>{t.unavailable}</strong></div>
-        </div>
-        <div className="sr-only" role="status" aria-live="polite">
-          {isConnected ? (french ? 'Vidéo connectée' : 'Video connected') : isConnecting ? (french ? 'Connexion en cours' : 'Connecting') : t.offline}
-        </div>
-      </section>
-
-      <aside className="content-card activity-panel">
-        <p className="eyebrow">ASSISTANT ACTIVITY</p>
-        <h3>{t.conversation}</h3>
-        <p>{french ? 'Réponses en attente du contrat API.' : 'Responses awaiting the API contract.'}</p>
-        {messages.length === 0 ? (
-          <div className="activity-empty">
-            <span aria-hidden="true">◌</span>
-            <strong>{t.noConversation}</strong>
-            <p>{french ? 'Les messages de l’assistant ne sont pas encore connectés.' : 'Assistant messages are not connected yet.'}</p>
-          </div>
-        ) : (
-          <>
-            <div className="conversation-list" aria-label={t.conversation} aria-live="polite" aria-relevant="additions">
-              {messages.map((message) => (
-                <div key={message.id} className={`conversation-message ${message.role}`}>
-                  <div className="message-header">
-                    <strong>{message.role === 'user' ? t.user : t.assistant}</strong>
-                    <time dateTime={new Date(message.timestamp).toISOString()}>{formatTimestamp(message.timestamp)}</time>
-                  </div>
-                  <p>{message.text}</p>
-                </div>
-              ))}
-            </div>
-            <button type="button" className="text-button" onClick={clearConversation}>{t.clear}</button>
-          </>
-        )}
-      </aside>
+    viewerSessionRef.current = target;
+    void viewer.start().catch(error => {
+      if (disposed) return;
+      setState('failed'); setPlaying(false); setError({ kind: 'api', cause: error });
+      if (video.current) video.current.srcObject = null;
+      if (error instanceof ApiError && error.status === 401) authLost();
+    });
+    const element = video.current;
+    return () => { disposed = true; viewer.close(); viewerRef.current = null; viewerSessionRef.current = ''; if (element) element.srcObject = null; };
+  }, [target, token, retry, authLost]);
+  const seconds = session ? Math.max(0, Math.floor((now - Date.parse(session.started_at)) / 1000)) : 0;
+  const duration = `${Math.floor(seconds / 3600).toString().padStart(2, '0')}:${Math.floor(seconds % 3600 / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;
+  const connectionLabels: Record<string, string> = french
+    ? { offline: 'Hors ligne', new: 'Préparation de la connexion', connecting: 'Connexion en cours…', connected: 'Connecté, en attente de vidéo', disconnected: 'Connexion interrompue, récupération en cours…', failed: 'Échec de la connexion', closed: 'Connexion fermée' }
+    : { offline: 'Offline', new: 'Preparing connection', connecting: 'Connecting…', connected: 'Connected, awaiting video', disconnected: 'Connection interrupted, recovering…', failed: 'Connection failed', closed: 'Connection closed' };
+  const errorMessage = !error ? '' : error.kind === 'api' ? errorFeedback(error.cause, french) : {
+    interrupted: french ? 'Diffusion interrompue. Vérifiez le téléphone puis réessayez.' : 'Stream interrupted. Check the phone, then retry.',
+    fullscreen: french ? 'Plein écran indisponible.' : 'Fullscreen unavailable.',
+    statistics: french ? 'Statistiques indisponibles.' : 'Statistics unavailable.',
+  }[error.kind];
+  const status = !token ? (french ? 'Appairage requis' : 'Backend pairing required') : target ? playing && state === 'connected' ? (french ? 'EN DIRECT' : 'LIVE') : connectionLabels[state] : candidate === pausedSession && candidate ? (french ? 'Lecteur en pause' : 'Viewer paused') : !online ? (french ? 'Connexion au serveur…' : 'Connecting to backend…') : !authorizedCount ? (french ? 'Autorisation du téléphone requise' : 'Phone authorization required') : (french ? 'En attente de diffusion' : 'Waiting for publisher');
+  return <div className="page-stack">
+    <section className="stats-grid" aria-label={french ? 'Vue d’ensemble' : 'Overview'}>
+      <div className="content-card"><p className="eyebrow">{french ? 'SERVEUR' : 'BACKEND'}</p><strong>{!token ? (french ? 'Appairage requis' : 'Pairing required') : online ? (french ? 'Connecté' : 'Connected') : (french ? 'Indisponible' : 'Unavailable')}</strong></div>
+      <div className="content-card"><p className="eyebrow">{french ? 'TÉLÉPHONES AUTORISÉS' : 'AUTHORIZED PHONES'}</p><strong className="metric">{token ? authorizedCount : 0}</strong></div>
+      <div className="content-card"><p className="eyebrow">{french ? 'SESSIONS ACTIVES' : 'ACTIVE SESSIONS'}</p><strong className="metric">{token ? sessions.length : 0}</strong></div>
+    </section>
+    {token && discoveryError !== null && <p role="alert" className="error-text">{errorFeedback(discoveryError, french)}</p>}
+    <div className="monitor-layout"><section className="content-card">
+      <div className="live-heading"><div><p className="eyebrow">WALKLIN / LIVE</p><h3>{french ? 'Caméra en direct' : 'Live camera'}</h3></div><span className="session-badge" role="status">{status}</span></div>
+      {token && ready.length > 1 && <label className="session-select">{french ? 'Choisir une session' : 'Choose a session'}<select value={automatic} onChange={event => { setManual(''); setSelected(event.target.value); }}><option value="">{french ? 'Sélectionner…' : 'Select…'}</option>{ready.map(item => <option key={item.session_id} value={item.session_id}>{item.phone_name} · {new Date(item.started_at).toLocaleTimeString(language)} · {item.session_id.slice(0, 8)}</option>)}</select></label>}
+      <div className="camera-stage">
+        <video ref={video} autoPlay playsInline muted controls aria-label={french ? 'Caméra du téléphone' : 'Phone camera'} style={{ display: target ? 'block' : 'none' }} onPlaying={() => { setPlaying(true); setPlaybackBlocked(false); }} onWaiting={() => setPlaying(false)} onError={() => setPlaybackBlocked(true)} />
+        {!target && <div className="camera-empty"><span aria-hidden="true">◉</span><h3>{status}</h3><p>{french ? 'Autorisez ce navigateur sur le téléphone, puis démarrez l’assistant.' : 'Authorize this browser on your phone, then start the assistant.'}</p></div>}
+      </div>
+      <div className="viewer-toolbar"><span>{session?.phone_name || 'Walklin'} · {duration}</span><button className="secondary-button" disabled={!target} onClick={() => { void video.current?.requestFullscreen?.().catch(() => setError({ kind: 'fullscreen' })); }}>{french ? 'Plein écran' : 'Fullscreen'}</button></div>
+      {candidate && <button className="secondary-button" onClick={() => setPausedSession(target ? target : '')}>{target ? (french ? 'Déconnecter le lecteur' : 'Disconnect viewer') : (french ? 'Reprendre la vidéo' : 'Resume video')}</button>}
+      {target && errorMessage && <p role="alert" className="error-text">{errorMessage}</p>}
+      {target && (state === 'failed' || state === 'closed') && <button className="primary-button" onClick={() => setRetry(value => value + 1)}>{french ? 'Réessayer la connexion' : 'Retry connection'}</button>}
+      {target && playbackBlocked && <button className="primary-button" onClick={() => { void video.current?.play().catch(() => setPlaybackBlocked(true)); }}>{french ? 'Lire la vidéo' : 'Play video'}</button>}
+      <p className="muted-note">{french ? 'Une autorisation ne signifie pas qu’une caméra diffuse. Aucun son du téléphone n’est transmis.' : 'An authorized phone is not necessarily streaming. Phone audio is not transmitted.'}</p>
+    </section>
+    {token ? <DeviceLinking key={token} token={token} french={french} onAuthLost={authLost} /> : <section className="content-card"><h3>{french ? 'Commencer par l’appairage' : 'Pair the browser first'}</h3><p>{french ? 'Ouvrez Vue d’ensemble et utilisez le code à six chiffres du serveur.' : 'Open Dashboard and enter the server’s six-digit pairing code.'}</p></section>}
     </div>
-  );
+    <section className="content-card"><p className="eyebrow">{french ? 'APPAREILS ASSOCIÉS' : 'LINKED DEVICES'}</p><h3>{french ? 'Téléphones autorisés' : 'Connected phones'}</h3>
+      {!token || phones.length === 0 ? <p>{french ? 'Aucun téléphone autorisé.' : 'No authorized phones yet.'}</p> : <ul className="phone-list">{phones.map(phone => <li key={phone.link_id}><div><strong>{phone.phone_name}</strong><small>{new Date(phone.approved_at).toLocaleString(language)}</small></div><span>{phone.status === 'active' ? (french ? 'Autorisé' : 'Authorized') : (french ? 'Révoqué' : 'Revoked')}</span></li>)}</ul>}
+    </section>
+    <details className="content-card diagnostics"><summary>{french ? 'Diagnostics avancés' : 'Advanced Diagnostics'}</summary>
+      <p>{french ? 'Les requêtes restent soumises à l’autorisation du serveur. Les jetons restent en mémoire.' : 'Requests remain subject to backend authorization. Tokens remain in memory.'}</p>
+      <label>{french ? 'ID de session' : 'Session ID'}<input value={manualId} autoComplete="off" onChange={event => setManualId(event.target.value)} /></label>
+      <label>{french ? 'Jeton dashboard' : 'Dashboard access token'}<input type="password" value={tokenDraft} autoComplete="off" onChange={event => setTokenDraft(event.target.value)} /></label>
+      <button className="secondary-button" disabled={!tokenDraft.trim()} onClick={() => {
+        const nextToken = tokenDraft.trim();
+        setManual(''); setSelected(''); setPausedSession(''); setTokenDraft('');
+        onTokenChange(nextToken);
+      }}>{french ? 'Utiliser ce jeton' : 'Apply dashboard token'}</button>
+      <button className="secondary-button" disabled={!token || !manualId.trim()} onClick={() => { setManual(manualId.trim()); setPausedSession(''); setRetry(value => value + 1); }}>{french ? 'Connecter manuellement' : 'Connect manually'}</button>
+      <p>WebRTC: {target ? state : 'offline'}</p><p>{french ? 'Session sélectionnée' : 'Selected session'}: {target || '—'}</p>
+      <button className="secondary-button" disabled={!target} onClick={() => {
+        const current = viewerRef.current;
+        void current?.statistics().then(result => { if (viewerRef.current === current) setStatistics(result); }).catch(() => { if (viewerRef.current === current) setError({ kind: 'statistics' }); });
+      }}>{french ? 'Actualiser les statistiques vidéo' : 'Refresh video statistics'}</button>
+      {target && <dl className="stream-statistics">{Object.entries(statistics).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>}
+      <p className="muted-note">{french ? 'ICE utilise le réseau local. Vérifiez le Wi-Fi, le serveur et les autorisations.' : 'ICE uses the local network. Check Wi-Fi, backend availability and phone authorization.'}</p>
+    </details>
+  </div>;
 }

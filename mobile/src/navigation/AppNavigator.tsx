@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import DashboardScreen from '../screens/DashboardScreen';
@@ -71,8 +72,8 @@ export default function AppNavigator() {
   const t = translations[selectedLanguage];
   if (!preferencesLoaded) return null;
 
-  if (currentScreen === 'settings') {
-    return (
+  return <View style={{ flex: 1 }}>
+    {currentScreen === 'settings' && (
       <SettingsScreen
         onBack={() => setCurrentScreen('dashboard')}
         title={t.settings}
@@ -86,14 +87,13 @@ export default function AppNavigator() {
         speechSpeed={speechSpeed}
         onSpeechSpeedChange={handleSpeechSpeedChange}
       />
-    );
-  }
-
-  return (
-    <DashboardScreen
-      selectedLanguage={selectedLanguage}
-      voiceFeedbackEnabled={voiceFeedbackEnabled}
-      onOpenSettings={() => setCurrentScreen('settings')}
-    />
-  );
+    )}
+    <View style={{ flex: 1, display: currentScreen === 'dashboard' ? 'flex' : 'none' }}>
+      <DashboardScreen
+        selectedLanguage={selectedLanguage}
+        voiceFeedbackEnabled={voiceFeedbackEnabled}
+        onOpenSettings={() => setCurrentScreen('settings')}
+      />
+    </View>
+  </View>;
 }

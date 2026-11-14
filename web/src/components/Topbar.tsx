@@ -16,7 +16,7 @@ export default function Topbar({ activePage, t, paired }: TopbarProps) {
       ? t.dashboard
       : activePage === 'Live Session'
         ? t.live
-        : t.settings;
+        : activePage === 'Device Linking' ? (t.dashboard === 'Dashboard' ? 'Device Linking' : 'Association') : t.settings;
 
   return (
     <header className="topbar">

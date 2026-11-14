@@ -15,6 +15,7 @@ export default function CameraPreview() {
       {live && a.cameraStream ? <RTCView accessibilityLabel={t.cameraPreview} style={s.video} streamURL={a.cameraStream.toURL()} objectFit="contain" />
         : <View style={s.empty}><View style={s.icon}><Text accessible={false} style={s.symbol}>▣</Text></View><Text style={[styles.sectionTitle, s.center]}>{a.isStarting ? t.starting : t.cameraIdle}</Text><Text style={[styles.body, s.center]}>{t.cameraHint}</Text></View>}
     </View>
+    {live && <View style={s.permission}><Button label={preferences.language === 'French' ? 'Changer de caméra' : 'Switch camera'} variant="secondary" busy={a.cameraSwitching} onPress={() => { void a.handleSwitchCamera(); }} /></View>}
     {a.permission && !a.permission.granted && <View style={s.permission}><Button label={a.permission.canAskAgain ? t.allowCamera : t.openSettings} variant="secondary" onPress={() => { void (a.permission?.canAskAgain ? a.requestPermission() : Linking.openSettings()).catch(() => {}); }} /></View>}
   </View>;
 }

@@ -46,7 +46,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
 
   // Start recording audio
   const startRecording = async () => {
-    if (recordingBusyRef.current || operationRef.current) return;
+    if (recordingBusyRef.current || operationRef.current || audioRecorder.isRecording) return;
     const generation = generationRef.current;
     recordingBusyRef.current = true;
     setRecordingBusy(true);
@@ -110,7 +110,9 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
   };
 
   // Play or pause the saved recording
-  const togglePlayback = () => {
+  const togglePlayback = async () => {
+    try {
+    if (audioRecorder.isRecording || recordingBusyRef.current || operationRef.current) return;
     if (!recordingUri) {
       Alert.alert(copy[selectedLanguage].recording, copy[selectedLanguage].recordFirst);
       return;
@@ -119,10 +121,21 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
     if (playerStatus.playing) {
       audioPlayer.pause();
     } else {
-      audioPlayer.play();
+      await stopSpeaking();
+      if (mountedRef.current && !audioRecorder.isRecording && !recordingBusyRef.current && !operationRef.current) audioPlayer.play();
     }
+    } catch { if (mountedRef.current) Alert.alert(isFrench ? 'Erreur audio' : 'Playback error'); }
   };
 
+  const stopPlayback = () => { try { audioPlayer.pause(); void audioPlayer.seekTo(0).catch(() => {}); } catch { Alert.alert(isFrench ? 'Erreur audio' : 'Playback error'); } };
+
+  // Bound local recordings even when the user leaves the tools modal open.
+  useEffect(() => {
+    if (!recorderState.isRecording) return;
+    const timer = setTimeout(() => { void stopRecording(); }, Math.max(0, 120000 - recorderState.durationMillis));
+    return () => clearTimeout(timer);
+  }, [recorderState.isRecording, recorderState.durationMillis]);
+
   return { audioRecorder, audioPlayer, recorderState, playerStatus, recordingUri, recordingBusy, recordingBusyRef,
-    micPermission, startRecording, stopRecording, togglePlayback, requestMicPermission };
+    micPermission, startRecording, stopRecording, togglePlayback, stopPlayback, requestMicPermission };
 }

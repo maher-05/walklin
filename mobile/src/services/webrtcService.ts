@@ -4,6 +4,7 @@ import {
   RTCSessionDescription,
   type MediaStream,
 } from 'react-native-webrtc';
+export { switchCamera } from './cameraControl';
 import { sendWebRTCOffer } from './walklinApi';
 
 /** Capture the rear camera for publishing to Walklin. */

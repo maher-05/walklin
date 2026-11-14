@@ -8,8 +8,8 @@ import DeviceLinking from '../components/DeviceLinking';
 import type { translations } from '../constants/translations';
 export type Overview = { token: string; phones: number; sessions: number; online: boolean };
 type ViewerError = { kind: 'interrupted' | 'fullscreen' | 'statistics' } | { kind: 'api'; cause: unknown };
-type Props = { t: typeof translations.en | typeof translations.fr; language: 'en' | 'fr'; dashboardToken: string; onTokenChange: (token: string) => void; onOverview?: (overview: Overview) => void };
-export default function LiveSessionPage({ language, dashboardToken: token, onTokenChange, onOverview }: Props) {
+type Props = { onOpenLinking?: () => void; t: typeof translations.en | typeof translations.fr; language: 'en' | 'fr'; dashboardToken: string; onTokenChange: (token: string) => void; onOverview?: (overview: Overview) => void };
+export default function LiveSessionPage({ onOpenLinking, language, dashboardToken: token, onTokenChange, onOverview }: Props) {
   const french = language === 'fr';
   const [phones, setPhones] = useState<PhoneLink[]>([]);
   const [sessions, setSessions] = useState<ActiveSession[]>([]);
@@ -102,7 +102,9 @@ export default function LiveSessionPage({ language, dashboardToken: token, onTok
       if (error instanceof ApiError && error.status === 401) authLost();
     });
     const element = video.current;
-    return () => { disposed = true; viewer.close(); viewerRef.current = null; viewerSessionRef.current = ''; if (element) element.srcObject = null; };
+    const unload = () => viewer.close();
+    if (typeof window !== 'undefined') window.addEventListener('pagehide', unload);
+    return () => { if (typeof window !== 'undefined') window.removeEventListener('pagehide', unload); disposed = true; viewer.close(); viewerRef.current = null; viewerSessionRef.current = ''; if (element) element.srcObject = null; };
   }, [target, token, retry, authLost]);
   const seconds = session ? Math.max(0, Math.floor((now - Date.parse(session.started_at)) / 1000)) : 0;
   const duration = `${Math.floor(seconds / 3600).toString().padStart(2, '0')}:${Math.floor(seconds % 3600 / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;
@@ -136,7 +138,7 @@ export default function LiveSessionPage({ language, dashboardToken: token, onTok
       {target && playbackBlocked && <button className="primary-button" onClick={() => { void video.current?.play().catch(() => setPlaybackBlocked(true)); }}>{french ? 'Lire la vidéo' : 'Play video'}</button>}
       <p className="muted-note">{french ? 'Une autorisation ne signifie pas qu’une caméra diffuse. Aucun son du téléphone n’est transmis.' : 'An authorized phone is not necessarily streaming. Phone audio is not transmitted.'}</p>
     </section>
-    {token ? <DeviceLinking key={token} token={token} french={french} onAuthLost={authLost} /> : <section className="content-card"><h3>{french ? 'Commencer par l’appairage' : 'Pair the browser first'}</h3><p>{french ? 'Ouvrez Vue d’ensemble et utilisez le code à six chiffres du serveur.' : 'Open Dashboard and enter the server’s six-digit pairing code.'}</p></section>}
+    {token && onOpenLinking ? <section className="content-card"><h3>{french ? 'Autorisation du téléphone' : 'Phone authorization'}</h3><button className="primary-button" onClick={onOpenLinking}>{french ? 'Associer un téléphone' : 'Link your phone'}</button></section> : token ? <DeviceLinking key={token} token={token} french={french} onAuthLost={authLost} /> : <section className="content-card"><h3>{french ? 'Commencer par l’appairage' : 'Pair the browser first'}</h3><p>{french ? 'Ouvrez Vue d’ensemble et utilisez le code à six chiffres du serveur.' : 'Open Dashboard and enter the server’s six-digit pairing code.'}</p></section>}
     </div>
     <section className="content-card"><p className="eyebrow">{french ? 'APPAREILS ASSOCIÉS' : 'LINKED DEVICES'}</p><h3>{french ? 'Téléphones autorisés' : 'Connected phones'}</h3>
       {!token || phones.length === 0 ? <p>{french ? 'Aucun téléphone autorisé.' : 'No authorized phones yet.'}</p> : <ul className="phone-list">{phones.map(phone => <li key={phone.link_id}><div><strong>{phone.phone_name}</strong><small>{new Date(phone.approved_at).toLocaleString(language)}</small></div><span>{phone.status === 'active' ? (french ? 'Autorisé' : 'Authorized') : (french ? 'Révoqué' : 'Revoked')}</span></li>)}</ul>}

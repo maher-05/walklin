@@ -10,12 +10,14 @@ type SettingsPageProps = {
   language: Language;
   onLanguageChange: (language: Language) => void;
   t: Translation;
+  reducedMotion: boolean;
+  onMotionChange: (value: boolean) => void;
 };
 
 export default function SettingsPage({
   language,
   onLanguageChange,
-  t,
+  t, reducedMotion, onMotionChange,
 }: SettingsPageProps) {
   return (
     <div className="page-stack">
@@ -53,7 +55,9 @@ export default function SettingsPage({
 
       <section className="content-card">
         <p className="eyebrow">{t.privacy.toUpperCase()}</p>
-        <h3>{t.pending}</h3>
+        <h3>{language === 'fr' ? 'Connexion et confidentialité' : 'Connection and privacy'}</h3>
+        <label><input type="checkbox" checked={reducedMotion} onChange={event => onMotionChange(event.target.checked)} /> {language === 'fr' ? 'Réduire les animations' : 'Reduce motion'}</label>
+        <p>{language === 'fr' ? 'Vérifiez le serveur, le Wi-Fi et l’autorisation du téléphone. Après actualisation, appairez à nouveau ce navigateur.' : 'Check the backend, Wi-Fi and phone approval. After refresh, pair this browser again.'}</p>
         <p>{t.privacyDesc}</p>
       </section>
     </div>

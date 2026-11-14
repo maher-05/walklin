@@ -406,3 +406,31 @@ test('serial polling never overlaps, aborts on disposal, stops at terminal statu
   let retries = 0; const stopRetry = poll(async () => { retries++; throw new ApiError(429); }, () => 1000, 1);
   await new Promise(done => setTimeout(done, 8)); assert.equal(retries, 1); stopRetry();
 });
+
+test('web navigation exposes the active destination and settings persist only local choices', () => {
+  const translations = compile('web/src/constants/translations.ts', {}).translations;
+  const navigated = [];
+  const sidebar = harness('web/src/components/Sidebar.tsx', {}, { activePage: 'Device Linking', t: translations.en, onNavigate: page => navigated.push(page) });
+  const active = sidebar.nodes().filter(node => node.props?.['aria-current'] === 'page');
+  assert.equal(active.length, 1); assert.match(sidebar.text(), /Device Linking/);
+  sidebar.button('↔Device Linking').onClick(); assert.deepEqual(navigated, ['Device Linking']); sidebar.unmount();
+  const changes = [];
+  const settings = harness('web/src/pages/SettingsPage.tsx', {}, { language: 'en', t: translations.en, reducedMotion: false, onMotionChange: value => changes.push(value), onLanguageChange: value => changes.push(value) });
+  settings.nodes().find(node => node.type === 'input').props.onChange({ target: { checked: true } });
+  settings.nodes().find(node => node.type === 'select').props.onChange({ target: { value: 'fr' } });
+  assert.deepEqual(changes, [true, 'fr']); assert.match(settings.text(), /Check the backend/); settings.unmount();
+});
+
+test('dashboard overview distinguishes backend reachability from pairing and offers linking', () => {
+  const translations = compile('web/src/constants/translations.ts', {}).translations;
+  let linking = 0;
+  const screen = harness('web/src/pages/DashboardPage.tsx', {
+    '../services/api': { request() { throw new Error('Unexpected request'); }, errorFeedback: () => 'Error' },
+    '../components/StatusCard': { __esModule: true, default: 'StatusCard' },
+  }, { t: translations.en, language: 'en', paired: false, backendStatus: 'online', onPaired() {}, onOpenLiveSession() {}, onOpenLinking: () => linking++ });
+  const card = screen.nodes().find(node => node.type === 'StatusCard'); assert.equal(card.props.status, 'Connected');
+  screen.button('Link your phone').onClick(); assert.equal(linking, 1);
+  assert.equal(screen.button('Pair browser').disabled, true);
+  screen.update({ backendStatus: 'offline' }); assert.equal(screen.nodes().find(node => node.type === 'StatusCard').props.status, 'Unavailable');
+  screen.unmount();
+});

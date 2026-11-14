@@ -3,6 +3,7 @@ import { request, errorFeedback } from '../services/api';
 import { useEffect, useRef, useState } from 'react';
 import StatusCard from '../components/StatusCard';
 import type { translations } from '../constants/translations';
+import type { BackendStatus } from '../services/health';
 import type { Overview } from './LiveSessionPage';
 
 type Translation = typeof translations.en | typeof translations.fr;
@@ -12,15 +13,17 @@ type DashboardPageProps = {
   language: 'en' | 'fr';
   paired: boolean;
   overview?: Overview;
+  backendStatus?: BackendStatus;
   onPaired: (token: string) => void;
   onOpenLiveSession: () => void;
+  onOpenLinking: () => void;
 };
 
 type PairingStatus = 'idle' | 'unavailable' | 'busy' | 'paired';
 
 export default function DashboardPage({
-  t, language, paired, overview, onPaired,
-  onOpenLiveSession,
+  t, language, paired, overview, backendStatus = 'checking', onPaired,
+  onOpenLiveSession, onOpenLinking,
 }: DashboardPageProps) {
   const [pairingCode, setPairingCode] = useState('');
   const [pairingStatus, setPairingStatus] =
@@ -91,6 +94,7 @@ export default function DashboardPage({
         </button>
       </section>
 
+      <button className="secondary-button" onClick={onOpenLinking}>{french ? 'Associer un téléphone' : 'Link your phone'}</button>
       {/* Device status */}
       <section
         className="stats-grid"
@@ -98,7 +102,7 @@ export default function DashboardPage({
       >
         <StatusCard
           title="Application Backend"
-          status={!paired ? (french ? 'Appairage requis' : 'Pairing required') : overview?.online ? (french ? 'Connecté' : 'Connected') : (french ? 'Connexion à vérifier' : 'Checking connection')}
+          status={backendStatus === 'online' ? (french ? 'Connecté' : 'Connected') : backendStatus === 'offline' ? (french ? 'Indisponible' : 'Unavailable') : (french ? 'Vérification' : 'Checking connection')}
           description={french ? 'Authentification propre à ce navigateur' : 'Authentication belongs to this browser'}
           icon="✦"
         />
@@ -152,6 +156,7 @@ export default function DashboardPage({
               inputMode="numeric"
               autoComplete="one-time-code"
               disabled={pairingStatus === 'busy'}
+              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void attemptPairing(); } }}
               maxLength={6}
               placeholder="000000"
               value={pairingCode}
@@ -217,20 +222,7 @@ export default function DashboardPage({
             <h4>{french ? 'Tableau de bord' : 'Dashboard'}</h4>
             <p>{paired ? (french ? 'Navigateur appairé' : 'Browser paired') : t.disconnected}</p>
 
-            <div className="pairing-device-row">
-              <span>{t.camera}</span>
-              <strong>{t.disconnected}</strong>
-            </div>
 
-            <div className="pairing-device-row">
-              <span>{t.microphone}</span>
-              <strong>{t.disconnected}</strong>
-            </div>
-
-            <div className="pairing-device-row">
-              <span>{t.connection}</span>
-              <strong>{paired ? (french ? 'Appairé' : 'Paired') : t.offline}</strong>
-            </div>
           </div>
         </div>
 

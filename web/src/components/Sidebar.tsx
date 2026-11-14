@@ -1,7 +1,8 @@
 
 import type { translations } from '../constants/translations';
 
-export type Page = 'Dashboard' | 'Live Session' | 'Settings';
+import type { Page } from '../services/navigation';
+export type { Page } from '../services/navigation';
 
 type Translation = typeof translations.en | typeof translations.fr;
 
@@ -19,6 +20,7 @@ export default function Sidebar({
   const pages: { id: Page; label: string; icon: string }[] = [
     { id: 'Dashboard', label: t.dashboard, icon: '▦' },
     { id: 'Live Session', label: t.live, icon: '◉' },
+    { id: 'Device Linking', label: t.dashboard === 'Dashboard' ? 'Device Linking' : 'Association', icon: '↔' },
     { id: 'Settings', label: t.settings, icon: '⚙' },
   ];
 

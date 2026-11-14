@@ -150,3 +150,62 @@ test('assistant controls localize Start/Stop and paired navigation never re-pair
   assert.ok(nodes(screen.current).some(node => node.type === 'Button' && node.props.label === copy.default.French.retryStop));
   screen.unmount();
 });
+
+test('local drafts edit and delete persist first and preserve history after storage failure', async () => {
+  let fail = false; const writes = [];
+  const original = { id: 'draft', text: 'Original', createdAt: '2026-11-14T10:00:00Z' };
+  const screen = mount('hooks/useQuestions.ts', 'useQuestions', {
+    'react-native': { Alert: { alert() {} } }, '../constants/copy': copy, '../services/speechService': { speak: async () => {} },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: {
+      getItem: async () => JSON.stringify([original]), setItem: async (key, value) => { if (fail) throw new Error('full'); writes.push(JSON.parse(value)); }, removeItem: async () => {},
+    } },
+  }, ['English']);
+  await screen.flush(); screen.current.edit(screen.current.items[0]); screen.render();
+  screen.current.setText('Revised'); screen.render(); await screen.current.save(); await screen.flush();
+  assert.equal(screen.current.items[0].text, 'Revised'); assert.equal(screen.current.items[0].createdAt, original.createdAt);
+  assert.equal(screen.current.editingId, null); assert.equal(writes.length, 1);
+  fail = true; await screen.current.remove('draft'); await screen.flush();
+  assert.equal(screen.current.items.length, 1); assert.equal(screen.current.message, 'storageError');
+  fail = false; await screen.current.remove('draft'); await screen.flush(); assert.equal(screen.current.items.length, 0);
+  screen.unmount();
+});
+
+test('unreadable question history is never overwritten by a new draft', async () => {
+  let writes = 0;
+  const screen = mount('hooks/useQuestions.ts', 'useQuestions', {
+    'react-native': { Alert: { alert() {} } }, '../constants/copy': copy, '../services/speechService': { speak: async () => {} },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: { getItem: async () => { throw new Error('unreadable'); }, setItem: async () => writes++, removeItem: async () => writes++ } },
+  }, ['English']);
+  await screen.flush(); screen.current.setText('New'); screen.render(); await screen.current.save();
+  assert.equal(writes, 0); assert.equal(screen.current.message, 'storageError'); screen.unmount();
+});
+
+test('speech replay retains the last real spoken message and handles unavailable voices', async () => {
+  const spoken = []; let voices = [{ identifier: 'fr', language: 'fr-FR' }]; const statuses = [];
+  const speech = load('services/speechService.ts', { 'expo-speech': { stop: async () => {}, getAvailableVoicesAsync: async () => voices, speak: (message, options) => spoken.push({ message, options }) } });
+  speech.subscribeSpeech(status => statuses.push(status));
+  await speech.replayLastSpeech(); assert.equal(spoken.length, 0);
+  await speech.speak('Bonjour', 'french'); speech.setSpeechSpeed('slow'); await speech.replayLastSpeech();
+  assert.equal(spoken.length, 2); assert.equal(spoken[1].message, 'Bonjour'); assert.equal(spoken[1].options.rate, 0.7);
+  voices = []; await speech.replayLastSpeech(); assert.equal(spoken.length, 2); assert.equal(statuses.at(-1), 'unavailable');
+  await speech.stopSpeaking(); assert.equal(statuses.at(-1), 'idle');
+});
+
+test('local audio duration limit stops recording, playback conflicts are guarded and timers clean up', async () => {
+  const timers = new Map(); let timerId = 0, stopped = 0, played = 0;
+  const recorder = { isRecording: true, uri: 'local-only', stop: async () => { stopped++; recorder.isRecording = false; } };
+  const recorderState = { isRecording: true, durationMillis: 119000 };
+  const player = { replace() {}, pause() {}, play() { played++; }, seekTo: async () => {} };
+  const runtime = { mountedRef: { current: true }, operationRef: { current: false }, generationRef: { current: 0 } };
+  const screen = mount('hooks/useLocalAudio.ts', 'useLocalAudio', {
+    'react-native': { Alert: { alert() {} }, AppState: { addEventListener: () => ({ remove() {} }) } },
+    'expo-audio': { AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: true }) }, useAudioRecorder: () => recorder, useAudioRecorderState: () => recorderState, useAudioPlayer: () => player, useAudioPlayerStatus: () => ({ playing: false }), RecordingPresets: {}, setAudioModeAsync: async () => {} },
+    '../services/speechService': { stopSpeaking: async () => {} }, '../constants/copy': copy,
+  }, [runtime, 'English'], { setTimeout: (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; }, clearTimeout: id => timers.delete(id) });
+  assert.equal([...timers.values()][0].delay, 1000);
+  await screen.current.startRecording(); assert.equal(stopped, 0);
+  [...timers.values()][0].fn(); await screen.flush(); assert.equal(stopped, 1); assert.equal(screen.current.recordingUri, 'local-only');
+  recorder.isRecording = true; await screen.current.togglePlayback(); assert.equal(played, 0);
+  recorder.isRecording = false; await screen.current.togglePlayback(); assert.equal(played, 1);
+  screen.unmount(); assert.equal(timers.size, 0);
+});

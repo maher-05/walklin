@@ -170,7 +170,7 @@ function mobileScreen(overrides = {}) {
   const calls = { created: 0, ended: 0, stopped: 0, recorded: 0, alerts: [], speech: [] };
   const peer = { connectionState: 'new', close() { this.closed = true; } };
   const stream = { getTracks: () => [{ stop: () => { calls.stopped++; } }], toURL: () => 'stream' };
-  const recorder = { isRecording: false, prepareToRecordAsync: async () => {}, record: () => { calls.recorded++; }, stop: async () => {} };
+  const recorder = overrides.recorder ?? { isRecording: false, prepareToRecordAsync: async () => {}, record: () => { calls.recorded++; }, stop: async () => {} };
   const player = { pause() {}, replace() {}, play() {} };
   const api = {
     ApiError, checkBackend: async () => ({ status: 'ok' }), pairMobile: async () => ({ access_token: 'test-only', device_id: 'device' }),
@@ -292,6 +292,7 @@ test('mobile publisher signals gathered SDP and applies a valid answer', async (
   const peer = new Peer(); const offers = [];
   class Description { constructor(value) { Object.assign(this, value); } }
   const service = loadMobile('services/webrtcService.ts', {
+    './cameraControl': loadMobile('services/cameraControl.ts'),
     'react-native-webrtc': { RTCSessionDescription: Description },
     './walklinApi': { sendWebRTCOffer: async (...args) => { offers.push(args); return { type: 'answer', sdp: 'backend-answer' }; } },
   });
@@ -303,6 +304,7 @@ test('mobile publisher signals gathered SDP and applies a valid answer', async (
 test('mobile publisher closes an ICE wait without sending a late offer', async () => {
   const peer = new Peer(); peer.iceGatheringState = 'gathering'; let signaled = false;
   const service = loadMobile('services/webrtcService.ts', {
+    './cameraControl': loadMobile('services/cameraControl.ts'),
     'react-native-webrtc': {},
     './walklinApi': { sendWebRTCOffer: async () => { signaled = true; } },
   });
@@ -311,4 +313,37 @@ test('mobile publisher closes an ICE wait without sending a late offer', async (
   peer.connectionState = 'closed'; peer.dispatchEvent(new Event('connectionstatechange'));
   await assert.rejects(negotiating, /closed during ICE/);
   assert.equal(signaled, false);
+});
+
+test('viewer start is idempotent during negotiation and cannot restart after cleanup', async () => {
+  const { viewer, calls } = setup();
+  await Promise.all([viewer.start(), viewer.start()]);
+  assert.equal(calls.filter(call => call.options?.method === 'POST').length, 1);
+  viewer.close(); await viewer.start();
+  assert.equal(calls.filter(call => call.options?.method === 'DELETE').length, 1);
+  assert.equal(calls.length, 3);
+});
+
+test('camera switching applies native facing constraints on the existing live track', async () => {
+  const { switchCamera } = loadMobile('services/cameraControl.ts');
+  const applied = [];
+  const track = { remote: false, readyState: 'live', getConstraints: () => ({ width: 640, deviceId: 'old-device' }), getSettings: () => ({ facingMode: 'environment' }), applyConstraints: async value => applied.push(value) };
+  await switchCamera({ getVideoTracks: () => [track] });
+  assert.equal(applied[0].facingMode, 'user'); assert.equal(applied[0].width, 640); assert.equal('deviceId' in applied[0], false);
+  track.getSettings = () => ({ facingMode: 'user' }); await switchCamera({ getVideoTracks: () => [track] });
+  assert.equal(applied[1].facingMode, 'environment');
+  track.readyState = 'ended'; await assert.rejects(switchCamera({ getVideoTracks: () => [track] }), /unavailable/);
+  assert.equal(applied.length, 2);
+});
+
+test('mobile recording rejects overlapping starts and background interruption stops local capture', async () => {
+  let recordingStops = 0;
+  const recorder = { isRecording: false, prepareToRecordAsync: async () => {}, record() { this.isRecording = true; }, stop: async () => { recordingStops++; recorder.isRecording = false; } };
+  const screen = mobileScreen({ recorder }); await screen.pair();
+  await Promise.all([screen.current.audio.startRecording(), screen.current.audio.startRecording()]);
+  assert.equal(recorder.isRecording, true);
+  screen.background(); screen.render();
+  assert.equal(screen.current.state, 'stopped'); assert.equal(screen.calls.created, 0);
+  assert.equal(recordingStops, 1); assert.equal(recorder.isRecording, false);
+  screen.unmount();
 });

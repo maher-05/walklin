@@ -9,11 +9,14 @@ export default function DeviceLinking({ token, french, onAuthLost }: Props) {
   const [approval, setApproval] = useState<LinkRequest | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [reconciliation, setReconciliation] = useState<{ requestId: string; outcome: 'checked' | 'unconfirmed' } | null>(null);
   const pending = useRef<AbortController | null>(null);
   const generation = useRef(0);
-  useEffect(() => () => pending.current?.abort(), []);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; pending.current?.abort(); }; }, []);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
@@ -70,6 +73,7 @@ export default function DeviceLinking({ token, french, onAuthLost }: Props) {
     if (pending.current) return;
     generation.current += 1;
     const controller = new AbortController(); pending.current = controller;
+    setCopied(false); setCopyFailed(false);
     setBusy(true); setError(null); setApproval(null); setReconciliation(null);
     try {
       const result = await generateApproval(token, controller.signal);
@@ -99,6 +103,8 @@ export default function DeviceLinking({ token, french, onAuthLost }: Props) {
       {status === 'expired' && reconciliation?.requestId === requestId && reconciliation?.outcome === 'unconfirmed' && <p>{french ? 'Le statut final n’a pas pu être confirmé. Vérifiez les téléphones associés.' : 'Final approval could not be confirmed. Check the connected phones.'}</p>}
     </div>}
     <button className="primary-button" disabled={busy || status === 'pending'} onClick={() => { void generate(); }}>{busy ? (french ? 'Création…' : 'Generating…') : (french ? 'Générer un nouveau code' : 'Generate approval code')}</button>
+{status === 'pending' && <button className="secondary-button" onClick={() => { void navigator.clipboard?.writeText(approval!.approval_code).then(() => { if (mounted.current) { setCopied(true); setCopyFailed(false); } }).catch(() => { if (mounted.current) setCopyFailed(true); }); if (!navigator.clipboard) setCopyFailed(true); }}>{french ? 'Copier le code' : 'Copy code'}</button>}
+    <p role="status">{copyFailed ? (french ? 'Copie impossible. S?lectionnez le code.' : 'Copy unavailable. Select the code manually.') : copied ? (french ? 'Code copi?' : 'Code copied') : ''}</p>
     {error !== null && <p role="alert" className="error-text">{errorFeedback(error, french)}</p>}
     <p className="muted-note">{french ? 'Le redémarrage du serveur ou le rechargement du navigateur nécessite un nouvel appairage.' : 'Server restart or browser refresh requires pairing and linking again.'}</p>
   </section>;

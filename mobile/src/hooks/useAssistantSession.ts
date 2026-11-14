@@ -4,7 +4,7 @@ import { useCameraPermissions } from 'expo-camera';
 import { setAudioModeAsync } from 'expo-audio';
 import type { MediaStream, RTCPeerConnection } from 'react-native-webrtc';
 import { ApiError, checkBackend, pairMobile, createSession, endSession, type PairedDevice, type WalklinSession } from '../services/walklinApi';
-import { captureCamera, createPublisherConnection, negotiatePublisher } from '../services/webrtcService';
+import { switchCamera, captureCamera, createPublisherConnection, negotiatePublisher } from '../services/webrtcService';
 import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../services/speechService';
 import { errorFeedback } from '../services/errorFeedback';
 import copy from '../constants/copy';
@@ -16,6 +16,8 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const preferencesRef = useRef({ selectedLanguage, voiceFeedbackEnabled });
   useEffect(() => { preferencesRef.current = { selectedLanguage, voiceFeedbackEnabled }; }, [selectedLanguage, voiceFeedbackEnabled]);
   const [state, setState] = useState<AssistantState>('inactive');
+  const [cameraSwitching, setCameraSwitching] = useState(false);
+  const cameraSwitchLock = useRef(false);
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
   useEffect(() => subscribeSpeech(setSpeechStatus), []);
   const [pairedDevice, setPairedDevice] = useState<PairedDevice | null>(null);
@@ -269,7 +271,16 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     update(); const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
   }, [activeSession]);
-  return { state, speechStatus, pairedDevice, authenticationNotice, sessionError, pairingCode, setPairingCode,
+  async function handleSwitchCamera() {
+    const stream = cameraStreamRef.current;
+    if (cameraSwitchLock.current || operationRef.current || state !== 'active' || !stream) return;
+    cameraSwitchLock.current = true; setCameraSwitching(true);
+    const generation = generationRef.current;
+    try { await switchCamera(stream); }
+    catch { if (mountedRef.current && generation === generationRef.current && cameraStreamRef.current === stream) setSessionError(preferencesRef.current.selectedLanguage === 'French' ? 'Changement de caméra indisponible.' : 'Camera switching unavailable.'); }
+    finally { cameraSwitchLock.current = false; if (mountedRef.current) setCameraSwitching(false); }
+  }
+  return { state, cameraSwitching, handleSwitchCamera, speechStatus, pairedDevice, authenticationNotice, sessionError, pairingCode, setPairingCode,
     pairingModalVisible, setPairingModalVisible, pairingBusy, handlePairDevice, activeSession, sessionSeconds,
     permission, requestPermission, handleMainPress, invalidateAuthentication, audio,
     cameraStream: cameraStreamRef.current, isStarting: state === 'starting' || state === 'stopping',

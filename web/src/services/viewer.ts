@@ -17,6 +17,7 @@ export function createViewer(options: ViewerOptions) {
   let peer: RTCPeerConnection | undefined;
   let viewerId: string | undefined;
   let closed = false;
+  let started = false;
   let removeIceListener: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -44,6 +45,8 @@ export function createViewer(options: ViewerOptions) {
   }
 
   async function start() {
+    if (started || closed) return;
+    started = true;
     try {
       options.onState('connecting');
       const session = await api<{ status: string }>(`/sessions/${encodeURIComponent(options.sessionId)}`, options.token, { signal: controller.signal });

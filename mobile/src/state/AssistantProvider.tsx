@@ -7,7 +7,7 @@ import { useBackendHealth } from '../hooks/useBackendHealth';
 function useAppState() {
   const preferences = usePreferences();
   const assistant = useAssistantSession(preferences.language, preferences.voiceFeedbackEnabled);
-  const questions = useQuestions(preferences.language, preferences.voiceFeedbackEnabled);
+  const questions = useQuestions(preferences.language, preferences.voiceFeedbackEnabled && !assistant.audio.recorderState.isRecording && !assistant.audio.recordingBusy && !assistant.audio.playerStatus.playing);
   const health = useBackendHealth();
   return { preferences, assistant, questions, health };
 }

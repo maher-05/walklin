@@ -168,7 +168,7 @@ function mobileScreen(overrides = {}) {
     useRef(value) { const key = index++; return slots[key] ??= { current: value }; },
     useEffect(effect, deps) { const key = index++; if (!slots[key] || deps.some((value, i) => value !== slots[key][i])) { slots[key] = deps; effects.push(() => { cleanups[key]?.(); cleanups[key] = effect(); }); } },
   };
-  const calls = { created: 0, ended: 0, stopped: 0, recorded: 0, alerts: [], speech: [] };
+  const calls = { paired: 0, created: 0, ended: 0, stopped: 0, recorded: 0, alerts: [], speech: [] };
   const peer = { connectionState: 'new', close() { this.closed = true; } };
   const stream = { getTracks: () => [{ stop: () => { calls.stopped++; } }], toURL: () => 'stream' };
   const recorder = overrides.recorder ?? {
@@ -178,7 +178,8 @@ function mobileScreen(overrides = {}) {
   };
   const player = { pause() {}, replace() {}, play() {} };
   const api = {
-    ApiError, checkBackend: async () => ({ status: 'ok' }), pairMobile: async () => ({ access_token: 'test-only', device_id: 'device' }),
+    ApiError, checkBackend: async () => ({ status: 'ok' }),
+    pairMobile: async (...args) => { calls.paired++; if (overrides.pairMobile) return overrides.pairMobile(...args); return { access_token: 'test-only', device_id: 'device' }; },
     createSession: async () => { calls.created++; if (overrides.createSession) return overrides.createSession(); return { session_id: 'session', started_at: new Date().toISOString() }; },
     endSession: async () => { calls.ended++; if (overrides.endSession) return overrides.endSession(); if (overrides.stopError) throw overrides.stopError; if (overrides.stopFails?.()) throw new Error('offline'); },
   };
@@ -211,6 +212,48 @@ test('mobile Start lock prevents duplicate sessions and Stop releases tracks and
   await screen.current.handleMainPress();
   assert.equal(screen.calls.ended, 1); assert.equal(screen.calls.stopped, 1);
   screen.unmount();
+});
+
+test('mobile pairing reports expired approval safely, prevents duplicate taps, and allows retry', async () => {
+  let rejectPair, attempts = 0;
+  const screen = mobileScreen({
+    pairMobile: async () => {
+      attempts++;
+      if (attempts === 1) return new Promise((_, reject) => { rejectPair = reject; });
+      return { access_token: 'test-only', device_id: 'device' };
+    },
+  });
+  try {
+    screen.render(); await new Promise(resolve => setImmediate(resolve)); screen.render();
+    screen.current.setPairingCode('123456'); screen.render();
+    const first = screen.current.handlePairDevice();
+    const duplicate = screen.current.handlePairDevice();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(screen.calls.paired, 1);
+    rejectPair(new ApiError(400, 'expired')); await Promise.all([first, duplicate]); screen.render();
+    assert.equal(screen.current.sessionError, 'Invalid or expired approval code.');
+    assert.equal(screen.current.pairedDevice, null);
+    await screen.current.handlePairDevice(); screen.render();
+    assert.equal(screen.current.pairedDevice.device_id, 'device');
+    assert.equal(screen.calls.paired, 2);
+  } finally { screen.unmount(); }
+});
+
+test('mobile session creation failure is retryable without retaining a false active session', async () => {
+  let fail = true;
+  const screen = mobileScreen({ createSession: async () => {
+    if (fail) throw new ApiError(503);
+    return { session_id: 'session-retry', started_at: new Date().toISOString() };
+  } });
+  try {
+    await screen.pair(); await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.state, 'error');
+    assert.equal(screen.current.activeSession, null);
+    assert.match(screen.current.sessionError, /backend|connect|server/i);
+    fail = false; await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.activeSession.session_id, 'session-retry');
+    assert.equal(screen.calls.created, 2);
+  } finally { screen.unmount(); }
 });
 
 test('mobile denied camera creates no session; denied microphone starts no recording', async () => {

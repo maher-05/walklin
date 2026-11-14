@@ -17,8 +17,6 @@ export function useQuestions(language: Language, voiceFeedbackEnabled = false) {
   const lock = useRef(false);
   const readable = useRef(false);
   const mounted = useRef(true);
-  const preferences = useRef({ language, voiceFeedbackEnabled });
-  useEffect(() => { preferences.current = { language, voiceFeedbackEnabled }; }, [language, voiceFeedbackEnabled]);
   useEffect(() => {
     let alive = true;
     mounted.current = true;
@@ -34,6 +32,9 @@ export function useQuestions(language: Language, voiceFeedbackEnabled = false) {
   }, []);
   async function save() {
     if (!text.trim() || !loaded || !readable.current || lock.current) return;
+    const confirmation = copy[language].saved;
+    const confirmationLanguage = language === 'French' ? 'french' : 'english';
+    const announceConfirmation = voiceFeedbackEnabled;
     lock.current = true; setBusy(true); setMessage(null);
     const now = new Date();
     const added = { id: `${now.getTime()}-${Math.random().toString(36).slice(2)}`, text: text.trim(), createdAt: now.toISOString() };
@@ -42,8 +43,7 @@ export function useQuestions(language: Language, voiceFeedbackEnabled = false) {
       await AsyncStorage.setItem(key, JSON.stringify(next));
       if (mounted.current) {
         setItems(next); setText(''); setEditingId(null); setMessage('saved');
-        const p = preferences.current;
-        if (p.voiceFeedbackEnabled) void speak(copy[p.language].saved, p.language === 'French' ? 'french' : 'english');
+        if (announceConfirmation) void speak(confirmation, confirmationLanguage);
       }
     }
     catch { if (mounted.current) setMessage('storageError'); }

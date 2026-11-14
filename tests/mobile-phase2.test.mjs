@@ -94,6 +94,104 @@ test('saved questions keep existing local storage, reject duplicate submissions 
   assert.equal(writes[1][1], null); assert.equal(screen.current.items.length, 0); screen.unmount();
 });
 
+test('question save confirmation captures its locale and replay retains that spoken language', async () => {
+  const spoken = [];
+  const speech = load('services/speechService.ts', {
+    'expo-speech': {
+      stop: async () => {},
+      getAvailableVoicesAsync: async () => [
+        { identifier: 'english', language: 'en-US' },
+        { identifier: 'french', language: 'fr-FR' },
+      ],
+      speak: (message, options) => spoken.push({ message, options }),
+    },
+  });
+  let releaseFirstWrite;
+  let deferWrite = true;
+  const storage = {
+    getItem: async () => '[]',
+    setItem: () => {
+      if (deferWrite) {
+        deferWrite = false;
+        return new Promise(resolve => { releaseFirstWrite = resolve; });
+      }
+      return Promise.resolve();
+    },
+    removeItem: async () => {},
+  };
+  const screen = mount('hooks/useQuestions.ts', 'useQuestions', {
+    'react-native': { Alert: { alert() {} } },
+    '../constants/copy': copy,
+    '../services/speechService': { speak: (...args) => speech.speak(...args) },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: storage },
+  }, ['English', true]);
+  await screen.flush();
+  screen.current.setText('English draft'); screen.render();
+  const savingEnglish = screen.current.save();
+  screen.render(['French', true]);
+  releaseFirstWrite();
+  await savingEnglish; await screen.flush();
+  assert.equal(spoken[0].message, copy.default.English.saved);
+  assert.equal(spoken[0].options.language, 'en-US');
+  spoken[0].options.onDone();
+
+  screen.current.setText('Question française'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(spoken[1].message, copy.default.French.saved);
+  assert.equal(spoken[1].options.language, 'fr-FR');
+  spoken[1].options.onDone();
+
+  screen.render(['English', true]);
+  screen.current.setText('English after switching back'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(spoken[2].message, copy.default.English.saved);
+  assert.equal(spoken[2].options.language, 'en-US');
+  spoken[2].options.onDone();
+
+  screen.render(['French', true]);
+  screen.render(['English', true]);
+  screen.render(['French', true]);
+  screen.current.setText('Question après changements rapides'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(spoken[3].message, copy.default.French.saved);
+  assert.equal(spoken[3].options.language, 'fr-FR');
+  spoken[3].options.onDone();
+
+  screen.render(['English', true]);
+  await speech.replayLastSpeech();
+  assert.equal(spoken[4].message, copy.default.French.saved);
+  assert.equal(spoken[4].options.language, 'fr-FR');
+  screen.unmount();
+});
+
+test('question save respects disabled voice feedback and storage failure never announces success', async () => {
+  const spoken = [];
+  let fail = false;
+  const screen = mount('hooks/useQuestions.ts', 'useQuestions', {
+    'react-native': { Alert: { alert() {} } },
+    '../constants/copy': copy,
+    '../services/speechService': { speak: (...args) => { spoken.push(args); } },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: {
+      getItem: async () => '[]',
+      setItem: async () => { if (fail) throw new Error('storage unavailable'); },
+      removeItem: async () => {},
+    } },
+  }, ['English', false]);
+  await screen.flush();
+  screen.current.setText('Silent confirmation'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(screen.current.message, 'saved');
+  assert.equal(spoken.length, 0);
+
+  screen.render(['French', true]);
+  fail = true;
+  screen.current.setText('Échec de stockage'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(screen.current.message, 'storageError');
+  assert.equal(spoken.length, 0);
+  screen.unmount();
+});
+
 test('English and French cover identical mobile UI keys with honest unavailable-feature labels', () => {
   assert.deepEqual(Object.keys(copy.default.English).sort(), Object.keys(copy.default.French).sort());
   assert.ok(Object.values(copy.default.French).every(value => typeof value === 'string' && value.trim()));

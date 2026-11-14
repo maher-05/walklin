@@ -164,6 +164,7 @@ function mobileScreen(overrides = {}) {
   const slots = []; let index = 0; let effects = []; const cleanups = [];
   const react = {
     useState(initial) { const key = index++; if (!(key in slots)) slots[key] = typeof initial === 'function' ? initial() : initial; return [slots[key], value => { slots[key] = typeof value === 'function' ? value(slots[key]) : value; }]; },
+    useCallback(fn, deps) { const i = index++; if (!slots[i] || deps.some((value, n) => value !== slots[i].deps[n])) slots[i] = { fn, deps }; return slots[i].fn; },
     useRef(value) { const key = index++; return slots[key] ??= { current: value }; },
     useEffect(effect, deps) { const key = index++; if (!slots[key] || deps.some((value, i) => value !== slots[key][i])) { slots[key] = deps; effects.push(() => { cleanups[key]?.(); cleanups[key] = effect(); }); } },
   };
@@ -174,7 +175,7 @@ function mobileScreen(overrides = {}) {
   const player = { pause() {}, replace() {}, play() {} };
   const api = {
     ApiError, checkBackend: async () => ({ status: 'ok' }), pairMobile: async () => ({ access_token: 'test-only', device_id: 'device' }),
-    createSession: async () => { calls.created++; return { session_id: 'session', started_at: new Date().toISOString() }; },
+    createSession: async () => { calls.created++; if (overrides.createSession) return overrides.createSession(); return { session_id: 'session', started_at: new Date().toISOString() }; },
     endSession: async () => { calls.ended++; if (overrides.endSession) return overrides.endSession(); if (overrides.stopError) throw overrides.stopError; if (overrides.stopFails?.()) throw new Error('offline'); },
   };
   const appListeners = new Set();
@@ -189,7 +190,7 @@ function mobileScreen(overrides = {}) {
     'expo-camera': { useCameraPermissions: () => [{ granted: overrides.cameraGranted !== false }, async () => ({ granted: overrides.cameraGranted !== false }), async () => ({ granted: overrides.cameraGranted !== false })] },
     '../constants/copy': copy, '../services/speechService': speech, '../services/walklinApi': api,
     '../services/errorFeedback': feedback, './useLocalAudio': localAudio,
-    '../services/webrtcService': { captureCamera: overrides.capture ?? (async () => stream), createPublisherConnection: async () => peer, negotiatePublisher: async () => {} },
+    '../services/webrtcService': { captureCamera: overrides.capture ?? (async () => stream), createPublisherConnection: overrides.createPeer ?? (async () => peer), negotiatePublisher: async () => {} },
   }, { console: { log() {}, error() {} } }).useAssistantSession;
   let current;
   function render(language = 'English', voiceFeedbackEnabled = false) { index = 0; effects = []; current = controller(language, voiceFeedbackEnabled); for (const effect of effects) effect(); }
@@ -346,4 +347,79 @@ test('mobile recording rejects overlapping starts and background interruption st
   assert.equal(screen.current.state, 'stopped'); assert.equal(screen.calls.created, 0);
   assert.equal(recordingStops, 1); assert.equal(recorder.isRecording, false);
   screen.unmount();
+});
+
+test('mobile API honors caller cancellation, skips pre-aborted requests and removes abort listeners', async () => {
+  let calls = 0, signal, removed = 0;
+  const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
+    fetch: async (_, options) => { calls++; signal = options.signal; return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })); },
+  });
+  const controller = new AbortController();
+  const originalRemove = controller.signal.removeEventListener.bind(controller.signal);
+  controller.signal.removeEventListener = (...args) => { removed++; originalRemove(...args); };
+  const pending = api.apiRequest('/health', { signal: controller.signal });
+  assert.notEqual(signal, controller.signal); controller.abort();
+  await assert.rejects(pending, error => error.name === 'RequestCancelledError');
+  assert.equal(signal.aborted, true); assert.equal(removed, 1);
+  await assert.rejects(api.apiRequest('/health', { signal: controller.signal }), error => error.name === 'RequestCancelledError');
+  assert.equal(calls, 1);
+});
+
+test('mobile API keeps timeouts distinct from user cancellation and preserves body-read cancellation', async () => {
+  let timer;
+  const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
+    setTimeout: fn => { timer = fn; return 1; }, clearTimeout() {},
+    fetch: async (_, options) => new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('abort')))),
+  });
+  const pending = api.apiRequest('/health', {}, undefined, 1000); timer();
+  await assert.rejects(pending, error => error.name !== 'RequestCancelledError' && /1 seconds/.test(error.message));
+  let finish;
+  const slowBody = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
+    fetch: async () => ({ ok: true, text: () => new Promise(resolve => { finish = resolve; }) }),
+  });
+  const controller = new AbortController(); const body = slowBody.apiRequest('/health', { signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve)); controller.abort(); finish('{"status":"ok"}');
+  await assert.rejects(body, error => error.name === 'RequestCancelledError');
+});
+
+test('stale publisher callbacks cannot change a replacement session, and preview state follows cleanup', async () => {
+  const peers = [];
+  const screen = mobileScreen({ createPeer: async () => { const peer = { connectionState: 'new', close() {} }; peers.push(peer); return peer; } });
+  try {
+    await screen.pair(); await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.cameraStream, screen.stream);
+    const oldCallback = peers[0].onconnectionstatechange;
+    peers[0].connectionState = 'connected'; oldCallback(); screen.render();
+    await screen.current.handleMainPress(); screen.render(); assert.equal(screen.current.cameraStream, null);
+    await screen.current.handleMainPress(); peers[1].connectionState = 'connected'; peers[1].onconnectionstatechange(); screen.render();
+    peers[0].connectionState = 'failed'; oldCallback(); screen.render();
+    assert.equal(screen.current.state, 'active'); assert.equal(screen.current.cameraStream, screen.stream);
+    assert.equal(screen.calls.created, 2);
+  } finally { screen.unmount(); }
+});
+
+test('unexpected camera track termination stops the publisher and retains ownership for explicit Stop', async () => {
+  let stopped = 0;
+  const track = { stop() { stopped++; } };
+  const stream = { getTracks: () => [track], toURL: () => 'camera' };
+  const screen = mobileScreen({ capture: async () => stream });
+  try {
+    await screen.pair(); await screen.current.handleMainPress(); screen.render(); track.onended(); screen.render();
+    assert.equal(screen.current.state, 'error'); assert.equal(screen.current.cameraStream, null);
+    assert.equal(stopped, 1); assert.ok(screen.current.activeSession);
+    await screen.current.handleMainPress(); screen.render(); assert.equal(screen.calls.ended, 1); assert.equal(screen.calls.created, 1);
+  } finally { screen.unmount(); }
+});
+
+test('backgrounding during session creation retains late ownership when compensating Stop fails', async () => {
+  let finish, fail = true;
+  const screen = mobileScreen({ createSession: () => new Promise(resolve => { finish = resolve; }), stopFails: () => fail });
+  try {
+    await screen.pair(); const start = screen.current.handleMainPress();
+    await new Promise(resolve => setImmediate(resolve)); screen.background();
+    finish({ session_id: 'late', started_at: new Date().toISOString() }); await start; screen.render();
+    assert.equal(screen.current.state, 'error'); assert.equal(screen.current.activeSession.session_id, 'late');
+    fail = false; await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.calls.created, 1); assert.equal(screen.calls.ended, 2); assert.equal(screen.current.activeSession, null);
+  } finally { screen.unmount(); }
 });

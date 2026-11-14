@@ -104,7 +104,7 @@ export default function DeviceLinking({ token, french, onAuthLost }: Props) {
     </div>}
     <button className="primary-button" disabled={busy || status === 'pending'} onClick={() => { void generate(); }}>{busy ? (french ? 'Création…' : 'Generating…') : (french ? 'Générer un nouveau code' : 'Generate approval code')}</button>
 {status === 'pending' && <button className="secondary-button" onClick={() => { void navigator.clipboard?.writeText(approval!.approval_code).then(() => { if (mounted.current) { setCopied(true); setCopyFailed(false); } }).catch(() => { if (mounted.current) setCopyFailed(true); }); if (!navigator.clipboard) setCopyFailed(true); }}>{french ? 'Copier le code' : 'Copy code'}</button>}
-    <p role="status">{copyFailed ? (french ? 'Copie impossible. S?lectionnez le code.' : 'Copy unavailable. Select the code manually.') : copied ? (french ? 'Code copi?' : 'Code copied') : ''}</p>
+    <p role="status">{copyFailed ? (french ? 'Copie impossible. Sélectionnez le code.' : 'Copy unavailable. Select the code manually.') : copied ? (french ? 'Code copié' : 'Code copied') : ''}</p>
     {error !== null && <p role="alert" className="error-text">{errorFeedback(error, french)}</p>}
     <p className="muted-note">{french ? 'Le redémarrage du serveur ou le rechargement du navigateur nécessite un nouvel appairage.' : 'Server restart or browser refresh requires pairing and linking again.'}</p>
   </section>;

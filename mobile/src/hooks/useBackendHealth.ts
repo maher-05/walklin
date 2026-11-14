@@ -12,24 +12,34 @@ export function useBackendHealth() {
     let busy = false;
     let active = AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let request: AbortController | undefined;
     async function refresh() {
       if (disposed || busy || !active) return;
       clearTimeout(timer); busy = true;
+      const controller = new AbortController();
+      request = controller;
       setStatus(current => current === 'offline' ? 'checking' : current);
       try {
-        const response = await checkBackend();
-        if (!disposed && active) { setStatus(response.status === 'ok' ? 'online' : 'offline'); setCheckedAt(Date.now()); }
-      } catch { if (!disposed && active) { setStatus('offline'); setCheckedAt(Date.now()); } }
-      finally { busy = false; if (!disposed && active) timer = setTimeout(() => { void refresh(); }, 15000); }
+        const response = await checkBackend(controller.signal);
+        if (!disposed && active && !controller.signal.aborted) { setStatus(response.status === 'ok' ? 'online' : 'offline'); setCheckedAt(Date.now()); }
+      } catch { if (!disposed && active && !controller.signal.aborted) { setStatus('offline'); setCheckedAt(Date.now()); } }
+      finally {
+        busy = false;
+        if (!disposed && active) {
+          if (controller.signal.aborted) void refresh();
+          else timer = setTimeout(() => { void refresh(); }, 15000);
+        }
+      }
     }
     refreshRef.current = () => { void refresh(); };
     void refresh();
     const subscription = AppState.addEventListener('change', next => {
       active = next === 'active';
       clearTimeout(timer);
+      if (!active) request?.abort();
       if (active) void refresh();
     });
-    return () => { disposed = true; clearTimeout(timer); subscription.remove(); refreshRef.current = () => {}; };
+    return () => { disposed = true; request?.abort(); clearTimeout(timer); subscription.remove(); refreshRef.current = () => {}; };
   }, []);
   return { status, checkedAt, refresh: () => refreshRef.current() };
 }

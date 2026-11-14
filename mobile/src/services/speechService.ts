@@ -15,27 +15,57 @@ export function subscribeSpeech(listener: (status: SpeechStatus) => void): () =>
   return () => { listeners.delete(listener); };
 }
 export function setSpeechSpeed(value: SpeechSpeed): void { speed = value; }
+/** Frontend text only; no answer or API schema. Stay below the native input limit. */
+export function speechChunks(message: string, limit: number): string[] {
+  if (!Number.isInteger(limit) || limit < 2) throw new Error('Invalid speech text limit.');
+  const chunks: string[] = [];
+  let remaining = message.trim();
+  while (remaining.length > limit) {
+    let end = remaining.lastIndexOf(' ', limit);
+    if (end <= 0) end = limit;
+    // Never split a UTF-16 surrogate pair between native speech calls.
+    if (end === limit && /[\uD800-\uDBFF]/.test(remaining[end - 1])) end--;
+    chunks.push(remaining.slice(0, end).trim());
+    remaining = remaining.slice(end).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks;
+}
 export async function speak(message: string, language: SpeechLanguage = 'english'): Promise<void> {
   if (!message.trim()) return;
   const attempt = ++generation;
   try {
     await Speech.stop();
+    if (attempt !== generation) return;
     const code = language === 'french' ? 'fr' : 'en';
     const voices = await Speech.getAvailableVoicesAsync();
     if (attempt !== generation) return;
     const voice = voices.find(item => item.language.toLowerCase().startsWith(code));
     if (!voice) { publish('unavailable'); return; }
     lastSpeech = { message, language };
-    Speech.speak(message, {
-      language: voice.language, voice: voice.identifier, pitch: 1, rate: SPEECH_RATES[speed],
-      onStart: () => { if (attempt === generation) publish('speaking'); },
-      onDone: () => { if (attempt === generation) publish('idle'); },
-      onStopped: () => { if (attempt === generation) publish('idle'); },
-      onError: () => { if (attempt === generation) publish('error'); },
-    });
+    const nativeLimit = Speech.maxSpeechInputLength;
+    const chunks = speechChunks(message, Number.isFinite(nativeLimit) && nativeLimit >= 2 ? Math.min(4000, nativeLimit) : 4000);
+    const rate = SPEECH_RATES[speed];
+    const say = (index: number) => {
+      if (attempt !== generation) return;
+      try {
+        Speech.speak(chunks[index], {
+          language: voice.language, voice: voice.identifier, pitch: 1, rate,
+          onStart: () => { if (attempt === generation) publish('speaking'); },
+          onDone: () => {
+            if (attempt !== generation) return;
+            if (index + 1 < chunks.length) say(index + 1);
+            else publish('idle');
+          },
+          onStopped: () => { if (attempt === generation) { ++generation; publish('idle'); } },
+          onError: () => { if (attempt === generation) { ++generation; publish('error'); } },
+        });
+      } catch { if (attempt === generation) publish('error'); }
+    };
+    say(0);
   } catch { if (attempt === generation) publish('error'); }
 }
 export async function stopSpeaking(): Promise<void> {
-  ++generation;
-  try { await Speech.stop(); publish('idle'); } catch { publish('error'); }
+  const attempt = ++generation;
+  try { await Speech.stop(); if (attempt === generation) publish('idle'); } catch { if (attempt === generation) publish('error'); }
 }

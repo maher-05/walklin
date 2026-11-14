@@ -41,6 +41,11 @@ export class ApiError extends Error {
   }
 }
 
+/** Client-side cancellation; this does not claim to cancel server processing. */
+export class RequestCancelledError extends Error {
+  constructor() { super('Request cancelled.'); this.name = 'RequestCancelledError'; }
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit & { expectedStatus?: number } = {},
@@ -49,9 +54,14 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const { expectedStatus, ...fetchOptions } = options;
+  const callerSignal = options.signal;
+  const cancel = () => controller.abort();
+  callerSignal?.addEventListener('abort', cancel, { once: true });
+  if (callerSignal?.aborted) controller.abort();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    if (callerSignal?.aborted) throw new RequestCancelledError();
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
       ...fetchOptions,
       signal: controller.signal,
@@ -63,6 +73,8 @@ export async function apiRequest<T>(
     });
 
     const raw = await response.text();
+    if (callerSignal?.aborted) throw new RequestCancelledError();
+    if (controller.signal.aborted) throw new Error('Request timed out.');
     let data: unknown = null;
     if (raw) {
       try {
@@ -81,6 +93,7 @@ export async function apiRequest<T>(
     if (expectedStatus !== undefined && response.status !== expectedStatus) throw new Error('Unexpected backend response status.');
     return data as T;
   } catch (error) {
+    if (callerSignal?.aborted) throw new RequestCancelledError();
     if (controller.signal.aborted) {
       throw new Error(`Walklin backend did not respond within ${Math.round(timeoutMs / 1000)} seconds.`);
     }
@@ -90,15 +103,16 @@ export async function apiRequest<T>(
     throw error;
   } finally {
     clearTimeout(timeout);
+    callerSignal?.removeEventListener('abort', cancel);
   }
 }
 
-export async function checkBackend(): Promise<{
+export async function checkBackend(signal?: AbortSignal): Promise<{
   service: string;
   status: string;
   version: string;
 }> {
-  return apiRequest('/health');
+  return apiRequest('/health', { signal });
 }
 
 export async function pairMobile(pairingCode: string): Promise<PairedDevice> {

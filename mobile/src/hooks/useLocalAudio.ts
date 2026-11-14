@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
 import { AudioModule, useAudioRecorder, useAudioRecorderState, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { stopSpeaking } from '../services/speechService';
@@ -26,16 +26,17 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
 
   // Refresh OS permissions without asking again when the app returns.
   useEffect(() => {
+    let alive = true;
     const checkMicrophonePermission = async () => {
       const status = await AudioModule.getRecordingPermissionsAsync();
-      if (mountedRef.current) setMicPermission(status.granted);
+      if (alive && mountedRef.current) setMicPermission(status.granted);
     };
 
-    const refresh = () => { void checkMicrophonePermission().catch(() => { if (mountedRef.current) setMicPermission(false); }); };
+    const refresh = () => { void checkMicrophonePermission().catch(() => { if (alive && mountedRef.current) setMicPermission(false); }); };
     refresh();
     const subscription = AppState.addEventListener('change', next => { if (next === 'active') refresh(); });
-    return () => subscription.remove();
-  }, []);
+    return () => { alive = false; subscription.remove(); };
+  }, [mountedRef]);
 
   // Request microphone permission when needed
   const requestMicPermission = async () => {
@@ -71,7 +72,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
         await audioRecorder.stop().catch(() => {});
         await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
       }
-    } catch (error) {
+    } catch {
       if (mountedRef.current) Alert.alert(isFrench ? 'Erreur audio' : 'Recording error', isFrench ? 'Enregistrement impossible.' : 'Could not start recording.');
       await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
     } finally {
@@ -81,7 +82,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
   };
 
   // Stop recording audio
-  const stopRecording = async () => {
+  const stopRecording = useCallback(async () => {
     if (recordingBusyRef.current) return;
     recordingBusyRef.current = true;
     setRecordingBusy(true);
@@ -100,14 +101,14 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
         isFrench ? 'Enregistrement local' : 'Local recording saved',
         uri ? (isFrench ? 'Prêt à écouter. Aucun audio envoyé au serveur.' : 'Ready to play. No audio was sent to the server.') : (isFrench ? 'Fichier indisponible.' : 'Recording location unavailable.')
       );
-    } catch (error) {
+    } catch {
       if (mountedRef.current) Alert.alert(isFrench ? 'Erreur audio' : 'Recording error', isFrench ? 'Arrêt impossible.' : 'Could not stop recording.');
     } finally {
       await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
       recordingBusyRef.current = false;
       if (mountedRef.current) setRecordingBusy(false);
     }
-  };
+  }, [audioRecorder, audioPlayer, isFrench, mountedRef]);
 
   // Play or pause the saved recording
   const togglePlayback = async () => {
@@ -134,7 +135,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
     if (!recorderState.isRecording) return;
     const timer = setTimeout(() => { void stopRecording(); }, Math.max(0, 120000 - recorderState.durationMillis));
     return () => clearTimeout(timer);
-  }, [recorderState.isRecording, recorderState.durationMillis]);
+  }, [recorderState.isRecording, recorderState.durationMillis, stopRecording]);
 
   return { audioRecorder, audioPlayer, recorderState, playerStatus, recordingUri, recordingBusy, recordingBusyRef,
     micPermission, startRecording, stopRecording, togglePlayback, stopPlayback, requestMicPermission };

@@ -8,7 +8,7 @@ function load(file, imports = {}, globals = {}) {
   const source = readFileSync(new URL(`../mobile/src/${file}`, import.meta.url), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
-  vm.runInNewContext(code, { exports, require: key => { assert.ok(key in imports, key); return imports[key]; }, setTimeout, clearTimeout, ...globals });
+  vm.runInNewContext(code, { exports, require: key => { assert.ok(key in imports, key); return imports[key]; }, setTimeout, clearTimeout, AbortController, ...globals });
   return exports;
 }
 function mount(file, name, imports, args = [], globals = {}) {
@@ -16,6 +16,7 @@ function mount(file, name, imports, args = [], globals = {}) {
   let cursor = 0, effects, current, mounted = true;
   const react = {
     useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], value => { assert.ok(mounted, 'update after unmount'); slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
+    useCallback(fn, deps) { const i = cursor++; if (!slots[i] || deps.some((value, n) => value !== slots[i].deps[n])) slots[i] = { fn, deps }; return slots[i].fn; },
     useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial }; },
     useEffect(effect, deps) { const i = cursor++; if (!slots[i] || deps.some((value, n) => value !== slots[i][n])) { slots[i] = deps; effects.push(() => { cleanups[i]?.(); cleanups[i] = effect(); }); } },
   };
@@ -208,4 +209,80 @@ test('local audio duration limit stops recording, playback conflicts are guarded
   recorder.isRecording = true; await screen.current.togglePlayback(); assert.equal(played, 0);
   recorder.isRecording = false; await screen.current.togglePlayback(); assert.equal(played, 1);
   screen.unmount(); assert.equal(timers.size, 0);
+});
+
+test('long speech is bounded by native limits, uses one voice and cancels remaining chunks', async () => {
+  const spoken = [], statuses = [];
+  const speech = load('services/speechService.ts', { 'expo-speech': {
+    maxSpeechInputLength: 12, stop: async () => {}, getAvailableVoicesAsync: async () => [{ language: 'fr-FR', identifier: 'fr' }],
+    speak: (text, options) => spoken.push({ text, options }),
+  } });
+  speech.subscribeSpeech(status => statuses.push(status));
+  const original = 'Bonjour tout le monde et bonne journee';
+  await speech.speak(original, 'french'); assert.equal(spoken.length, 1);
+  spoken[0].options.onDone(); assert.equal(spoken.length, 2);
+  await speech.stopSpeaking(); spoken[1].options.onDone(); assert.equal(spoken.length, 2);
+  assert.equal(statuses.at(-1), 'idle');
+  await speech.replayLastSpeech(); assert.equal(spoken[2].text, spoken[0].text);
+  for (let i = 2; i < spoken.length; i++) spoken[i].options.onDone();
+  assert.ok(spoken.every(chunk => chunk.text.length <= 12 && chunk.options.voice === 'fr'));
+  assert.equal(spoken.slice(2).map(chunk => chunk.text).join(' '), original);
+  assert.equal(statuses.at(-1), 'idle');
+  const unicode = speech.speechChunks('ab😀cd😀ef', 3);
+  assert.equal(unicode.join(''), 'ab😀cd😀ef'); assert.ok(unicode.every(chunk => chunk.length <= 3));
+});
+
+test('a late Stop speech completion never marks a newer utterance idle', async () => {
+  let finish, stops = 0; const statuses = [], spoken = [];
+  const speech = load('services/speechService.ts', { 'expo-speech': {
+    stop: () => ++stops === 1 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(),
+    getAvailableVoicesAsync: async () => [{ language: 'en-US', identifier: 'en' }], speak: (_, options) => spoken.push(options),
+  } });
+  speech.subscribeSpeech(status => statuses.push(status)); const oldStop = speech.stopSpeaking();
+  await speech.speak('Current text'); spoken[0].onStart(); finish(); await oldStop;
+  assert.deepEqual(statuses, ['speaking']); await speech.stopSpeaking(); assert.equal(statuses.at(-1), 'idle');
+});
+
+test('operation presentation is inactive by default, bilingual and contains no backend operation', () => {
+  const feedback = load('components/OperationFeedback.tsx', {
+    'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-native': { Text: 'Text', ActivityIndicator: 'ActivityIndicator' }, './ui': ui, '../constants/colors': colors,
+  }).default;
+  assert.equal(feedback({ status: 'idle', language: 'English', message: '' }), null);
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
+  const actions = [];
+  const failed = nodes(feedback({ status: 'failed', language: 'French', message: 'Test failure', onRetry: () => actions.push('retry') }));
+  assert.ok(failed.some(node => node.type === ui.Notice && node.props.error));
+  failed.find(node => node.type === ui.Button).props.onPress(); assert.deepEqual(actions, ['retry']);
+  const text = 'Long frontend text '.repeat(1000);
+  const completed = nodes(feedback({ status: 'completed', language: 'English', message: 'Test completion', text }));
+  assert.ok(completed.some(node => node.type === 'Text' && node.props.selectable && node.props.children === text));
+  const pending = nodes(feedback({ status: 'processing', language: 'French', message: 'Test progress', onCancel: () => actions.push('cancel') }));
+  assert.ok(pending.some(node => node.type === 'ActivityIndicator')); pending.find(node => node.type === ui.Button).props.onPress();
+  assert.deepEqual(actions, ['retry', 'cancel']);
+});
+
+test('health aborts background requests and ignores their late success after foreground restoration', async () => {
+  const listeners = new Set(), requests = [], timers = new Map(); let nextTimer = 0;
+  const screen = mount('hooks/useBackendHealth.ts', 'useBackendHealth', {
+    'react-native': { AppState: { currentState: 'active', addEventListener: (_, callback) => { listeners.add(callback); return { remove: () => listeners.delete(callback) }; } } },
+    '../services/walklinApi': { checkBackend: signal => new Promise(resolve => requests.push({ signal, resolve })) },
+  }, [], { setTimeout: fn => { timers.set(++nextTimer, fn); return nextTimer; }, clearTimeout: id => timers.delete(id) });
+  listeners.forEach(fn => fn('background')); assert.equal(requests[0].signal.aborted, true);
+  listeners.forEach(fn => fn('active')); requests[0].resolve({ status: 'ok' }); await screen.flush();
+  assert.equal(screen.current.status, 'checking'); assert.equal(requests.length, 2);
+  requests[1].resolve({ status: 'ok' }); await screen.flush(); assert.equal(screen.current.status, 'online');
+  screen.unmount(); assert.equal(requests[1].signal.aborted, true); assert.equal(timers.size, 0);
+});
+
+test('native speech interruption and error prevent late completion from advancing queued text', async () => {
+  const spoken = [], statuses = [];
+  const speech = load('services/speechService.ts', { 'expo-speech': {
+    maxSpeechInputLength: 8, stop: async () => {}, getAvailableVoicesAsync: async () => [{ language: 'en-US', identifier: 'en' }],
+    speak: (text, options) => spoken.push(options),
+  } });
+  speech.subscribeSpeech(status => statuses.push(status));
+  await speech.speak('First second third'); spoken[0].onStopped(); spoken[0].onDone();
+  assert.equal(spoken.length, 1); assert.equal(statuses.at(-1), 'idle');
+  await speech.speak('First second third'); spoken[1].onError(); spoken[1].onDone();
+  assert.equal(spoken.length, 2); assert.equal(statuses.at(-1), 'error');
 });

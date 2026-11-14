@@ -36,7 +36,7 @@ function harness(file, imports, props, globals = {}) {
     useCallback(fn, deps) { const i = index++; if (!slots[i] || deps.some((dep, n) => dep !== slots[i].deps[n])) slots[i] = { fn, deps }; return slots[i].fn; },
     useEffect(fn, deps) { const i = index++; if (!slots[i] || deps.some((dep, n) => dep !== slots[i][n])) { slots[i] = deps; effects.push(() => { cleanups[i]?.(); cleanups[i] = fn(); }); } },
   };
-  const jsx = (type, props) => ({ type, props });
+  const jsx = (type, props) => typeof type === 'function' && type.name === 'LinkButton' ? type(props) : ({ type, props });
   const intervals = new Map(); let intervalId = 0;
   const component = compile(file, { ...imports, react, 'react/jsx-runtime': { jsx, jsxs: jsx } }, {
     setInterval: fn => { intervals.set(++intervalId, fn); return intervalId; }, clearInterval: id => intervals.delete(id), ...globals,
@@ -113,7 +113,7 @@ test('mobile handles list errors, authentication loss and ignores late responses
   await failed.open(); assert.equal(failed.calls.authLost, true); assert.match(failed.text(), /Authentication expired/); failed.unmount();
   let resolve;
   const screen = mobile({ listDashboards: () => new Promise(done => { resolve = done; }) });
-  screen.unmount(); resolve([dashboard]); await tick();
+  await tick(); screen.unmount(); resolve([dashboard]); await tick();
 });
 
 test('mobile router updates localized destinations without owning or recreating the assistant', async () => {
@@ -134,7 +134,7 @@ test('mobile router updates localized destinations without owning or recreating 
   screen.unmount();
 });
 
-function browser(options = {}) {
+function browser(options = {}, globals = {}) {
   const tasks = [], viewers = [], media = { srcObject: null, play: async () => {} };
   const props = { language: 'en', dashboardToken: 'dashboard-only', onTokenChange(value) { props.dashboardToken = value; }, t: {} };
   const screen = harness('web/src/pages/LiveSessionPage.tsx', {
@@ -144,7 +144,7 @@ function browser(options = {}) {
     '../services/linkContract': contract,
     '../services/polling': { poll: (task, onError) => { const controller = new AbortController(); const item = { controller, async run() { try { await task(controller.signal); } catch (error) { onError(error); } } }; tasks.push(item); void item.run(); return () => controller.abort(); } },
     '../components/DeviceLinking': { default: 'DeviceLinking' },
-  }, props, { media });
+  }, props, { media, ...globals });
   return { ...screen, viewers, tasks, media };
 }
 
@@ -433,4 +433,33 @@ test('dashboard overview distinguishes backend reachability from pairing and off
   assert.equal(screen.button('Pair browser').disabled, true);
   screen.update({ backendStatus: 'offline' }); assert.equal(screen.nodes().find(node => node.type === 'StatusCard').props.status, 'Unavailable');
   screen.unmount();
+});
+
+test('mobile focus refresh uses the newest token after an older request releases the lock', async () => {
+  const calls = []; let finish;
+  const screen = mobile({ listDashboards: token => { calls.push(token); return calls.length === 1 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve([dashboard]); } });
+  await tick(); screen.update({ token: 'replacement-mobile' }); await screen.flush();
+  finish([]); await screen.flush();
+  assert.deepEqual(calls, ['mobile-only', 'replacement-mobile']); assert.match(screen.text(), /Browser label/); screen.unmount();
+});
+
+test('mobile immediately unmounted linking screen never starts its deferred refresh', async () => {
+  const screen = mobile(); screen.unmount(); await tick(); assert.equal(screen.calls.list, 0);
+});
+
+test('browser page cache restoration closes old media and creates one fresh authorized viewer', async () => {
+  const events = new Map();
+  const screen = browser({}, { window: { addEventListener: (type, fn) => events.set(type, fn), removeEventListener: type => events.delete(type) } });
+  await screen.flush(); const viewer = screen.viewers[0];
+  viewer.config.onState('connected'); screen.nodes().find(node => node.type === 'video').props.onPlaying(); await screen.flush(); assert.equal(screen.nodes().find(node => node.props?.className === 'session-badge').props.children, 'LIVE');
+  events.get('pagehide')(); await screen.flush(); assert.equal(viewer.closed, true); assert.equal(screen.media.srcObject, null); assert.equal(screen.nodes().find(node => node.props?.className === 'session-badge').props.children, 'Connection closed');
+  events.get('pageshow')({ persisted: true }); await screen.flush(); assert.equal(screen.viewers.length, 2);
+  events.get('pageshow')({ persisted: false }); await screen.flush(); assert.equal(screen.viewers.length, 2);
+  screen.unmount(); assert.equal(events.size, 0); assert.equal(screen.viewers[1].closed, true);
+});
+
+test('a revocation confirmation from an unmounted phone screen never sends a request', async () => {
+  const screen = mobile(); await screen.open(); screen.button('Revoke access').onPress();
+  const confirm = screen.calls.alerts[0][2][1].onPress; screen.unmount(); confirm(); await tick();
+  assert.equal(screen.calls.revoke, 0);
 });

@@ -102,9 +102,19 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
       if (error instanceof ApiError && error.status === 401) authLost();
     });
     const element = video.current;
-    const unload = () => viewer.close();
-    if (typeof window !== 'undefined') window.addEventListener('pagehide', unload);
-    return () => { if (typeof window !== 'undefined') window.removeEventListener('pagehide', unload); disposed = true; viewer.close(); viewerRef.current = null; viewerSessionRef.current = ''; if (element) element.srcObject = null; };
+    const unload = () => {
+      if (disposed) return;
+      viewer.close();
+      setPlaying(false); setState('closed');
+      if (element) element.srcObject = null;
+    };
+    // Back/Forward cache may restore this mounted page with its peer already closed.
+    const restore = (event: PageTransitionEvent) => { if (event.persisted && !disposed) setRetry(value => value + 1); };
+    if (typeof window !== 'undefined') { window.addEventListener('pagehide', unload); window.addEventListener('pageshow', restore); }
+    return () => {
+      if (typeof window !== 'undefined') { window.removeEventListener('pagehide', unload); window.removeEventListener('pageshow', restore); }
+      disposed = true; viewer.close(); viewerRef.current = null; viewerSessionRef.current = ''; if (element) element.srcObject = null;
+    };
   }, [target, token, retry, authLost]);
   const seconds = session ? Math.max(0, Math.floor((now - Date.parse(session.started_at)) / 1000)) : 0;
   const duration = `${Math.floor(seconds / 3600).toString().padStart(2, '0')}:${Math.floor(seconds % 3600 / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;

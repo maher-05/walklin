@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setSpeechSpeed, stopSpeaking, type SpeechSpeed } from '../services/speechService';
 import type { Language } from '../types/assistant';
@@ -22,10 +22,10 @@ export function usePreferences() {
     return () => { alive = false; };
   }, []);
   // Serialize writes so rapid preference changes cannot persist out of order.
-  const [writer] = useState(() => ({ chain: Promise.resolve() }));
+  const writer = useRef(Promise.resolve());
   useEffect(() => {
     let alive = true;
-    writer.chain = writer.chain.catch(() => {}).then(async () => {
+    writer.current = writer.current.catch(() => {}).then(async () => {
       if (!loaded || !dirty) return;
       await AsyncStorage.multiSet([[keys.voice, String(voiceFeedbackEnabled)], [keys.speed, speechSpeed], [keys.language, language]]);
       if (alive) setSaveFailed(false);

@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import colors from '../constants/colors';
 import { ApiError } from '../services/walklinApi';
 import { approveDashboard, listDashboards, previewDashboard, revokeDashboard } from '../services/dashboardLinks';
 import { remainingSeconds, type DashboardLink, type LinkPreview } from '../services/linkContract';
-type Props = { token: string; french: boolean; onAuthLost: () => void };
-export default function LinkedDashboards({ token, french, onAuthLost }: Props) {
-  const [visible, setVisible] = useState(false);
+import { theme } from '../constants/theme';
+import copy from '../constants/copy';
+type Props = { token: string; french: boolean; onAuthLost: () => void; active?: boolean };
+export default function LinkedDashboards({ token, french, onAuthLost, active = true }: Props) {
+  const visible = active;
+  const t = copy[french ? 'French' : 'English'];
   const [code, setCode] = useState('');
   const [preview, setPreview] = useState<LinkPreview | null>(null);
   const [links, setLinks] = useState<DashboardLink[]>([]);
@@ -18,6 +21,7 @@ export default function LinkedDashboards({ token, french, onAuthLost }: Props) {
   const lock = useRef(false);
   const generation = useRef(0);
   const mounted = useRef(true);
+  const activeRef = useRef(active);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; generation.current += 1; };
@@ -47,27 +51,32 @@ export default function LinkedDashboards({ token, french, onAuthLost }: Props) {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError(''); setSuccess('');
     const attempt = generation.current;
-    const valid = () => mounted.current && attempt === generation.current;
+    const valid = () => mounted.current && activeRef.current && attempt === generation.current;
     try { await action(valid); } catch (error) { if (valid()) feedback(error); }
-    finally { lock.current = false; if (valid()) setBusy(false); }
+    finally {
+      lock.current = false;
+      if (mounted.current) {
+        setBusy(false);
+        // A focus refresh may have arrived while this older request held the lock.
+        if (activeRef.current && attempt !== generation.current) void run(refresh);
+      }
+    }
   }
   async function refresh(valid: () => boolean) {
     const found = await listDashboards(token);
     if (valid()) { setLinks(found); setLoaded(true); }
   }
-  function close() {
-    if (lock.current) return;
-    generation.current += 1; setVisible(false); setPreview(null); setCode(''); setError(''); setSuccess('');
-  }
+  useEffect(() => {
+    activeRef.current = active;
+    generation.current += 1;
+    setPreview(null); setCode(''); setError(''); setSuccess('');
+    if (active) void run(refresh);
+  }, [active, token]);
   const expired = preview ? remainingSeconds(preview.expires_at, now) === 0 : false;
   const button = (label: string, action: () => void, disabled = false, danger = false) => <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={action} style={[styles.button, danger && styles.danger, disabled && styles.disabled]}><Text style={styles.buttonText}>{label}</Text></Pressable>;
-  return <>
-    {button(french ? 'Tableaux de bord associés' : 'Linked Dashboards', () => { setVisible(true); void run(refresh); })}
-    <Modal visible={visible} animationType="slide" onRequestClose={close}>
-      <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+  return <View style={styles.content}>
         <Text style={styles.eyebrow}>WALKLIN / {french ? 'ACCÈS SÉCURISÉ' : 'SECURE ACCESS'}</Text>
-        <Text accessibilityRole="header" style={styles.title}>{french ? 'Tableaux de bord associés' : 'Linked Dashboards'}</Text>
-        <Text style={styles.copy}>{french ? 'Générez un code sur le navigateur appairé, puis saisissez ses huit chiffres ici.' : 'Generate an approval code in your paired browser, then enter its eight digits here.'}</Text>
+        <Text style={styles.copy}>{t.linkHelp}</Text>
         {!preview ? <View style={styles.card}>
           <Text style={styles.label}>{french ? 'Code d’autorisation' : 'Approval code'}</Text>
           <TextInput style={styles.input} accessibilityLabel={french ? 'Code à huit chiffres' : 'Eight-digit approval code'} value={code} onChangeText={value => { setCode(value.replace(/\D/g, '').slice(0, 8)); setSuccess(''); }} keyboardType="number-pad" maxLength={8} placeholder="0000 0000" placeholderTextColor={colors.muted} editable={!busy} autoComplete="off" />
@@ -93,7 +102,7 @@ export default function LinkedDashboards({ token, french, onAuthLost }: Props) {
         {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
         {!!success && <Text accessibilityLiveRegion="polite" style={styles.label}>{success}</Text>}
         <Text style={styles.heading}>{french ? 'Autorisations actuelles' : 'Current authorizations'}</Text>
-        {loaded && links.length === 0 && <Text style={styles.copy}>{french ? 'Aucun tableau de bord associé.' : 'No linked dashboards yet.'}</Text>}
+        {loaded && links.length === 0 && <View style={styles.card}><Text style={styles.heading}>{t.noDashboards}</Text><Text style={styles.copy}>{t.noDashboardsHint}</Text></View>}
         {links.map(link => <View key={link.link_id} style={styles.card}>
           <Text style={styles.heading}>{link.dashboard_name}</Text>
           <Text style={styles.copy}>{new Date(link.approved_at).toLocaleString(french ? 'fr-FR' : 'en-US')}</Text>
@@ -104,22 +113,19 @@ export default function LinkedDashboards({ token, french, onAuthLost }: Props) {
           ]), busy, true)}
         </View>)}
         {button(french ? 'Actualiser les autorisations' : 'Refresh authorizations', () => { void run(refresh); }, busy)}
-        {button(french ? 'Retour au tableau de bord' : 'Back to dashboard', close, busy)}
-      </ScrollView>
-    </Modal>
-  </>;
+  </View>;
 }
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { padding: 24, paddingTop: 48, paddingBottom: 48, gap: 16, width: '100%', maxWidth: 680, alignSelf: 'center' },
+  content: { gap: theme.space.lg, width: '100%' },
   eyebrow: { color: colors.primary, fontSize: 11, fontWeight: '700', letterSpacing: 2 },
   title: { color: colors.text, fontSize: 27, fontWeight: '700', flexShrink: 1 },
   heading: { color: colors.text, fontSize: 18, fontWeight: '600' },
   copy: { color: colors.muted, fontSize: 15, lineHeight: 23 },
   label: { color: colors.primary, fontSize: 15, fontWeight: '600' },
-  card: { padding: 20, borderRadius: 20, backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1, gap: 16 },
+  card: { padding: 20, borderRadius: theme.radius.card, backgroundColor: colors.card, borderColor: colors.border, borderWidth: 1, gap: 16 },
   input: { borderColor: colors.border, borderWidth: 1, borderRadius: 12, padding: 16, minHeight: 60, color: colors.text, fontSize: 26, letterSpacing: 5, textAlign: 'center' },
-  button: { minHeight: 50, borderRadius: 14, padding: 14, backgroundColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+  button: { minHeight: theme.layout.minTouch + 6, borderRadius: theme.radius.control, padding: 16, backgroundColor: colors.elevated, alignItems: 'center', justifyContent: 'center' },
   buttonText: { color: colors.text, fontWeight: '600', fontSize: 15 },
   danger: { borderWidth: 1, borderColor: colors.danger }, disabled: { opacity: 0.45 },
   error: { color: colors.danger, fontSize: 15, lineHeight: 23 },

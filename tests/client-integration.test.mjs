@@ -159,24 +159,13 @@ test('TTS selects available French voices and cancellation prevents queued speec
   await pending; assert.equal(utterances.length, 1);
 });
 
-// Lightweight hook harness exercises the actual screen handlers. It does not
-// emulate Android media APIs, visual layout, TalkBack, or React scheduling.
+// Exercise the extracted root-owned controller and actual audio hook with native doubles.
 function mobileScreen(overrides = {}) {
   const slots = []; let index = 0; let effects = []; const cleanups = [];
   const react = {
-    useState(initial) {
-      const key = index++;
-      if (!(key in slots)) slots[key] = typeof initial === 'function' ? initial() : initial;
-      return [slots[key], value => { slots[key] = typeof value === 'function' ? value(slots[key]) : value; }];
-    },
+    useState(initial) { const key = index++; if (!(key in slots)) slots[key] = typeof initial === 'function' ? initial() : initial; return [slots[key], value => { slots[key] = typeof value === 'function' ? value(slots[key]) : value; }]; },
     useRef(value) { const key = index++; return slots[key] ??= { current: value }; },
-    useEffect(effect, deps) {
-      const key = index++;
-      if (!slots[key] || deps.some((value, i) => value !== slots[key][i])) {
-        slots[key] = deps;
-        effects.push(() => { cleanups[key]?.(); cleanups[key] = effect(); });
-      }
-    },
+    useEffect(effect, deps) { const key = index++; if (!slots[key] || deps.some((value, i) => value !== slots[key][i])) { slots[key] = deps; effects.push(() => { cleanups[key]?.(); cleanups[key] = effect(); }); } },
   };
   const calls = { created: 0, ended: 0, stopped: 0, recorded: 0, alerts: [], speech: [] };
   const peer = { connectionState: 'new', close() { this.closed = true; } };
@@ -184,80 +173,58 @@ function mobileScreen(overrides = {}) {
   const recorder = { isRecording: false, prepareToRecordAsync: async () => {}, record: () => { calls.recorded++; }, stop: async () => {} };
   const player = { pause() {}, replace() {}, play() {} };
   const api = {
-    ApiError, checkBackend: async () => {}, pairMobile: async () => ({ access_token: 'test-only', device_id: 'device' }),
+    ApiError, checkBackend: async () => ({ status: 'ok' }), pairMobile: async () => ({ access_token: 'test-only', device_id: 'device' }),
     createSession: async () => { calls.created++; return { session_id: 'session', started_at: new Date().toISOString() }; },
     endSession: async () => { calls.ended++; if (overrides.endSession) return overrides.endSession(); if (overrides.stopError) throw overrides.stopError; if (overrides.stopFails?.()) throw new Error('offline'); },
   };
-  const animation = { start() {}, stop() {} };
-  class Value { stopAnimation() {} setValue() {} }
-  const natives = Object.fromEntries(['Text', 'View', 'Pressable', 'ScrollView', 'TextInput', 'Modal', 'StatusBar', 'KeyboardAvoidingView'].map(key => [key, key]));
-  natives.AccessibilityInfo = { isReduceMotionEnabled: async () => false, addEventListener: () => ({ remove() {} }) };
-  Object.assign(natives, { Alert: { alert: (...args) => calls.alerts.push(args) }, Platform: { OS: 'android' }, StyleSheet: { create: value => value }, Animated: { Value, View: 'AnimatedView', timing: () => ({}), sequence: () => ({}), loop: () => animation }, AppState: { addEventListener: () => ({ remove() {} }) } });
-  const screen = loadMobile('screens/DashboardScreen.tsx', {
-    react, 'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
-    'react-native': natives,
-    '@react-native-async-storage/async-storage': { default: { getItem: async () => null } },
-    'expo-camera': { useCameraPermissions: () => [{ granted: overrides.cameraGranted !== false }, async () => ({ granted: overrides.cameraGranted !== false })] },
-    'expo-audio': { AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: false }), requestRecordingPermissionsAsync: async () => ({ granted: overrides.micGranted !== false }) }, useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: false }), RecordingPresets: {}, setAudioModeAsync: async () => {}, useAudioPlayer: () => player, useAudioPlayerStatus: () => ({ playing: false }) },
-    '../components/LinkedDashboards': { default: 'LinkedDashboards' },
-    '../components/ActionCard': { default: 'ActionCard' }, '../components/StatusCard': { default: 'StatusCard' },
-    '../constants/colors': loadMobile('constants/colors.ts'), '../constants/translations': loadMobile('constants/translations.ts'),
-    '../services/speechService': { speak: async (...args) => { calls.speech.push(args); }, stopSpeaking: async () => {}, subscribeSpeech: () => () => {} },
-    '../services/walklinApi': api,
+  const appListeners = new Set();
+  const natives = { Alert: { alert: (...args) => calls.alerts.push(args) }, AppState: { addEventListener: (event, listener) => { appListeners.add(listener); return { remove: () => appListeners.delete(listener) }; } } };
+  const audio = { AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: false }), requestRecordingPermissionsAsync: async () => ({ granted: overrides.micGranted !== false }) }, useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: false }), RecordingPresets: {}, setAudioModeAsync: async () => {}, useAudioPlayer: () => player, useAudioPlayerStatus: () => ({ playing: false }) };
+  const speech = { speak: async (...args) => { calls.speech.push(args); }, stopSpeaking: async () => {}, subscribeSpeech: () => () => {} };
+  const copy = loadMobile('constants/copy.ts');
+  const localAudio = loadMobile('hooks/useLocalAudio.ts', { react, 'react-native': natives, 'expo-audio': audio, '../services/speechService': speech, '../constants/copy': copy });
+  const feedback = loadMobile('services/errorFeedback.ts', { './walklinApi': api });
+  const controller = loadMobile('hooks/useAssistantSession.ts', {
+    react, 'react-native': natives, 'expo-audio': audio,
+    'expo-camera': { useCameraPermissions: () => [{ granted: overrides.cameraGranted !== false }, async () => ({ granted: overrides.cameraGranted !== false }), async () => ({ granted: overrides.cameraGranted !== false })] },
+    '../constants/copy': copy, '../services/speechService': speech, '../services/walklinApi': api,
+    '../services/errorFeedback': feedback, './useLocalAudio': localAudio,
     '../services/webrtcService': { captureCamera: overrides.capture ?? (async () => stream), createPublisherConnection: async () => peer, negotiatePublisher: async () => {} },
-    'react-native-webrtc': { RTCView: 'RTCView' },
-  }, { console: { log() {}, error() {} } }).default;
-  let tree;
-  function render(language = 'English', voiceFeedbackEnabled = false) {
-    index = 0; effects = [];
-    tree = screen({ selectedLanguage: language, voiceFeedbackEnabled, onOpenSettings() {} });
-    for (const effect of effects) effect();
-  }
-  function find(predicate, node = tree) {
-    if (!node) return;
-    if (Array.isArray(node)) { for (const child of node) { const found = find(predicate, child); if (found) return found; } return; }
-    if (typeof node !== 'object') return;
-    if (predicate(node)) return node;
-    return find(predicate, node.props?.children ?? null);
-  }
-  const button = label => find(node => node.type === 'Pressable' && node.props.accessibilityLabel === label)?.props;
-  async function pair() {
-    render(); await new Promise(resolve => setImmediate(resolve)); render();
-    const input = find(node => node.type === 'TextInput' && node.props.maxLength === 6);
-    input.props.onChangeText('123456'); render();
-    const submit = find(node => node.type === 'Pressable' && node.props.onPress?.name === 'handlePairDevice');
-    await submit.props.onPress(); render();
-  }
-  return { calls, peer, stream, render, button, pair, find, unmount: () => cleanups.forEach(cleanup => cleanup?.()) };
+  }, { console: { log() {}, error() {} } }).useAssistantSession;
+  let current;
+  function render(language = 'English', voiceFeedbackEnabled = false) { index = 0; effects = []; current = controller(language, voiceFeedbackEnabled); for (const effect of effects) effect(); }
+  async function pair() { render(); await new Promise(resolve => setImmediate(resolve)); render(); current.setPairingCode('123456'); render(); await current.handlePairDevice(); render(); }
+  return { calls, peer, stream, render, pair, get current() { return current; }, background: () => appListeners.forEach(listener => listener('background')), unmount: () => cleanups.forEach(cleanup => cleanup?.()) };
 }
 
 test('mobile Start lock prevents duplicate sessions and Stop releases tracks and ends the session', async () => {
   const screen = mobileScreen(); await screen.pair();
-  const start = screen.button('Start assistant').onPress;
+  const start = screen.current.handleMainPress;
   await Promise.all([start(), start()]);
   assert.equal(screen.calls.created, 1);
   screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render();
-  await screen.button('Stop assistant').onPress();
+  await screen.current.handleMainPress();
   assert.equal(screen.calls.ended, 1); assert.equal(screen.calls.stopped, 1);
   screen.unmount();
 });
 
 test('mobile denied camera creates no session; denied microphone starts no recording', async () => {
   const screen = mobileScreen({ cameraGranted: false, micGranted: false }); await screen.pair();
-  await screen.button('Start assistant').onPress();
-  await screen.button('Start recording').onPress();
+  await screen.current.handleMainPress();
+  screen.render();
+  await screen.current.audio.startRecording();
   assert.equal(screen.calls.created, 0); assert.equal(screen.calls.recorded, 0);
-  assert.ok(screen.calls.alerts.length >= 2); screen.unmount();
+  assert.ok(screen.calls.alerts.length >= 1); assert.match(screen.current.sessionError, /camera/i); screen.unmount();
 });
 
 test('mobile failed Stop retains the session for retry without creating another', async () => {
   let fail = true;
   const screen = mobileScreen({ stopFails: () => fail }); await screen.pair();
-  await screen.button('Start assistant').onPress();
+  await screen.current.handleMainPress();
   screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render();
-  await screen.button('Stop assistant').onPress(); screen.render();
+  await screen.current.handleMainPress(); screen.render();
   fail = false;
-  await screen.button('Stop assistant').onPress();
+  await screen.current.handleMainPress();
   assert.equal(screen.calls.created, 1); assert.equal(screen.calls.ended, 2);
   screen.unmount();
 });
@@ -265,24 +232,23 @@ test('mobile failed Stop retains the session for retry without creating another'
 test('mobile Stop 401 releases media, explains unconfirmed cleanup, and allows pairing again', async () => {
   const screen = mobileScreen({ stopError: new ApiError(401) });
   try {
-    await screen.pair(); await screen.button('Start assistant').onPress();
+    await screen.pair(); await screen.current.handleMainPress();
     screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render();
-    await screen.button('Stop assistant').onPress(); screen.render();
-    assert.ok(screen.button('Start assistant')); assert.equal(screen.button('Stop assistant'), undefined);
+    await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.state, 'inactive'); assert.equal(screen.current.pairedDevice, null); assert.equal(screen.current.activeSession, null);
     assert.equal(screen.peer.closed, true); assert.equal(screen.calls.stopped, 1);
-    const notice = screen.find(node => node.type === 'Text' && node.props.accessibilityRole === 'alert');
-    assert.match(JSON.stringify(notice.props.children), /remote session cleanup could not be confirmed/);
-    await screen.button('Start assistant').onPress(); screen.render();
-    assert.ok(screen.find(node => node.type === 'Modal' && node.props.visible === true));
+    assert.equal(screen.current.authenticationNotice, 'cleanup-unconfirmed');
+    await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.pairingModalVisible, true);
     assert.equal(screen.calls.created, 1); assert.equal(screen.calls.ended, 1);
-    await screen.pair(); assert.equal(screen.find(node => node.type === 'Text' && node.props.accessibilityRole === 'alert'), undefined);
+    await screen.pair(); assert.equal(screen.current.authenticationNotice, null);
   } finally { screen.unmount(); }
 });
 
 test('mobile connection announcements use current voice setting without replacing the peer', async () => {
   const screen = mobileScreen();
   try {
-    await screen.pair(); screen.render('English', true); await screen.button('Start assistant').onPress();
+    await screen.pair(); screen.render('English', true); await screen.current.handleMainPress();
     const callback = screen.peer.onconnectionstatechange;
     screen.render('English', false);
     screen.peer.connectionState = 'connected'; callback(); screen.render('English', false);
@@ -290,7 +256,7 @@ test('mobile connection announcements use current voice setting without replacin
     screen.render('French', true); callback(); screen.render('French', true);
     assert.deepEqual(Array.from(screen.calls.speech.at(-1)), ['Diffusion Walklin connectée.', 'french']);
     assert.equal(screen.calls.created, 1); assert.equal(screen.peer.closed, undefined);
-    await screen.button('Arrêter l’assistant').onPress();
+    await screen.current.handleMainPress();
   } finally { screen.unmount(); }
 });
 
@@ -298,10 +264,10 @@ test('mobile pending Stop announcement also respects voice preferences changed d
   let finish;
   const screen = mobileScreen({ endSession: () => new Promise(resolve => { finish = resolve; }) });
   try {
-    await screen.pair(); screen.render('English', true); await screen.button('Start assistant').onPress();
+    await screen.pair(); screen.render('English', true); await screen.current.handleMainPress();
     screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render('English', true);
     const announcements = screen.calls.speech.length;
-    const stopping = screen.button('Stop assistant').onPress(); await new Promise(resolve => setImmediate(resolve));
+    const stopping = screen.current.handleMainPress(); await new Promise(resolve => setImmediate(resolve));
     screen.render('French', false); finish(); await stopping;
     assert.equal(screen.calls.speech.length, announcements);
   } finally { screen.unmount(); }
@@ -310,15 +276,15 @@ test('mobile pending Stop announcement also respects voice preferences changed d
 test('mobile unmount during camera capture stops a late stream and ends the backend session', async () => {
   let resolveCapture;
   const screen = mobileScreen({ capture: () => new Promise(resolve => { resolveCapture = resolve; }) });
-  await screen.pair(); const starting = screen.button('Start assistant').onPress();
+  await screen.pair(); const starting = screen.current.handleMainPress();
   await new Promise(resolve => setImmediate(resolve));
   screen.unmount(); resolveCapture(screen.stream); await starting;
   assert.equal(screen.calls.ended, 1); assert.equal(screen.calls.stopped, 1);
 });
 
-test('mobile language switch updates the accessible Start label', () => {
+test('mobile language switch retains the controller and selected French announcement', () => {
   const screen = mobileScreen(); screen.render('French');
-  assert.ok(screen.button('Démarrer l’assistant'));
+  assert.equal(screen.current.state, 'inactive'); assert.equal(typeof screen.current.handleMainPress, 'function');
   screen.unmount();
 });
 

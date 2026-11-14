@@ -22,6 +22,9 @@ function compile(file, imports, globals = {}) {
   vm.runInNewContext(code, { exports, require: name => { assert.ok(name in imports, `Missing double: ${name}`); return imports[name]; }, setTimeout, clearTimeout, AbortController, ...globals });
   return exports;
 }
+const mobileCopy = compile('mobile/src/constants/copy.ts', {});
+const mobileColors = compile('mobile/src/constants/colors.ts', {});
+const mobileTheme = compile('mobile/src/constants/theme.ts', { './colors': mobileColors });
 
 // Run actual component handlers/effects with host/native/network doubles. No physical-device claim.
 function harness(file, imports, props, globals = {}) {
@@ -69,8 +72,9 @@ function mobile(apiOverrides = {}) {
   const screen = harness('mobile/src/components/LinkedDashboards.tsx', {
     'react-native': { ...native, StyleSheet: { create: value => value }, Alert: { alert: (...args) => calls.alerts.push(args) } },
     '../constants/colors': { default: {} }, '../services/walklinApi': { ApiError }, '../services/dashboardLinks': api, '../services/linkContract': contract,
+    '../constants/theme': mobileTheme, '../constants/copy': mobileCopy,
   }, { token: 'mobile-only', french: false, onAuthLost() { calls.authLost = true; } });
-  async function open() { screen.button('Linked Dashboards').onPress(); await screen.flush(); }
+  async function open() { await screen.flush(); }
   async function enter() { const input = screen.nodes().find(node => node.type === 'TextInput'); input.props.onChangeText('12345678'); screen.render(); await screen.button('Preview request').onPress(); await screen.flush(); }
   return { ...screen, calls, open, enter };
 }
@@ -109,28 +113,25 @@ test('mobile handles list errors, authentication loss and ignores late responses
   await failed.open(); assert.equal(failed.calls.authLost, true); assert.match(failed.text(), /Authentication expired/); failed.unmount();
   let resolve;
   const screen = mobile({ listDashboards: () => new Promise(done => { resolve = done; }) });
-  screen.button('Linked Dashboards').onPress(); screen.unmount(); resolve([dashboard]); await tick();
+  screen.unmount(); resolve([dashboard]); await tick();
 });
 
-test('mobile navigator forwards changed language and voice preferences to the retained Dashboard subtree', async () => {
-  const saved = [], speech = [];
+test('mobile router updates localized destinations without owning or recreating the assistant', async () => {
+  const preferences = { language: 'English', loaded: true };
+  const Tabs = Object.assign(() => null, { Screen: 'TabScreen' });
   const screen = harness('mobile/src/navigation/AppNavigator.tsx', {
-    'react-native': { View: 'View' },
-    '@react-native-async-storage/async-storage': { __esModule: true, default: { getItem: async () => null, setItem: async (...args) => { saved.push(args); } } },
-    '../screens/DashboardScreen': { __esModule: true, default: 'DashboardScreen' },
-    '../screens/SettingsScreen': { __esModule: true, default: 'SettingsScreen' },
-    '../constants/translations': { __esModule: true, default: { English: {}, French: {} } },
-    '../services/speechService': { setSpeechSpeed() {}, stopSpeaking: async () => { speech.push('stopped'); } },
+    'expo-router': { Tabs },
+    'react-native': { Text: 'Text', useWindowDimensions: () => ({ fontScale: 1.3 }) },
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 24 }) },
+    '../state/AssistantProvider': { useWalklin: () => ({ preferences }) },
+    '../constants/copy': mobileCopy, '../constants/theme': mobileTheme,
+    '../components/NavigationIcon': { __esModule: true, default: 'NavigationIcon' },
   }, {});
-  await screen.flush(); screen.nodes().find(node => node.type === 'DashboardScreen').props.onOpenSettings(); await screen.flush();
-  const settings = screen.nodes().find(node => node.type === 'SettingsScreen');
-  settings.props.onLanguageChange('French'); settings.props.onVoiceFeedbackChange(false); await screen.flush();
-  const dashboard = screen.nodes().find(node => node.type === 'DashboardScreen');
-  assert.equal(dashboard.props.selectedLanguage, 'French'); assert.equal(dashboard.props.voiceFeedbackEnabled, false);
-  assert.ok(screen.nodes().some(node => node.type === 'View' && node.props.style?.display === 'none'));
-  assert.equal(speech.length, 1); assert.ok(saved.some(([key, value]) => key === '@walklin/voiceFeedbackEnabled' && value === 'false'));
-  screen.nodes().find(node => node.type === 'SettingsScreen').props.onBack(); await screen.flush();
-  assert.equal(screen.nodes().filter(node => node.type === 'DashboardScreen').length, 1); screen.unmount();
+  assert.deepEqual(screen.nodes().filter(node => node.type === 'TabScreen').map(node => node.props.name), ['index', 'dashboards', 'settings']);
+  assert.equal(screen.nodes().find(node => node.type === Tabs).props.screenOptions.tabBarStyle.paddingBottom, 24);
+  preferences.language = 'French'; screen.update({}); await screen.flush();
+  assert.equal(screen.nodes().find(node => node.type === 'TabScreen' && node.props.name === 'settings').props.options.title, 'Paramètres');
+  screen.unmount();
 });
 
 function browser(options = {}) {

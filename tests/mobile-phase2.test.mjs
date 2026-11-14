@@ -211,6 +211,166 @@ test('local audio duration limit stops recording, playback conflicts are guarded
   screen.unmount(); assert.equal(timers.size, 0);
 });
 
+test('local voice permission denial is announced and never starts the recorder', async () => {
+  let starts = 0;
+  const recorder = { isRecording: false, prepareToRecordAsync: async () => {}, record() { starts++; this.isRecording = true; }, stop: async () => {} };
+  const screen = mount('hooks/useLocalAudio.ts', 'useLocalAudio', {
+    'react-native': { AppState: { addEventListener: () => ({ remove() {} }) } },
+    'expo-audio': {
+      AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: false }), requestRecordingPermissionsAsync: async () => ({ granted: false }) },
+      useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: recorder.isRecording, durationMillis: 0 }),
+      useAudioPlayer: () => ({ pause() {}, play() {}, replace() {}, seekTo: async () => {} }), useAudioPlayerStatus: () => ({ playing: false }),
+      RecordingPresets: {}, setAudioModeAsync: async () => {},
+    },
+    '../services/speechService': { stopSpeaking: async () => {} },
+  }, [{ mountedRef: { current: true }, operationRef: { current: false }, generationRef: { current: 0 } }, 'English']);
+  await screen.flush();
+  await screen.current.startRecording();
+  screen.render();
+  assert.equal(screen.current.voiceState, 'error');
+  assert.equal(screen.current.audioError, 'permissionDenied');
+  assert.equal(screen.current.micPermission, false);
+  assert.equal(starts, 0);
+  assert.equal(screen.current.recordingBusy, false);
+  screen.unmount();
+});
+
+test('local recording starts once, finalizes locally, and cancellation releases an active recording', async () => {
+  let starts = 0, stops = 0;
+  const recorder = {
+    isRecording: false, uri: 'file://local-only',
+    async prepareToRecordAsync() {},
+    record() { starts++; this.isRecording = true; },
+    async stop() { stops++; this.isRecording = false; },
+  };
+  const modes = [];
+  const screen = mount('hooks/useLocalAudio.ts', 'useLocalAudio', {
+    'react-native': { AppState: { addEventListener: () => ({ remove() {} }) } },
+    'expo-audio': {
+      AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: true }) },
+      useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: recorder.isRecording, durationMillis: 1250 }),
+      useAudioPlayer: () => ({ pause() {}, play() {}, replace() {}, seekTo: async () => {} }), useAudioPlayerStatus: () => ({ playing: false }),
+      RecordingPresets: {}, setAudioModeAsync: async mode => modes.push(mode),
+    },
+    '../services/speechService': { stopSpeaking: async () => {} },
+  }, [{ mountedRef: { current: true }, operationRef: { current: false }, generationRef: { current: 0 } }, 'English']);
+  await screen.flush();
+  await Promise.all([screen.current.startRecording(), screen.current.startRecording()]);
+  screen.render();
+  assert.equal(starts, 1);
+  assert.equal(screen.current.voiceState, 'listening');
+  await screen.current.stopRecording();
+  screen.render();
+  assert.equal(screen.current.voiceState, 'completed');
+  assert.equal(screen.current.recordingUri, 'file://local-only');
+  assert.equal(modes.at(-1).allowsRecording, false);
+
+  await screen.current.startRecording();
+  await screen.current.cancelRecording();
+  screen.render();
+  assert.equal(starts, 2);
+  assert.equal(stops, 2);
+  assert.equal(screen.current.voiceState, 'cancelled');
+  assert.equal(screen.current.recordingUri, null);
+  assert.equal(screen.current.recordingBusy, false);
+  screen.unmount();
+});
+
+test('recording start and stop failures restore audio mode and expose retryable errors', async () => {
+  let failPrepare = true, failStop = false;
+  const recorder = {
+    isRecording: false,
+    async prepareToRecordAsync() { if (failPrepare) throw new Error('device unavailable'); },
+    record() { this.isRecording = true; },
+    async stop() { if (failStop) throw new Error('stop failed'); this.isRecording = false; },
+  };
+  const modes = [];
+  const screen = mount('hooks/useLocalAudio.ts', 'useLocalAudio', {
+    'react-native': { AppState: { addEventListener: () => ({ remove() {} }) } },
+    'expo-audio': {
+      AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: true }) },
+      useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: recorder.isRecording, durationMillis: 0 }),
+      useAudioPlayer: () => ({ pause() {}, play() {}, replace() {}, seekTo: async () => {} }), useAudioPlayerStatus: () => ({ playing: false }),
+      RecordingPresets: {}, setAudioModeAsync: async mode => modes.push(mode),
+    },
+    '../services/speechService': { stopSpeaking: async () => {} },
+  }, [{ mountedRef: { current: true }, operationRef: { current: false }, generationRef: { current: 0 } }, 'French']);
+  await screen.flush();
+  await screen.current.startRecording();
+  screen.render();
+  assert.equal(screen.current.audioError, 'recordingStartError');
+  assert.equal(modes.at(-1).allowsRecording, false);
+  assert.equal(screen.current.recordingBusy, false);
+
+  failPrepare = false;
+  await screen.current.startRecording();
+  screen.render();
+  failStop = true;
+  await screen.current.stopRecording();
+  screen.render();
+  assert.equal(screen.current.voiceState, 'error');
+  assert.equal(screen.current.audioError, 'recordingStopError');
+  assert.equal(screen.current.recordingBusy, false);
+  assert.equal(modes.at(-1).allowsRecording, false);
+  screen.unmount();
+});
+
+test('voice controls announce local completion, preserve drafts, and stop or replay speech accessibly', async () => {
+  const actions = [];
+  const t = copy.default.French;
+  const context = {
+    preferences: { language: 'French' },
+    assistant: {
+      speechStatus: 'speaking',
+      isStarting: false,
+      audio: {
+        voiceState: 'completed', audioError: null, recorderState: { isRecording: false, durationMillis: 4200 },
+        playerStatus: { playing: false }, recordingUri: 'file://local-only', recordingBusy: false, micPermission: true,
+        audioPlayer: { pause() { actions.push('pauseClip'); } },
+        cancelRecording: async () => actions.push('cancel'),
+        requestMicPermission: async () => true, startRecording: async () => {}, stopRecording: async () => {},
+        togglePlayback: async () => {}, stopPlayback: () => actions.push('stopClip'),
+      },
+    },
+    questions: {
+      loaded: true, items: [{ id: 'draft', text: 'Question locale', createdAt: '2026-11-14T10:00:00Z' }],
+      busy: false, text: '', setText() {}, save() {}, clear() {}, editingId: null, edit() {}, cancelEdit() {}, remove: async () => {},
+    },
+  };
+  let closed = 0, replayed = 0, spokenStopped = 0;
+  const screen = mount('components/LocalTools.tsx', 'default', {
+    'react-native': {
+      ...natives, Modal: 'Modal', TextInput: 'TextInput', AccessibilityInfo: {}, Animated: {},
+      Linking: { openSettings: async () => {} }, Platform: { OS: 'android' },
+    },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    '../state/AssistantProvider': { useWalklin: () => context },
+    './ui': ui, '../constants/copy': copy, '../constants/colors': colors,
+    '../services/speechService': { replayLastSpeech: async () => { replayed++; }, stopSpeaking: async () => { spokenStopped++; } },
+  }, [{ visible: true, onClose: () => closed++ }]);
+  function nodes(node) { return !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)]; }
+  let all = nodes(screen.current);
+  const text = all.filter(node => node.type === 'Text').map(node => node.props.children).flat().join(' ');
+  assert.match(text, /Enregistrement sauvegardé/);
+  assert.ok(all.some(node => node.type === ui.Notice && node.props.text === t.transcribeUnavailable));
+  assert.match(text, /Question locale/);
+  const replay = all.find(node => node.type === ui.Button && node.props.label === t.replaySpeech);
+  const stop = all.find(node => node.type === ui.Button && node.props.label === t.stopSpeech);
+  assert.ok(replay && stop);
+  replay.props.onPress(); stop.props.onPress(); await screen.flush();
+  assert.equal(replayed, 1); assert.equal(spokenStopped, 1); assert.deepEqual(actions, ['pauseClip']);
+  context.assistant.audio.voiceState = 'listening'; screen.render();
+  all = nodes(screen.current);
+  const cancel = all.find(node => node.type === ui.Button && node.props.label === t.cancelRecording);
+  assert.ok(cancel); cancel.props.onPress(); await screen.flush();
+  assert.equal(actions.at(-1), 'cancel');
+  const close = all.find(node => node.type === ui.Button && node.props.label === t.close);
+  close.props.onPress(); await screen.flush();
+  assert.equal(closed, 1); assert.equal(spokenStopped, 2); assert.equal(actions.at(-1), 'pauseClip');
+  screen.unmount();
+});
+
 test('long speech is bounded by native limits, uses one voice and cancels remaining chunks', async () => {
   const spoken = [], statuses = [];
   const speech = load('services/speechService.ts', { 'expo-speech': {

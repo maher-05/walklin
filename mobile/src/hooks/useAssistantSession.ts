@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
 import { useCameraPermissions } from 'expo-camera';
-import { setAudioModeAsync } from 'expo-audio';
 import type { MediaStream, RTCPeerConnection } from 'react-native-webrtc';
 import { ApiError, checkBackend, pairMobile, createSession, endSession, type PairedDevice, type WalklinSession } from '../services/walklinApi';
 import { switchCamera, captureCamera, createPublisherConnection, negotiatePublisher } from '../services/webrtcService';
@@ -36,8 +35,9 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const generationRef = useRef(0);
   const sessionRef = useRef<{ session: WalklinSession; token: string } | null>(null);
   const connectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const audio = useLocalAudio({ mountedRef, operationRef, generationRef }, selectedLanguage);
+  const audio = useLocalAudio({ mountedRef, operationRef, generationRef }, selectedLanguage, speechStatus);
   const { audioPlayer, audioRecorder, recordingBusyRef } = audio;
+  const { cancelRecording } = audio;
   const [permission, requestPermission, getPermission] = useCameraPermissions();
   useEffect(() => {
     const subscription = AppState.addEventListener('change', next => {
@@ -123,15 +123,14 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     cleanupWebRTC();
     void stopSpeaking();
     audioPlayer.pause();
-    if (audioRecorder.isRecording) void audioRecorder.stop().catch(() => {});
-    void setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+    void cancelRecording();
     sessionRef.current = null;
     setActiveSession(null);
     setState('inactive');
     setPairedDevice(null);
 
     setAuthenticationNotice(cleanupUnconfirmed ? 'cleanup-unconfirmed' : 'expired');
-  }, [audioPlayer, audioRecorder, cleanupWebRTC]);
+  }, [audioPlayer, cancelRecording, cleanupWebRTC]);
 
   // A ref lock prevents duplicate taps before React renders the disabled state.
   async function handleMainPress() {
@@ -146,8 +145,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       await stopSpeaking();
       audioPlayer.pause();
       if (sessionRef.current) cleanupWebRTC();
-      if (audioRecorder.isRecording) await audioRecorder.stop().catch(() => {});
-      await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      await cancelRecording();
       if (!current()) return;
       // Retain a failed-to-end session so Stop retries rather than creating another.
       if (sessionRef.current) {
@@ -257,8 +255,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       cleanupWebRTC();
       void stopSpeaking();
       audioPlayer.pause();
-      if (audioRecorder.isRecording) void audioRecorder.stop().catch(() => {});
-      void setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+      void cancelRecording();
       const pending = sessionRef.current;
       if (pending) void endSession(pending.session.session_id, pending.token).then(() => {
         if (sessionRef.current !== pending) return;
@@ -279,7 +276,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       subscription.remove();
       stopLocal();
     };
-  }, [audioPlayer, audioRecorder, cleanupWebRTC, invalidateAuthentication]);
+  }, [audioPlayer, audioRecorder, cancelRecording, cleanupWebRTC, invalidateAuthentication]);
 
   const [sessionClock, setSessionClock] = useState(() => Date.now());
   useEffect(() => {

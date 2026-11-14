@@ -171,7 +171,11 @@ function mobileScreen(overrides = {}) {
   const calls = { created: 0, ended: 0, stopped: 0, recorded: 0, alerts: [], speech: [] };
   const peer = { connectionState: 'new', close() { this.closed = true; } };
   const stream = { getTracks: () => [{ stop: () => { calls.stopped++; } }], toURL: () => 'stream' };
-  const recorder = overrides.recorder ?? { isRecording: false, prepareToRecordAsync: async () => {}, record: () => { calls.recorded++; }, stop: async () => {} };
+  const recorder = overrides.recorder ?? {
+    isRecording: false, prepareToRecordAsync: async () => {},
+    record() { calls.recorded++; this.isRecording = true; },
+    async stop() { this.isRecording = false; },
+  };
   const player = { pause() {}, replace() {}, play() {} };
   const api = {
     ApiError, checkBackend: async () => ({ status: 'ok' }), pairMobile: async () => ({ access_token: 'test-only', device_id: 'device' }),
@@ -180,7 +184,7 @@ function mobileScreen(overrides = {}) {
   };
   const appListeners = new Set();
   const natives = { Alert: { alert: (...args) => calls.alerts.push(args) }, AppState: { addEventListener: (event, listener) => { appListeners.add(listener); return { remove: () => appListeners.delete(listener) }; } } };
-  const audio = { AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: false }), requestRecordingPermissionsAsync: async () => ({ granted: overrides.micGranted !== false }) }, useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: false }), RecordingPresets: {}, setAudioModeAsync: async () => {}, useAudioPlayer: () => player, useAudioPlayerStatus: () => ({ playing: false }) };
+  const audio = { AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: false }), requestRecordingPermissionsAsync: async () => ({ granted: overrides.micGranted !== false }) }, useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: recorder.isRecording, durationMillis: 0 }), RecordingPresets: {}, setAudioModeAsync: async () => {}, useAudioPlayer: () => player, useAudioPlayerStatus: () => ({ playing: false }) };
   const speech = { speak: async (...args) => { calls.speech.push(args); }, stopSpeaking: async () => {}, subscribeSpeech: () => () => {} };
   const copy = loadMobile('constants/copy.ts');
   const localAudio = loadMobile('hooks/useLocalAudio.ts', { react, 'react-native': natives, 'expo-audio': audio, '../services/speechService': speech, '../constants/copy': copy });
@@ -214,8 +218,11 @@ test('mobile denied camera creates no session; denied microphone starts no recor
   await screen.current.handleMainPress();
   screen.render();
   await screen.current.audio.startRecording();
+  screen.render();
   assert.equal(screen.calls.created, 0); assert.equal(screen.calls.recorded, 0);
-  assert.ok(screen.calls.alerts.length >= 1); assert.match(screen.current.sessionError, /camera/i); screen.unmount();
+  assert.equal(screen.current.audio.voiceState, 'error');
+  assert.equal(screen.current.audio.audioError, 'permissionDenied');
+  assert.match(screen.current.sessionError, /camera/i); screen.unmount();
 });
 
 test('mobile failed Stop retains the session for retry without creating another', async () => {
@@ -346,6 +353,21 @@ test('mobile recording rejects overlapping starts and background interruption st
   screen.background(); screen.render();
   assert.equal(screen.current.state, 'stopped'); assert.equal(screen.calls.created, 0);
   assert.equal(recordingStops, 1); assert.equal(recorder.isRecording, false);
+  screen.unmount();
+});
+
+test('local recording status updates do not tear down the camera session, and session Stop cancels capture', async () => {
+  const screen = mobileScreen({ micGranted: true }); await screen.pair();
+  await screen.current.handleMainPress();
+  screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render();
+  await screen.current.audio.startRecording(); screen.render();
+  assert.equal(screen.current.state, 'active');
+  assert.equal(screen.calls.ended, 0);
+  assert.equal(screen.calls.recorded, 1);
+  await screen.current.handleMainPress(); screen.render();
+  assert.equal(screen.calls.ended, 1);
+  assert.equal(screen.peer.closed, true);
+  assert.equal(screen.current.audio.voiceState, 'cancelled');
   screen.unmount();
 });
 

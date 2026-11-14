@@ -1,4 +1,13 @@
+import sys
+from pathlib import Path
 
+# Find the multimedia folder
+MULTIMEDIA_DIR = Path(__file__).resolve().parent.parent
+
+# Add the database folder to Python's search path
+sys.path.insert(0, str(MULTIMEDIA_DIR / "database"))
+
+# Import the connection function
 from connection import get_connection
 
 try:

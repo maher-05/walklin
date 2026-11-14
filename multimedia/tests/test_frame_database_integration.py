@@ -13,9 +13,9 @@ sys.path.insert(0, str(MULTIMEDIA_DIR / "database"))
 sys.path.insert(0, str(MULTIMEDIA_DIR))
 
 # Import our functions
-from database_operations import create_session, save_frame
+from database_operations import create_session, save_frame, get_frame
 from processing.image_processing import process_frame
-from storage.image_storage import save_image
+from storage.image_storage import save_image, load_image
 
 
 # Load a real image
@@ -59,6 +59,41 @@ if good_frame:
     print("\nReal image successfully saved!")
     print("Frame ID:", frame_id)
     print("Image path:", saved_path)
+
+    # Retrieve the saved frame from PostgreSQL
+    frame = get_frame(frame_id)
+
+    if frame is None:
+        raise ValueError("Frame not found in PostgreSQL!")
+
+    print("\n--- Database Readback ---")
+    print("Frame ID:", frame["frame_id"])
+    print("Session ID:", frame["session_id"])
+    print("Captured at:", frame["captured_at"])
+    print("Image path:", frame["image_path"])
+
+    # Load the JPEG using the database path
+    loaded_image = load_image(frame["image_path"])
+
+    # Compare the actual JPEG dimensions with PostgreSQL
+    loaded_height, loaded_width = loaded_image.shape[:2]
+
+    print("\n--- Image Verification ---")
+    print("Database dimensions:",
+          frame["image_width"], "x", frame["image_height"])
+
+    print("JPEG dimensions:",
+          loaded_width, "x", loaded_height)
+
+    assert frame["session_id"] == session_id
+    assert frame["image_path"].replace("\\", "/") == saved_path.replace("\\", "/")
+    assert frame["captured_at"] is not None
+    assert frame["captured_at"].utcoffset().total_seconds() == 0
+    assert loaded_width == frame["image_width"]
+    assert loaded_height == frame["image_height"]
+
+    print("SUCCESS: Frame metadata and JPEG match!")
+
 
 else:
     print("Image was not saved because it did not pass the quality check.")

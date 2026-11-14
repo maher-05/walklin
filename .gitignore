@@ -229,3 +229,13 @@ __marimo__/
 
 # Generated inference results
 runs/
+
+.env
+.env.*
+!.env.example
+
+
+# Walklin multimedia generated frames
+/multimedia/storage/frames/*.jpg
+/multimedia/storage/frames/*.jpeg
+/multimedia/storage/frames/*.png

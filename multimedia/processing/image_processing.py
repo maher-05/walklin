@@ -69,3 +69,9 @@ def process_and_save_frame(image, filename):
         return image_path, blur_score, True
 
     return None, blur_score, False
+
+def evaluate_frame(image_bgr):
+
+    processed_image, blur_score, accepted = process_frame(image_bgr)
+
+    return processed_image, blur_score, accepted

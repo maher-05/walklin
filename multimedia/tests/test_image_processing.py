@@ -15,7 +15,8 @@ from processing.image_processing import (
     calculate_blur,
     is_good_frame,
     process_frame,
-    process_and_save_frame
+    process_and_save_frame,
+    evaluate_frame
 )
 
 # Load the real image
@@ -59,3 +60,11 @@ print("\n--- Save Results ---")
 print("Blur score:", score)
 print("Saved:", saved)
 print("Image path:", path)
+
+# Test evaluate_frame function
+processed_image, blur_score, accepted = evaluate_frame(image)
+
+print("\n--- Evaluate Frame Results ---")
+print("Processed dimensions:", processed_image.shape)
+print("Blur score:", blur_score)
+print("Accepted:", accepted)

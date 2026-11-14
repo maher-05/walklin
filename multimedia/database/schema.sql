@@ -1,11 +1,12 @@
+CREATE EXTENSION IF NOT EXISTS vector;
 
-CREATE TABLE sessions (
+CREATE TABLE IF NOT EXISTS sessions (
     session_id VARCHAR(100) PRIMARY KEY,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
 
-CREATE TABLE frames (
+CREATE TABLE IF NOT EXISTS frames (
     frame_id BIGSERIAL PRIMARY KEY,
     session_id VARCHAR(100) NOT NULL,
     image_path TEXT NOT NULL,
@@ -19,7 +20,7 @@ CREATE TABLE frames (
         REFERENCES sessions(session_id)
 );
 
-CREATE TABLE frame_objects (
+CREATE TABLE IF NOT EXISTS frame_objects (
     object_id BIGSERIAL PRIMARY KEY,
     frame_id BIGINT NOT NULL,
     label VARCHAR(100) NOT NULL,
@@ -34,7 +35,7 @@ CREATE TABLE frame_objects (
         ON DELETE CASCADE
 );
 
-CREATE TABLE frame_ocr (
+CREATE TABLE IF NOT EXISTS frame_ocr (
     ocr_id BIGSERIAL PRIMARY KEY,
     frame_id BIGINT NOT NULL,
     recognized_text TEXT NOT NULL,
@@ -49,7 +50,7 @@ CREATE TABLE frame_ocr (
         ON DELETE CASCADE
 );
 
-CREATE TABLE frame_embeddings (
+CREATE TABLE IF NOT EXISTS frame_embeddings (
     embedding_id BIGSERIAL PRIMARY KEY,
     frame_id BIGINT NOT NULL,
     embedding_type VARCHAR(20) NOT NULL,

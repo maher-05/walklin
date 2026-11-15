@@ -69,9 +69,16 @@ The optional [CORS proposal](docs/maher-cors-proposal.patch) has not been applie
 
 ### Multimedia Database — Zeinab
 
-The multimedia implementation is being developed separately and includes PostgreSQL/pgvector schema work, frame-processing helpers, local image storage and persistence utilities.
+The merged multimedia package provides PostgreSQL/pgvector schema work, OpenCV
+frame-quality helpers, local JPEG storage and persistence utilities. The
+Application Backend has an optional, disabled-by-default V1 adapter that sends
+its existing sampled WebRTC frames through a bounded background queue. Set
+`WALKLIN_MULTIMEDIA_MODE=mock` for memory-only test behavior or `real` for a
+locally configured PostgreSQL/JPEG test; see
+[the multimedia adapter guide](docs/multimedia-integration-adapter.md).
 
-Full Application Backend integration, embedding model selection, semantic retrieval and retention behavior still require coordinated verification.
+Embeddings, semantic retrieval, retention/deletion policy and public historical
+retrieval remain pending coordinated verification.
 
 ### Planned Architecture V2
 

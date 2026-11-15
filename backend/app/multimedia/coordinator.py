@@ -59,6 +59,9 @@ class MultimediaCoordinator:
         self._commit_lock = asyncio.Lock()
         self._closed_sessions: OrderedDict[str, None] = OrderedDict()
         self._seen_keys: OrderedDict[str, None] = OrderedDict()
+        self._session_stats: OrderedDict[str, MultimediaStats] = OrderedDict()
+        self._repository_failure_counts: dict[str, int] = {}
+        self._warning_counts: dict[str, int] = {}
 
     async def start(self) -> None:
         if self._accepting:
@@ -72,6 +75,8 @@ class MultimediaCoordinator:
 
     async def session_created(self, session_id: str) -> None:
         self._closed_sessions.pop(session_id, None)
+        self._session_stats.pop(session_id, None)
+        self._session_statistics(session_id)
 
     def submit_sample(
         self,
@@ -88,7 +93,7 @@ class MultimediaCoordinator:
             return False
         candidate_key = f"{session_id}:{captured_at.isoformat()}"
         if candidate_key in self._seen_keys:
-            self._stats.duplicates += 1
+            self._increment(session_id, "duplicates")
             return False
         try:
             candidate = FrameCandidate(
@@ -98,17 +103,24 @@ class MultimediaCoordinator:
                 candidate_key=candidate_key,
             )
         except InvalidFrameError:
-            self._stats.failed += 1
-            logger.warning("Rejected invalid multimedia frame for session %s", session_id)
+            self._increment(session_id, "failed")
+            self._log_rate_limited_warning(
+                "invalid_frame",
+                "Rejected invalid multimedia frame",
+            )
             return False
         try:
             self.queue.put_nowait(candidate)
         except asyncio.QueueFull:
-            self._stats.dropped += 1
-            logger.warning("Dropped multimedia candidate because queue is full")
+            self._increment(session_id, "dropped")
+            self._log_rate_limited_warning(
+                "queue_full",
+                "Dropped multimedia candidate because queue is full",
+            )
             return False
         self._remember_key(candidate_key)
-        self._stats.candidates_received += 1
+        self._increment(session_id, "candidates_received")
+        logger.debug("Queued multimedia candidate session=%s", session_id)
         return True
 
     async def end_session(self, session_id: str) -> None:
@@ -117,7 +129,8 @@ class MultimediaCoordinator:
             if session_id in self._closed_sessions:
                 return
             self._remember_closed_session(session_id)
-            self._stats.session_ended += 1
+            self._increment(session_id, "session_ended")
+            self._log_session_summary(session_id)
 
     async def shutdown(self) -> None:
         self._accepting = False
@@ -130,9 +143,9 @@ class MultimediaCoordinator:
         # afterwards; a real durable adapter must provide its own shutdown fence.
         while not self.queue.empty():
             try:
-                self.queue.get_nowait()
+                candidate = self.queue.get_nowait()
                 self.queue.task_done()
-                self._stats.dropped += 1
+                self._increment(candidate.session_id, "dropped")
             except asyncio.QueueEmpty:
                 break
         for worker in self._workers:
@@ -154,32 +167,43 @@ class MultimediaCoordinator:
                     self._shutting_down
                     or candidate.session_id in self._closed_sessions
                 ):
-                    self._stats.dropped += 1
+                    self._increment(candidate.session_id, "dropped")
                     continue
                 evaluation = await asyncio.to_thread(
                     self.repository.evaluate_frame, candidate
                 )
                 if not evaluation.accepted:
-                    self._stats.rejected += 1
+                    self._increment(candidate.session_id, "rejected")
+                    logger.debug(
+                        "Rejected multimedia frame session=%s reason=%s",
+                        candidate.session_id,
+                        evaluation.rejection_reason,
+                    )
                     continue
-                self._stats.accepted += 1
+                self._increment(candidate.session_id, "accepted")
+                logger.debug("Accepted multimedia frame session=%s", candidate.session_id)
                 async with self._commit_lock:
                     if (
                         self._shutting_down
                         or candidate.session_id in self._closed_sessions
                     ):
-                        self._stats.dropped += 1
+                        self._increment(candidate.session_id, "dropped")
                         continue
-                    await asyncio.to_thread(self.repository.store_frame, evaluation)
-                    self._stats.stored += 1
-            except (RepositoryError, InvalidFrameError):
-                self._stats.failed += 1
-                logger.warning("Multimedia repository failed for a candidate")
+                    stored = await asyncio.to_thread(self.repository.store_frame, evaluation)
+                    self._increment(candidate.session_id, "stored")
+                    logger.debug(
+                        "Stored multimedia frame session=%s frame_id=%s",
+                        candidate.session_id,
+                        stored.frame_id,
+                    )
+            except (RepositoryError, InvalidFrameError) as exc:
+                self._increment(candidate.session_id, "failed")
+                self._log_repository_failure(exc)
             except asyncio.CancelledError:
-                self._stats.cancelled += 1
+                self._increment(candidate.session_id, "cancelled")
                 raise
             except Exception:
-                self._stats.failed += 1
+                self._increment(candidate.session_id, "failed")
                 logger.exception("Unexpected multimedia worker failure %s", index)
             finally:
                 self.queue.task_done()
@@ -195,3 +219,52 @@ class MultimediaCoordinator:
         self._closed_sessions.move_to_end(session_id)
         while len(self._closed_sessions) > self.dedupe_capacity:
             self._closed_sessions.popitem(last=False)
+
+    def _session_statistics(self, session_id: str) -> MultimediaStats:
+        stats = self._session_stats.get(session_id)
+        if stats is None:
+            stats = MultimediaStats()
+            self._session_stats[session_id] = stats
+        self._session_stats.move_to_end(session_id)
+        while len(self._session_stats) > self.dedupe_capacity:
+            self._session_stats.popitem(last=False)
+        return stats
+
+    def _increment(self, session_id: str, counter: str) -> None:
+        setattr(self._stats, counter, getattr(self._stats, counter) + 1)
+        session_stats = self._session_statistics(session_id)
+        setattr(session_stats, counter, getattr(session_stats, counter) + 1)
+
+    def _log_session_summary(self, session_id: str) -> None:
+        stats = self._session_statistics(session_id)
+        logger.info(
+            "Multimedia session closing snapshot session=%s received=%d accepted=%d "
+            "rejected=%d stored=%d dropped=%d failed=%d",
+            session_id,
+            stats.candidates_received,
+            stats.accepted,
+            stats.rejected,
+            stats.stored,
+            stats.dropped,
+            stats.failed,
+        )
+
+    def _log_rate_limited_warning(self, event: str, message: str) -> None:
+        occurrence = self._warning_counts.get(event, 0) + 1
+        self._warning_counts[event] = occurrence
+        if occurrence == 1 or occurrence % 10 == 0:
+            logger.warning("%s (occurrence %d)", message, occurrence)
+
+    def _log_repository_failure(self, exc: Exception) -> None:
+        """Expose a safe root-cause class without flooding a live stream log."""
+        root_cause = exc.__cause__ or exc
+        failure_key = f"{type(exc).__name__}:{type(root_cause).__name__}"
+        occurrence = self._repository_failure_counts.get(failure_key, 0) + 1
+        self._repository_failure_counts[failure_key] = occurrence
+        if occurrence == 1 or occurrence % 10 == 0:
+            logger.warning(
+                "Multimedia repository failed (%s; root cause %s; occurrence %d)",
+                type(exc).__name__,
+                type(root_cause).__name__,
+                occurrence,
+            )

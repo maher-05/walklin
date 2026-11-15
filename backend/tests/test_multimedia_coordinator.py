@@ -1,9 +1,12 @@
 import asyncio
+import logging
 import threading
 from datetime import datetime, timezone
 
 import numpy as np
+import pytest
 
+from app.multimedia.contracts import RepositoryError
 from app.multimedia.coordinator import MultimediaCoordinator
 from app.multimedia.mock_repository import MockMultimediaRepository
 from app.multimedia.runtime import MultimediaRuntime
@@ -230,5 +233,143 @@ def test_runtime_modes_are_disabled_by_default_and_mock_is_opt_in(monkeypatch) -
         assert manager._frame_subscriber is runtime.coordinator
         await runtime.shutdown(manager)
         assert manager._frame_subscriber is None
+
+    asyncio.run(scenario())
+
+
+def test_application_lifecycle_stores_frames_for_independent_sessions() -> None:
+    async def scenario() -> None:
+        repository = MockMultimediaRepository()
+        coordinator = MultimediaCoordinator(repository)
+        await coordinator.start()
+
+        await coordinator.session_created("application-session-one")
+        assert submit(coordinator, "application-session-one", 0)
+        assert submit(coordinator, "application-session-one", 1)
+        await coordinator.queue.join()
+        assert len(repository.frame_ids_for_session("application-session-one")) == 2
+
+        await coordinator.session_created("application-session-two")
+        assert submit(coordinator, "application-session-two", 2)
+        await coordinator.queue.join()
+        assert len(repository.frame_ids_for_session("application-session-two")) == 1
+        assert coordinator.statistics()["stored"] == 3
+        await coordinator.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_session_close_logs_per_session_frame_statistics(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def scenario() -> None:
+        coordinator = MultimediaCoordinator(MockMultimediaRepository())
+        await coordinator.start()
+        await coordinator.session_created("diagnostic-session")
+        assert submit(coordinator, "diagnostic-session", 0)
+        assert coordinator.submit_sample(
+            "diagnostic-session",
+            datetime(2026, 1, 1, 0, 0, 1, tzinfo=timezone.utc),
+            np.zeros((8, 8, 3), dtype=np.uint8),
+        )
+        await coordinator.queue.join()
+        await coordinator.end_session("diagnostic-session")
+        await coordinator.shutdown()
+
+    caplog.set_level(logging.INFO, logger="walklin.multimedia")
+    asyncio.run(scenario())
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "Multimedia session closing snapshot" in record.getMessage()
+    ]
+    assert messages == [
+        "Multimedia session closing snapshot session=diagnostic-session received=2 "
+        "accepted=1 rejected=1 stored=1 dropped=0 failed=0"
+    ]
+
+
+def test_queue_full_warnings_are_rate_limited(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class BlockingRepository(MockMultimediaRepository):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = threading.Event()
+            self.release = threading.Event()
+
+        def evaluate_frame(self, candidate):
+            self.started.set()
+            self.release.wait(timeout=1)
+            return super().evaluate_frame(candidate)
+
+    async def scenario() -> None:
+        repository = BlockingRepository()
+        coordinator = MultimediaCoordinator(repository, queue_capacity=1)
+        await coordinator.start()
+        assert submit(coordinator, "rate-limit-session", 0)
+        assert await asyncio.to_thread(repository.started.wait, 1)
+        assert submit(coordinator, "rate-limit-session", 1)
+        for second in range(2, 13):
+            assert not submit(coordinator, "rate-limit-session", second)
+        repository.release.set()
+        await coordinator.queue.join()
+        await coordinator.shutdown()
+
+    caplog.set_level(logging.WARNING, logger="walklin.multimedia")
+    asyncio.run(scenario())
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "queue is full" in record.getMessage()
+    ]
+    assert messages == [
+        "Dropped multimedia candidate because queue is full (occurrence 1)",
+        "Dropped multimedia candidate because queue is full (occurrence 10)",
+    ]
+
+
+def test_repository_failure_diagnostics_are_rate_limited(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class FailingRepository(MockMultimediaRepository):
+        def evaluate_frame(self, candidate):
+            try:
+                raise KeyError("DB_PASSWORD")
+            except KeyError as exc:
+                raise RepositoryError("Frame evaluation failed.") from exc
+
+    async def scenario() -> None:
+        coordinator = MultimediaCoordinator(FailingRepository(), queue_capacity=16)
+        await coordinator.start()
+        for second in range(11):
+            assert submit(coordinator, "application-session", second)
+        await coordinator.queue.join()
+        assert coordinator.statistics()["failed"] == 11
+        await coordinator.shutdown()
+
+    asyncio.run(scenario())
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "Multimedia repository failed" in record.getMessage()
+    ]
+    assert len(messages) == 2
+    assert all("root cause KeyError" in message for message in messages)
+
+
+def test_runtime_real_mode_uses_the_optional_repository(monkeypatch) -> None:
+    class RealRepository(MockMultimediaRepository):
+        pass
+
+    async def scenario() -> None:
+        manager = StreamManager()
+        runtime = MultimediaRuntime()
+        monkeypatch.setenv("WALKLIN_MULTIMEDIA_MODE", "real")
+        monkeypatch.setattr("app.multimedia.runtime.PostgresMultimediaRepository", RealRepository)
+        await runtime.start(manager)
+        assert runtime.coordinator is not None
+        assert isinstance(runtime.coordinator.repository, RealRepository)
+        await runtime.shutdown(manager)
 
     asyncio.run(scenario())

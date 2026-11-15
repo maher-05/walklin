@@ -1,4 +1,5 @@
 
+import logging
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7,6 +8,8 @@ import numpy as np
 
 from storage.image_storage import save_image, BASE_DIR
 from database.database_operations import save_session_and_frame
+
+logger = logging.getLogger(__name__)
 
 
 def store_frame(session_id, captured_at, processed_image_bgr, blur_score):
@@ -46,7 +49,7 @@ def store_frame(session_id, captured_at, processed_image_bgr, blur_score):
     if not np.isfinite(blur_score):
         raise ValueError("Blur score must be finite.")
 
-    print("All frame inputs are valid!")
+    logger.debug("Frame storage input validation succeeded session=%s", session_id)
 
     # 5. Generate a unique filename
     filename = str(uuid.uuid4()) + ".jpg"
@@ -80,10 +83,14 @@ def store_frame(session_id, captured_at, processed_image_bgr, blur_score):
         # Duplicate frame: remove only the extra JPEG
         new_file.unlink(missing_ok=True)
 
-        print("Duplicate frame detected. Returning existing frame.")
+        logger.debug(
+            "Duplicate frame reused session=%s frame_id=%s",
+            session_id,
+            frame_id,
+        )
 
     else:
-        print("New frame stored successfully!")
+        logger.debug("New frame stored session=%s frame_id=%s", session_id, frame_id)
 
     # Always return the path stored in PostgreSQL
     return frame_id, saved_path.replace("\\", "/")

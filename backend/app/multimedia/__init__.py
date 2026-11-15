@@ -1,7 +1,6 @@
-"""Optional, mock-only multimedia integration boundary.
+"""Optional multimedia integration boundary.
 
-The application backend owns the queue and authorization boundary.  Durable
-storage remains deliberately unimplemented until Zeinab's package contract is
-finalized.
+The application backend owns queueing and authorization. The root multimedia
+package owns OpenCV processing, local JPEG storage, and PostgreSQL persistence.
 """
 

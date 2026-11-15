@@ -112,7 +112,7 @@ class RetrievedFrame:
 
 
 class MultimediaRepository(Protocol):
-    """Synchronous protocol compatible with Zeinab's current helpers."""
+    """Synchronous protocol compatible with the multimedia package helpers."""
 
     def evaluate_frame(self, candidate: FrameCandidate) -> FrameEvaluation: ...
 

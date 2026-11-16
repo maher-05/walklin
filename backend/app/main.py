@@ -16,6 +16,7 @@ from app.api.dashboard_links import router as dashboard_links_router
 from app.api.webrtc import (
     router as webrtc_router,
 )
+from app.api.ocr import router as ocr_router
 from app.core.auth import pairing_service
 from app.core.dashboard_links import dashboard_link_service
 from app.multimedia.runtime import multimedia_runtime
@@ -76,6 +77,7 @@ api_router.include_router(pairing_router)
 api_router.include_router(sessions_router)
 api_router.include_router(dashboard_links_router)
 api_router.include_router(webrtc_router)
+api_router.include_router(ocr_router)
 
 app.include_router(api_router)
 

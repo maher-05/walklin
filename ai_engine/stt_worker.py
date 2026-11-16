@@ -1,0 +1,56 @@
+from __future__ import annotations
+import base64, os, tempfile, time
+from pathlib import Path
+import av
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+
+app = FastAPI(title="Walklin private speech worker")
+_model = None
+
+class TranscriptionRequest(BaseModel):
+    audio_base64: str = Field(min_length=1, max_length=35_000_000)
+    content_type: str = "audio/webm"
+    filename: str = "recording.webm"
+    language: str = "en"
+
+def transcribe(request: TranscriptionRequest, x_walklin_engine_token: str | None = Header(default=None)) -> dict:
+    token = os.getenv("WALKLIN_STT_ENGINE_TOKEN") or os.getenv("WALKLIN_AI_ENGINE_TOKEN")
+    if not token or token != x_walklin_engine_token:
+        raise HTTPException(401, "Private speech worker authentication failed")
+    try:
+        normalized_type = request.content_type.split(";", 1)[0].strip().lower()
+        suffix = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".mp4", "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav"}.get(normalized_type)
+        if suffix is None:
+            raise HTTPException(415, "Unsupported audio format")
+        data = base64.b64decode(request.audio_base64, validate=True)
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:
+            handle.write(data); path = Path(handle.name)
+        started = time.perf_counter()
+        try:
+            # PyAV validates the actual container/header; the extension is only
+            # a decoder hint and is never used to rename one format as another.
+            with av.open(str(path)) as container:
+                if not any(stream.type == "audio" for stream in container.streams):
+                    raise HTTPException(422, "Recording contains no audio stream")
+                if container.duration is not None and container.duration / 1_000_000 > 120:
+                    raise HTTPException(413, "Recording is too long")
+            global _model
+            from faster_whisper import WhisperModel
+            if _model is None:
+                _model = WhisperModel(os.getenv("WALKLIN_WHISPER_MODEL", "base"), device="cpu", compute_type="int8")
+            segments, info = _model.transcribe(str(path), language=request.language, task="transcribe", vad_filter=True)
+            if info.duration is not None and info.duration > 120:
+                raise HTTPException(413, "Recording is too long")
+            text = " ".join(segment.text.strip() for segment in segments).strip()
+        finally:
+            path.unlink(missing_ok=True)
+        return {"text": text, "language": info.language, "model": os.getenv("WALKLIN_WHISPER_MODEL", "base"), "processing_ms": round((time.perf_counter()-started)*1000, 2), "status": "text_found" if text else "no_speech"}
+    except HTTPException:
+        raise
+    except av.error.FFmpegError as exc:
+        raise HTTPException(422, "Recording is not a valid decodable audio container") from exc
+    except Exception as exc:
+        raise HTTPException(500, "Speech transcription failed") from exc
+
+app.post("/v1/transcribe")(transcribe)

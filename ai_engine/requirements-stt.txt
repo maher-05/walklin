@@ -1,0 +1,4 @@
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.29,<1.0
+av>=17,<19
+faster-whisper>=1.1,<2.0

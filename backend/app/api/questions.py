@@ -1,0 +1,127 @@
+"""Small deterministic question layer; it is not a visual-language model."""
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import datetime, timezone
+from typing import Annotated
+from uuid import uuid4
+
+import numpy as np
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from app.ai_engine.client import AIEngineBusy, AIEngineFailure, AIEngineTimeout, AIEngineUnavailable, recognize
+from app.api.objects import _flight_gate as detection_flight_gate
+from app.api.ocr import _flight_gate as ocr_flight_gate
+from app.api.sessions import SessionStatus, lookup_session
+from app.core.auth import PairedClient, get_current_client
+from app.perception.grounded import FRENCH_LABELS, summary
+from app.streaming.manager import stream_manager
+
+router = APIRouter(prefix="/sessions", tags=["Grounded questions"])
+MAX_FRAME_AGE_SECONDS = 5.0
+
+
+class QuestionRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=300)
+
+
+class QuestionResponse(BaseModel):
+    request_id: str
+    session_id: str
+    source_frame_captured_at: datetime
+    answer: str
+    language: str
+    capability: str
+    uncertainty: str
+    detections: list[dict] = []
+    ocr_text: str | None = None
+    processing_ms: float
+
+
+def _intent(question: str) -> str:
+    text = question.casefold()
+    if any(term in text for term in ("text", "read", "texte", "lire")):
+        return "text"
+    if any(term in text for term in ("how many", "combien")):
+        return "count"
+    if any(term in text for term in ("is there", "do you see", "y a-t-il", "vois-tu")):
+        return "presence"
+    if any(term in text for term in ("what objects", "describe", "décri", "objets")):
+        return "objects"
+    return "unsupported"
+
+
+def _asked_label(question: str, language: str) -> str | None:
+    text = question.casefold()
+    labels = {"cup", "laptop", "person"}
+    for label in labels:
+        if label in text or FRENCH_LABELS.get(label, "") in text:
+            return label
+    return None
+
+
+@router.post("/{session_id}/questions", response_model=QuestionResponse)
+async def answer_question(
+    session_id: str,
+    request: QuestionRequest,
+    client: Annotated[PairedClient, Depends(get_current_client)],
+) -> QuestionResponse:
+    session = lookup_session(session_id)
+    if client.client_type != "mobile" or client.device_id != session.device_id:
+        raise HTTPException(403, "Only the owning mobile device can ask questions")
+    if session.status != SessionStatus.ACTIVE:
+        raise HTTPException(409, "Session has ended")
+    samples = stream_manager.get_samples(session_id)
+    if not samples:
+        raise HTTPException(409, "No sampled camera frame is available")
+    sample = samples[-1]
+    if (datetime.now(timezone.utc) - sample.captured_at).total_seconds() > MAX_FRAME_AGE_SECONDS:
+        raise HTTPException(409, "The latest camera frame is stale")
+    image: np.ndarray = sample.image_bgr.copy()
+    language = session.language
+    intent = _intent(request.question)
+    started = time.perf_counter()
+    try:
+        if intent == "text":
+            result = await ocr_flight_gate.run(image, language, 20.0)
+            text = str(result.get("text", ""))
+            answer = text or ("Je ne peux lire aucun texte." if language == "fr" else "I cannot read any text.")
+            capability, uncertainty, detections = "ocr", "text_found" if text else "no_text", []
+        elif intent == "unsupported":
+            answer = ("Le système actuel ne peut pas répondre à cette question avec la détection d’objets et la lecture de texte." if language == "fr" else "The current perception system cannot determine that from object detection and text reading.")
+            capability, uncertainty, text, detections = "unsupported", "not_available", None, []
+        else:
+            result = await detection_flight_gate.run(image)
+            detections = list(result.get("detections", []))
+            text = None
+            capability = "object_detection"
+            if intent == "objects":
+                answer, uncertainty = summary(detections, language)
+            else:
+                label = _asked_label(request.question, language)
+                if label is None:
+                    answer = ("Je ne peux compter ou vérifier que les objets détectés pris en charge." if language == "fr" else "I can only count or check supported detected objects.")
+                    uncertainty = "unsupported_object"
+                else:
+                    count = sum(1 for item in detections if item.get("label") == label and float(item.get("confidence", 0)) >= 0.5)
+                    display = FRENCH_LABELS.get(label, label) if language == "fr" else label
+                    if intent == "presence":
+                        answer = (f"Oui, je détecte {display}." if count else f"Non, je ne détecte pas {display}.") if language == "fr" else (f"Yes, I detect a {display}." if count else f"No, I do not detect a {display}.")
+                    else:
+                        answer = (f"Je détecte {count} {display}." if language == "fr" else f"I detect {count} {display}{'' if count == 1 else 's'}.")
+                    uncertainty = "detections"
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "Perception request timed out")
+    except AIEngineBusy:
+        raise HTTPException(429, "Perception engine is busy")
+    except AIEngineTimeout:
+        raise HTTPException(504, "Perception engine request timed out")
+    except AIEngineUnavailable:
+        raise HTTPException(503, "Perception engine is unavailable")
+    except AIEngineFailure:
+        raise HTTPException(502, "Perception inference failed")
+    if lookup_session(session_id).status != SessionStatus.ACTIVE:
+        raise HTTPException(409, "Session ended while perception was processing")
+    return QuestionResponse(request_id=str(uuid4()), session_id=session_id, source_frame_captured_at=sample.captured_at, answer=answer, language=language, capability=capability, uncertainty=uncertainty, detections=detections, ocr_text=text, processing_ms=round((time.perf_counter() - started) * 1000, 2))

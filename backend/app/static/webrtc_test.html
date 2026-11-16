@@ -4,16 +4,16 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
-    <title>Walklin WebRTC Test</title>
+    <title>Walklin Camera Assistant</title>
 
     <style>
       body {
-        font-family: Arial, sans-serif;
-        max-width: 760px;
+        font-family: system-ui, sans-serif;
+        max-width: 980px;
         margin: 40px auto;
         padding: 20px;
-        background: #f5f7fa;
-        color: #17212b;
+        background: #071427;
+        color: #edf8ff;
       }
 
       h1 {
@@ -21,15 +21,14 @@
       }
 
       .panel {
-        background: white;
-        border: 1px solid #ddd;
+        background: #10233d;
+        border: 1px solid #275078;
         border-radius: 12px;
         padding: 20px;
         margin-top: 20px;
       }
 
-      input,
-      button {
+      input, select, button {
         padding: 12px;
         font-size: 16px;
         margin: 6px 4px 6px 0;
@@ -37,6 +36,10 @@
 
       button {
         cursor: pointer;
+        background: #168bbd;
+        color: white;
+        border: 0;
+        border-radius: 8px;
       }
 
       video {
@@ -48,7 +51,7 @@
 
       pre {
         padding: 12px;
-        background: #eef2f6;
+        background: #071a31;
         overflow-wrap: anywhere;
         white-space: pre-wrap;
       }
@@ -56,8 +59,8 @@
   </head>
 
   <body>
-    <h1>Walklin WebRTC Test</h1>
-    <p>Local development test for the video receiver.</p>
+    <h1>Walklin Camera <span style="color:#20d9cf">Assistant</span></h1>
+    <p>Local development prototype. Use <b>http://localhost:8000</b> for browser camera access.</p>
 
     <div class="panel">
       <label for="code">Pairing code:</label>
@@ -69,6 +72,8 @@
         maxlength="6"
         placeholder="6-digit code"
       />
+      <select id="language" aria-label="Session language"><option value="en">English</option><option value="fr">French</option></select>
+      <small>Session language is fixed after Start; stop and start a new session to change it.</small>
 
       <div>
         <button id="start">Start Streaming</button>
@@ -89,6 +94,43 @@
       <pre id="output">No stream yet.</pre>
     </div>
 
+    <div class="panel">
+      <h2>Read Text</h2>
+      <p>OCR uses the private local AI Engine and the latest sampled frame.</p>
+      <button id="read" disabled>Read Text</button>
+      <button id="speak" disabled>Speak Text</button>
+      <p id="ocrstatus" role="status">OCR idle.</p>
+      <pre id="ocrtext">Recognized text will appear here.</pre>
+    </div>
+
+    <div class="panel">
+      <h2>Objects and grounded questions</h2>
+      <button id="detect" disabled>Detect Objects</button>
+      <button id="speakanswer" disabled>Speak Answer</button>
+      <p id="detectstatus" role="status">Object detection idle.</p>
+      <pre id="objects">No detection yet.</pre>
+      <input id="question" type="text" maxlength="300" placeholder="What objects can you see?" />
+      <button id="ask" disabled>Ask</button>
+      <pre id="answer">Grounded answer will appear here.</pre>
+    </div>
+
+    <div class="panel">
+      <h2>Voice assistant</h2>
+      <p>Recording stays local until you explicitly send it for transcription. Gemini image sharing requires separate consent.</p>
+      <button id="record" disabled>Start Recording</button>
+      <button id="stoprecord" disabled>Stop Recording</button>
+      <label><input id="cloudconsent" type="checkbox" /> Allow this question's camera frame to be sent to Gemini</label>
+      <p id="voicestatus" role="status">Microphone idle.</p>
+      <textarea id="transcript" maxlength="300" rows="3" placeholder="Your transcript will appear here"></textarea>
+      <button id="transcribe" disabled>Transcribe Recording</button>
+      <button id="askvisual" disabled>Ask Visual Question</button>
+      <pre id="visualanswer">No visual answer yet.</pre>
+      <p id="visualmeta" role="status"></p>
+      <label><input id="autospeak" type="checkbox" checked /> Auto Speak visual answers</label>
+      <button id="stopspoken" disabled aria-label="Stop speaking the current answer">Stop Speaking</button>
+      <p id="speechstatus" role="status">Speech output ready.</p>
+    </div>
+
     <script>
       const API = "/api/v1";
 
@@ -99,11 +141,46 @@
       const statusElement = document.getElementById("status");
       const outputElement = document.getElementById("output");
       const preview = document.getElementById("preview");
+      const languageInput = document.getElementById("language");
+      const readButton = document.getElementById("read");
+      const speakButton = document.getElementById("speak");
+      const ocrStatus = document.getElementById("ocrstatus");
+      const ocrText = document.getElementById("ocrtext");
+      const detectButton = document.getElementById("detect");
+      const detectStatus = document.getElementById("detectstatus");
+      const objectsOutput = document.getElementById("objects");
+      const questionInput = document.getElementById("question");
+      const askButton = document.getElementById("ask");
+      const answerOutput = document.getElementById("answer");
+      const speakAnswerButton = document.getElementById("speakanswer");
+      const recordButton = document.getElementById("record");
+      const stopRecordButton = document.getElementById("stoprecord");
+      const transcribeButton = document.getElementById("transcribe");
+      const askVisualButton = document.getElementById("askvisual");
+      const transcriptInput = document.getElementById("transcript");
+      const voiceStatus = document.getElementById("voicestatus");
+      const visualAnswer = document.getElementById("visualanswer");
+      const visualMeta = document.getElementById("visualmeta");
+      const autoSpeakInput = document.getElementById("autospeak");
+      const cloudConsent = document.getElementById("cloudconsent");
+      const stopSpokenButton = document.getElementById("stopspoken");
+      const speechStatus = document.getElementById("speechstatus");
 
       let token = null;
       let sessionId = null;
+      let sessionLanguage = null;
       let peer = null;
       let localStream = null;
+      let ocrBusy = false;
+      let detectionBusy = false;
+      let recorder = null;
+      let recordingStream = null;
+      let audioChunks = [];
+      let audioBlob = null;
+      let recordingGeneration = 0;
+      let recordingInProgress = false;
+      let transcribing = false;
+      let visualRequestGeneration = 0;
 
       function setStatus(message) {
         statusElement.textContent = message;
@@ -213,12 +290,14 @@
             },
             body: JSON.stringify({
               device_id: paired.device_id,
-              language: "en",
+              language: languageInput.value,
               source_type: "phone",
             }),
           });
 
           sessionId = session.session_id;
+          sessionLanguage = session.language;
+          languageInput.disabled = true;
 
           setStatus("Negotiating WebRTC...");
 
@@ -252,6 +331,11 @@
 
           stopButton.disabled = false;
           statsButton.disabled = false;
+          readButton.disabled = false;
+          detectButton.disabled = false;
+          askButton.disabled = false;
+          recordButton.disabled = false;
+          askVisualButton.disabled = false;
 
           setStatus("WebRTC offer accepted. Waiting for video...");
 
@@ -273,12 +357,33 @@
           const stats = await request(`/webrtc/sessions/${sessionId}/stats`);
 
           outputElement.textContent = JSON.stringify(stats, null, 2);
+          readButton.disabled = !stats.frames_sampled;
         } catch (error) {
           outputElement.textContent = "Error: " + error.message;
         }
       }
 
       async function cleanup() {
+        readButton.disabled = true;
+        detectButton.disabled = true;
+        askButton.disabled = true;
+        speakAnswerButton.disabled = true;
+        visualRequestGeneration += 1;
+        if (window.speechSynthesis) speechSynthesis.cancel();
+        recordingGeneration += 1;
+        if (recorder && recorder.state !== "inactive") recorder.stop();
+        if (recordingStream) recordingStream.getTracks().forEach((track) => track.stop());
+        recorder = null;
+        recordingStream = null;
+        audioChunks = [];
+        audioBlob = null;
+        recordingInProgress = false;
+        transcribing = false;
+        recordButton.disabled = true;
+        stopRecordButton.disabled = true;
+        transcribeButton.disabled = true;
+        askVisualButton.disabled = true;
+        speakButton.disabled = true;
         if (peer) {
           await peer.close();
           peer = null;
@@ -303,6 +408,8 @@
         }
 
         sessionId = null;
+        sessionLanguage = null;
+        languageInput.disabled = false;
         token = null;
 
         startButton.disabled = false;
@@ -316,11 +423,227 @@
         setStatus("Streaming stopped.");
       }
 
+      async function readText() {
+        if (!sessionId || ocrBusy || readButton.disabled) return;
+        ocrBusy = true;
+        readButton.disabled = true;
+        ocrStatus.textContent = "Reading latest sampled frame...";
+        try {
+          const result = await request(`/sessions/${sessionId}/ocr`, { method: "POST" });
+          ocrText.textContent = result.text || "No readable text found.";
+          ocrStatus.textContent = `${result.status} · ${result.processing_ms} ms`;
+          speakButton.disabled = !result.text || !result.text.trim();
+        } catch (error) {
+          const detail = String(error.message || error);
+          if (detail.includes("AI Engine is unavailable")) {
+            ocrStatus.textContent = "OCR engine is unavailable. Keep streaming and try again shortly.";
+          } else if (detail.includes("AI Engine is busy")) {
+            ocrStatus.textContent = "OCR engine is busy finishing another request. Please try again.";
+          } else if (detail.includes("timed out")) {
+            ocrStatus.textContent = "OCR timed out. The engine may still be finishing; please wait before retrying.";
+          } else if (detail.includes("OCR inference failed")) {
+            ocrStatus.textContent = "OCR could not process this frame. Try a clearer, better-lit view.";
+          } else {
+            ocrStatus.textContent = "OCR request failed: " + detail;
+          }
+          speakButton.disabled = true;
+        } finally {
+          ocrBusy = false;
+          if (sessionId) readButton.disabled = false;
+        }
+      }
+
+      function speechLanguage() {
+        return (sessionLanguage || languageInput.value) === "fr" ? "fr-FR" : "en-US";
+      }
+
+      function chooseVoice(language) {
+        const voices = speechSynthesis.getVoices();
+        return voices.find((voice) => voice.lang.toLowerCase() === language.toLowerCase())
+          || voices.find((voice) => voice.lang.toLowerCase().startsWith(language.slice(0, 2).toLowerCase()))
+          || null;
+      }
+
+      function speakContent(text, language = speechLanguage()) {
+        const cleanText = String(text || "").replace(/[*_`#>-]+/g, " ").replace(/\s+/g, " ").trim();
+        if (!cleanText) return false;
+        if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+          speechStatus.textContent = "Speech synthesis is not supported in this browser. Use the displayed answer.";
+          stopSpokenButton.disabled = true;
+          return false;
+        }
+        speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(cleanText);
+        utterance.lang = language;
+        const voice = chooseVoice(language);
+        if (voice) utterance.voice = voice;
+        utterance.onstart = () => { stopSpokenButton.disabled = false; speechStatus.textContent = `Speaking answer in ${language === "fr-FR" ? "French" : "English"}.`; };
+        utterance.onend = () => { stopSpokenButton.disabled = true; speechStatus.textContent = "Speech complete."; };
+        utterance.onerror = () => { stopSpokenButton.disabled = true; speechStatus.textContent = "Automatic speech was blocked or failed. Press Speak Answer to try again."; };
+        speechSynthesis.speak(utterance);
+        return true;
+      }
+
+      function speakText() {
+        const text = ocrText.textContent;
+        if (!text || text === "No readable text found.") return;
+        speakContent(text);
+      }
+
+      function describeError(error) {
+        const detail = String(error.message || error);
+        if (detail.includes("unavailable")) return "Engine unavailable. Keep streaming and try again.";
+        if (detail.includes("busy")) return "Engine is busy; wait and try again.";
+        if (detail.includes("timed out")) return "Request timed out; please wait before retrying.";
+        if (detail.includes("authentication")) return "Visual provider credentials were rejected. Check the server configuration.";
+        if (detail.includes("model is unavailable")) return "The configured visual model is unavailable for this provider account.";
+        if (detail.includes("quota") || detail.includes("rate limit")) return "The visual provider is rate-limited; try again later.";
+        if (detail.includes("inference failed")) return "The visual provider failed to answer; no answer was generated.";
+        return "Request failed: " + detail;
+      }
+
+      async function detectObjects() {
+        if (!sessionId || detectionBusy) return;
+        detectionBusy = true; detectButton.disabled = true;
+        detectStatus.textContent = "Detecting objects in the latest sampled frame...";
+        try {
+          const result = await request(`/sessions/${sessionId}/objects`, { method: "POST" });
+          objectsOutput.textContent = result.detections.length ? result.detections.map((item) => `${item.label} (${Math.round(item.confidence * 100)}%)`).join("\n") : "No objects detected.";
+          detectStatus.textContent = `${result.model}: ${result.detections.length} detection(s), ${result.processing_ms} ms.`;
+        } catch (error) { detectStatus.textContent = describeError(error); }
+        finally { detectionBusy = false; if (sessionId) detectButton.disabled = false; }
+      }
+
+      async function askQuestion() {
+        if (!sessionId || detectionBusy || !questionInput.value.trim()) return;
+        detectionBusy = true; askButton.disabled = true;
+        try {
+          const result = await request(`/sessions/${sessionId}/questions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: questionInput.value.trim() }) });
+          answerOutput.textContent = result.answer;
+          speakAnswerButton.disabled = !result.answer;
+        } catch (error) { answerOutput.textContent = describeError(error); speakAnswerButton.disabled = true; }
+        finally { detectionBusy = false; if (sessionId) askButton.disabled = false; }
+      }
+
+      function speakAnswer() {
+        const text = answerOutput.textContent;
+        if (!text || text === "Grounded answer will appear here.") return;
+        speakContent(text);
+      }
+
+      async function startRecording() {
+        if (!sessionId || recordingInProgress || transcribing) return;
+        const generation = ++recordingGeneration;
+        recordingInProgress = true;
+        audioBlob = null;
+        audioChunks = [];
+        recordButton.disabled = true;
+        stopRecordButton.disabled = true;
+        transcribeButton.disabled = true;
+        voiceStatus.textContent = "Requesting microphone...";
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          if (generation !== recordingGeneration || !sessionId) { stream.getTracks().forEach((track) => track.stop()); return; }
+          recordingStream = stream;
+          const supportedMime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"].find((mime) => MediaRecorder.isTypeSupported(mime));
+          if (!supportedMime) { stream.getTracks().forEach((track) => track.stop()); throw new Error("Chrome has no supported audio recording format."); }
+          const currentRecorder = new MediaRecorder(stream, { mimeType: supportedMime });
+          recorder = currentRecorder;
+          currentRecorder.ondataavailable = (event) => { if (generation === recordingGeneration && event.data.size) audioChunks.push(event.data); };
+          currentRecorder.onstop = () => {
+            stream.getTracks().forEach((track) => track.stop());
+            if (generation !== recordingGeneration) return;
+            const mimeType = currentRecorder.mimeType || supportedMime;
+            const chunks = audioChunks;
+            audioChunks = [];
+            audioBlob = new Blob(chunks, { type: mimeType });
+            recorder = null;
+            recordingStream = null;
+            recordingInProgress = false;
+            recordButton.disabled = false;
+            stopRecordButton.disabled = true;
+            transcribeButton.disabled = false;
+            voiceStatus.textContent = `Recording ready (${audioBlob.type}). Send it only when you choose.`;
+          };
+          currentRecorder.onerror = () => { if (generation === recordingGeneration) { stream.getTracks().forEach((track) => track.stop()); recorder = null; recordingStream = null; recordingInProgress = false; recordButton.disabled = false; stopRecordButton.disabled = true; voiceStatus.textContent = "Recording failed. You can try again."; } };
+          currentRecorder.start();
+          stopRecordButton.disabled = false;
+          voiceStatus.textContent = `Recording locally (${currentRecorder.mimeType})...`;
+        } catch (error) {
+          if (generation === recordingGeneration) { recordingInProgress = false; recorder = null; recordingStream = null; recordButton.disabled = false; stopRecordButton.disabled = true; voiceStatus.textContent = "Microphone unavailable: " + error.message; }
+        }
+      }
+
+      function stopRecording() {
+        if (!recorder || recorder.state === "inactive" || !recordingInProgress) return;
+        stopRecordButton.disabled = true;
+        voiceStatus.textContent = "Finishing recording...";
+        recorder.stop();
+      }
+
+      async function transcribeRecording() {
+        if (!audioBlob || !sessionId || recordingInProgress || transcribing) return;
+        const blobForRequest = audioBlob;
+        const generation = recordingGeneration;
+        transcribing = true;
+        const baseType = (blobForRequest.type || "audio/webm").split(";", 1)[0].toLowerCase();
+        const extension = baseType === "audio/ogg" ? "ogg" : baseType === "audio/mp4" ? "mp4" : baseType === "audio/mpeg" ? "mp3" : baseType === "audio/wav" || baseType === "audio/x-wav" ? "wav" : "webm";
+        const form = new FormData(); form.append("audio", blobForRequest, `walklin.${extension}`);
+        transcribeButton.disabled = true; voiceStatus.textContent = "Transcribing locally...";
+        try {
+          const response = await fetch(`${API}/sessions/${sessionId}/transcribe`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
+          const result = await response.json(); if (!response.ok) throw new Error(JSON.stringify(result));
+          transcriptInput.value = result.text || ""; voiceStatus.textContent = result.status === "no_speech" ? "No speech detected." : `Transcript ready (${result.processing_ms} ms).`;
+          askVisualButton.disabled = !transcriptInput.value.trim();
+        } catch (error) { voiceStatus.textContent = "Transcription failed: " + error.message; }
+        finally {
+          transcribing = false;
+          if (generation === recordingGeneration && sessionId) {
+            transcribeButton.disabled = !audioBlob;
+            recordButton.disabled = false;
+          }
+        }
+      }
+
+      async function askVisualQuestion() {
+        if (!sessionId || !transcriptInput.value.trim()) return;
+        const generation = ++visualRequestGeneration;
+        const requestSessionId = sessionId;
+        if (window.speechSynthesis) speechSynthesis.cancel();
+        stopSpokenButton.disabled = true;
+        askVisualButton.disabled = true; visualAnswer.textContent = cloudConsent.checked ? "Sending one frame with your consent..." : "Checking local visual provider...";
+        try {
+          const result = await request(`/sessions/${sessionId}/visual-questions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: transcriptInput.value.trim(), cloud_consent: cloudConsent.checked }) });
+          if (generation !== visualRequestGeneration || requestSessionId !== sessionId) return;
+          visualAnswer.textContent = result.answer || "No answer was returned.";
+          visualMeta.textContent = `Provider: ${result.provider} | Model: ${result.model}. ${result.limitation}`;
+          speakAnswerButton.disabled = !result.answer;
+          if (result.answer && autoSpeakInput.checked) speakContent(result.answer, speechLanguage());
+        } catch (error) {
+          if (generation !== visualRequestGeneration || requestSessionId !== sessionId) return;
+          visualAnswer.textContent = describeError(error); visualMeta.textContent = ""; speakAnswerButton.disabled = true;
+        }
+        finally { if (generation === visualRequestGeneration && requestSessionId === sessionId) askVisualButton.disabled = false; }
+      }
+
+      function stopSpeaking() { if (window.speechSynthesis) speechSynthesis.cancel(); stopSpokenButton.disabled = true; speechStatus.textContent = "Speech stopped."; }
+
       startButton.addEventListener("click", startStreaming);
 
       stopButton.addEventListener("click", stopStreaming);
 
       statsButton.addEventListener("click", refreshStats);
+      readButton.addEventListener("click", readText);
+      speakButton.addEventListener("click", speakText);
+      detectButton.addEventListener("click", detectObjects);
+      askButton.addEventListener("click", askQuestion);
+      speakAnswerButton.addEventListener("click", speakAnswer);
+      recordButton.addEventListener("click", startRecording);
+      stopRecordButton.addEventListener("click", stopRecording);
+      transcribeButton.addEventListener("click", transcribeRecording);
+      askVisualButton.addEventListener("click", askVisualQuestion);
+      stopSpokenButton.addEventListener("click", stopSpeaking);
+      window.addEventListener("beforeunload", cleanup);
     </script>
   </body>
 </html>

@@ -153,6 +153,11 @@ activemq-data/
 .env
 .envrc
 .venv
+**/.venv/
+backend/.venv/
+ai_engine/.venv/
+ai_engine/.venv_detection/
+ai_engine/.venv_stt/
 env/
 venv/
 ENV/
@@ -229,6 +234,22 @@ __marimo__/
 *.pt
 *.pth
 *.onnx
+*.safetensors
+
+# Local model caches and weights (never source code)
+/ai_engine/models/
+/ai_engine/.cache/
+
+# Local recordings and temporary media generated during development
+*.wav
+*.webm
+*.mp3
+*.m4a
+*.ogg
+*.tmp
+*.temp
+/backend/tmp/
+/ai_engine/tmp/
 
 # Generated inference results
 runs/
@@ -243,3 +264,6 @@ backend/.venv312/
 /multimedia/storage/frames/*.jpg
 /multimedia/storage/frames/*.jpeg
 /multimedia/storage/frames/*.png
+
+# Local service-manager state (contains only process IDs and timestamps)
+/.walklin-state/

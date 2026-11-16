@@ -1,0 +1,6 @@
+fastapi>=0.110,<1.0
+uvicorn[standard]>=0.29,<1.0
+numpy>=1.26,<3.0
+torch==2.15.0
+torchvision==0.29.2
+ultralytics==8.4.213

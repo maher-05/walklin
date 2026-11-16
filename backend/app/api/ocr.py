@@ -1,19 +1,63 @@
 from __future__ import annotations
-import asyncio, time
+import asyncio
+import logging
+import time
 from datetime import datetime, timezone
 from typing import Annotated
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
+import numpy as np
 from pydantic import BaseModel
-from app.ai_engine.client import AIEngineFailure, AIEngineUnavailable, recognize
+from app.ai_engine.client import (
+    AIEngineBusy,
+    AIEngineFailure,
+    AIEngineTimeout,
+    AIEngineUnavailable,
+    recognize,
+)
 from app.api.sessions import SessionStatus, lookup_session
 from app.core.auth import PairedClient, get_current_client
 from app.streaming.manager import stream_manager
 
 router = APIRouter(prefix="/sessions", tags=["OCR"])
-_lock = asyncio.Semaphore(1)
+logger = logging.getLogger(__name__)
 MAX_FRAME_AGE_SECONDS = 5.0
 TIMEOUT_SECONDS = 20.0
+
+
+class OCRFlightGate:
+    """Keep one inference registered until its synchronous worker has finished."""
+
+    def __init__(self) -> None:
+        self._lock = asyncio.Lock()
+        self._task: asyncio.Task[dict] | None = None
+
+    async def run(
+        self, image: np.ndarray, language: str, timeout_seconds: float
+    ) -> dict:
+        async with self._lock:
+            if self._task is not None and not self._task.done():
+                raise AIEngineBusy("AI Engine is busy")
+            task = asyncio.create_task(
+                asyncio.to_thread(recognize, image, language, timeout_seconds)
+            )
+            self._task = task
+            task.add_done_callback(self._finished)
+        # wait_for cancellation cannot stop a running to_thread call. Shield it
+        # and keep the task as the active flight until it actually completes.
+        return await asyncio.wait_for(asyncio.shield(task), timeout=timeout_seconds)
+
+    def _finished(self, task: asyncio.Task[dict]) -> None:
+        if not task.cancelled():
+            try:
+                task.exception()  # consume a late exception after request timeout
+            except asyncio.CancelledError:
+                pass
+        if self._task is task:
+            self._task = None
+
+
+_flight_gate = OCRFlightGate()
 
 class OCRResponse(BaseModel):
     request_id: str; session_id: str; source_frame_captured_at: datetime
@@ -32,11 +76,21 @@ async def run_ocr(session_id: str, client: Annotated[PairedClient, Depends(get_c
     if age > MAX_FRAME_AGE_SECONDS: raise HTTPException(409, "The latest camera frame is stale")
     image = sample.image_bgr.copy(); started = time.perf_counter()
     try:
-        async with _lock:
-            result = await asyncio.wait_for(asyncio.to_thread(recognize, image, session.language, TIMEOUT_SECONDS), timeout=TIMEOUT_SECONDS + 1)
-    except asyncio.TimeoutError: raise HTTPException(504, "OCR inference timed out")
-    except AIEngineUnavailable: raise HTTPException(503, "AI Engine is unavailable")
-    except AIEngineFailure: raise HTTPException(502, "OCR inference failed")
+        result = await _flight_gate.run(image, session.language, TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        logger.warning("OCR request timed out for session %s", session_id)
+        raise HTTPException(504, "OCR inference timed out")
+    except AIEngineBusy:
+        raise HTTPException(429, "AI Engine is busy; wait for the previous request")
+    except AIEngineTimeout:
+        logger.warning("AI Engine transport timed out for session %s", session_id)
+        raise HTTPException(504, "AI Engine request timed out")
+    except AIEngineUnavailable:
+        logger.warning("AI Engine unavailable for session %s", session_id)
+        raise HTTPException(503, "AI Engine is unavailable")
+    except AIEngineFailure:
+        logger.warning("AI Engine inference failed for session %s", session_id)
+        raise HTTPException(502, "OCR inference failed")
     if lookup_session(session_id).status != SessionStatus.ACTIVE:
         raise HTTPException(409, "Session ended while OCR was processing")
     text = str(result.get("text", ""))

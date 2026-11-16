@@ -1,199 +1,171 @@
 # Walklin
 
-Walklin is a university prototype for camera-based visual assistance. This
-recovered milestone deliberately contains a stable backend foundation only:
-authenticated pairing, sessions, WebRTC streaming, frame buffering, and
-development test pages.
+Walklin is a university prototype that gives a paired phone and dashboard a
+camera-based accessibility assistant. It is not a navigation, collision-
+avoidance, or safety-guarantee system. Camera detections, OCR, transcription,
+and visual answers can be wrong and must be treated as advisory.
 
-It is not a navigation or collision-avoidance system. It must never claim that
-a route or walking path is safe from camera data.
+## Team ownership
 
-> **Safety:** Walklin is an experimental visual assistant, not a navigation or collision-avoidance system. Object detections and recognized text may be inaccurate. It must never claim that a route or walking path is safe based on camera images.
-
-## Team and responsibilities
-
-| Member | Primary responsibility                                                                                                                        |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Maher  | FastAPI Application Backend, pairing/authentication, sessions, WebRTC, separate AI Engine, model benchmarking and API integration             |
-| Mario  | React Native mobile app, React/Vite dashboard, accessibility, mobile text-to-speech and foreground wake-word integration                      |
-| Zeinab | PostgreSQL/pgvector multimedia database, OpenCV frame selection, image storage, embeddings, temporal/textual/semantic retrieval and retention |
-
-Integration and testing are shared responsibilities.
-
-## Current implementation status
-
-### Application Backend — Maher
-
-The recovered FastAPI backend includes:
-
-- Versioned REST endpoints and Swagger documentation.
-- Local pairing, bearer authentication and session management.
-- Session ownership and authorization checks.
-- WebRTC camera publishing and browser viewer relay.
-- Bounded recent-frame buffering and sampling.
-- Development publisher and viewer test pages.
-- Minimal non-AI dependency manifests.
-- Automated backend regression tests.
-
-Pairing and sessions currently use in-memory development state and are not intended for production or public internet deployment.
-
-The previous experimental YOLO, PaddleOCR, scene narration, Qwen3-VL and question-routing implementations were intentionally removed from the active backend. The experimental work is preserved separately.
-
-Model selection and integration into the planned AI Engine remain pending benchmarking.
-
-### Mobile and web integration — Mario
-
-Mario has implemented:
-
-- React Native mobile application using Expo and TypeScript.
-- React/Vite web dashboard.
-- Mobile and dashboard pairing.
-- Authenticated session creation and termination.
-- Android camera publishing through WebRTC.
-- Browser WebRTC live viewer.
-- Start Assistant and Stop Assistant controls.
-- English/French interface support.
-- Accessibility and permission handling.
-- Environment-based Application Backend URL configuration.
-- Client integration and backend compatibility tests.
-
-Mario reported successful real-time moving video from a physical Samsung phone through FastAPI to the laptop dashboard.
-
-Second-session reconnection still requires final manual verification.
-
-See [Mobile/Web Integration](docs/mobile-web-integration.md) for setup instructions, integration tests and troubleshooting.
-
-The dashboard uses a Vite same-origin development proxy. Direct cross-origin browser requests may require an explicitly configured FastAPI CORS policy.
-
-The optional [CORS proposal](docs/maher-cors-proposal.patch) has not been applied.
-
-### Multimedia Database — Zeinab
-
-The merged multimedia package provides PostgreSQL/pgvector schema work, OpenCV
-frame-quality helpers, local JPEG storage and persistence utilities. The
-Application Backend has an optional, disabled-by-default V1 adapter that sends
-its existing sampled WebRTC frames through a bounded background queue. Set
-`WALKLIN_MULTIMEDIA_MODE=mock` for memory-only test behavior or `real` for a
-locally configured PostgreSQL/JPEG test; see
-[the multimedia adapter guide](docs/multimedia-integration-adapter.md).
-
-Embeddings, semantic retrieval, retention/deletion policy and public historical
-retrieval remain pending coordinated verification.
-
-### Planned Architecture V2
-
-The project is evolving toward:
-
-- Application Backend: authentication, sessions, WebRTC, public APIs and orchestration.
-- AI Engine Backend: independent inference service for OCR, detection, speech recognition and visual reasoning.
-- Multimedia layer: Zeinab's PostgreSQL/pgvector, frame selection, embeddings, storage and retrieval.
-- Walklin Bench: reproducible model and pipeline comparisons.
-- Docker Compose: incremental and optional development integration.
-
-Mobile and dashboard clients communicate only with the Application Backend.
+| Owner | Scope |
+| --- | --- |
+| Maher | FastAPI Application Backend, authentication, sessions, WebRTC, AI Engine clients/workers, integration |
+| Mario | React Native mobile app, React/Vite dashboard, accessibility, local speech output |
+| Zeinab | PostgreSQL multimedia schema, frame quality, JPEG storage, retrieval and retention |
 
 ## Current architecture
 
 ```text
-Phone/browser publisher --WebRTC--> FastAPI backend --WebRTC--> viewer page
-                                      |
-                                      +--> recent sampled-frame buffer
+Phone/dashboard --authenticated WebRTC and REST--> Application Backend :8000
+                                                    |
+                                                    +--> sampled frames
+                                                    +--> PaddleOCR worker :8090
+                                                    +--> YOLO worker :8091
+                                                    +--> Faster-Whisper worker :8092
+                                                    +--> optional PostgreSQL multimedia adapter
+                                                    +--> optional consent-gated Gemini VLM
 ```
 
-The backend keeps in-memory pairing credentials, sessions, and stream state for
-local development. The publisher can send one video stream per session, and up
-to three viewers can relay it. Recent frames are sampled at most once per second,
-downscaled to no more than 640x480, and held only in a five-frame memory buffer.
+The Application Backend owns public APIs, authentication, session ownership,
+WebRTC signaling, fresh-frame checks, consent, and worker coordination. Heavy
+model inference runs in isolated Python environments. Mobile and dashboard
+clients communicate with the Application Backend only.
 
-## Implemented backend features
+Implemented public operations include pairing, sessions, dashboard linking,
+WebRTC signaling/statistics, OCR, object detection, deterministic grounded
+questions, transcription, and consent-gated visual questions. See the
+[dashboard-linking guide](backend/docs/dashboard-linking.md),
+[multimedia adapter guide](docs/multimedia-integration-adapter.md), and
+[documentation index](docs/README.md).
 
-- FastAPI health and Swagger endpoints.
-- Six-digit, single-use pairing codes and bearer-token authentication.
-- Mobile-owned session creation and termination.
-- Dashboard access to paired sessions.
-- Authenticated WebRTC publisher/viewer signaling and stream statistics.
-- Development-only publisher and viewer pages.
+## Service ports
 
-## Intentionally absent AI features
+| Service | Port | Environment |
+| --- | ---: | --- |
+| Application Backend | 8000 | `backend/.venv` |
+| PaddleOCR | 8090 | `ai_engine/.venv` |
+| YOLO26n | 8091 | `ai_engine/.venv_detection` |
+| Faster-Whisper | 8092 | `ai_engine/.venv_stt` |
 
-YOLO, PaddleOCR, scene narration, question routing, Ollama/Qwen3-VL, Gemini,
-cloud consent handling, embeddings, database retrieval, and model downloads are
-not part of this recovered backend. Model selection is pending. No vision API
-routes are currently registered.
+Gemini is the configured cloud VLM provider when explicitly enabled. Local
+Ollama remains optional. The launcher does not require either provider to run
+the core backend, OCR, or detection services.
 
-The future design will keep API handlers independent of model packages, with
-providers introduced behind small interfaces after the non-AI backend and test
-baseline are stable.
+## Windows setup
 
-## Windows / PowerShell setup
+Use Python 3.11. Create each environment once; do not merge them because
+Paddle, Torch/Ultralytics, and Faster-Whisper have different native/runtime
+requirements.
 
-Python 3.11 is the supported development version.
+```powershell
+py -3.11 -m venv backend\.venv
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
+
+py -3.11 -m venv ai_engine\.venv
+ai_engine\.venv\Scripts\python.exe -m pip install -r ai_engine\requirements.txt
+
+py -3.11 -m venv ai_engine\.venv_detection
+ai_engine\.venv_detection\Scripts\python.exe -m pip install -r ai_engine\requirements-detection.txt
+
+py -3.11 -m venv ai_engine\.venv_stt
+ai_engine\.venv_stt\Scripts\python.exe -m pip install -r ai_engine\requirements-stt.txt
+```
+
+Model weights are local runtime artifacts and are not committed. Faster-
+Whisper downloads its configured checkpoint on first use. A YOLO model must be
+available at the path configured by `WALKLIN_DETECTION_MODEL_PATH` (or the
+worker's documented default).
+
+## Configuration
+
+Never commit or print secrets. The service manager creates one temporary
+per-run worker token and passes it through inherited environment variables.
+
+Common variables are:
+
+```text
+WALKLIN_AI_ENGINE_URL=http://127.0.0.1:8090/v1/ocr
+WALKLIN_DETECTION_ENGINE_URL=http://127.0.0.1:8091/v1/detect
+WALKLIN_STT_ENGINE_URL=http://127.0.0.1:8092/v1/transcribe
+WALKLIN_VLM_PROVIDER=gemini
+WALKLIN_GEMINI_MODEL=<image-capable model available to your account>
+GEMINI_API_KEY=<server-side secret, never committed>
+WALKLIN_MULTIMEDIA_MODE=disabled|mock|real
+PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=False
+```
+
+Real multimedia mode additionally reads database settings from
+`multimedia/.env`; use `multimedia/.env.example` as the safe template. Cloud
+visual questions require `cloud_consent=true` for each request. No camera
+frame is sent to Gemini automatically.
+
+## One-command startup
+
+From any PowerShell directory:
+
+```powershell
+.\start-walklin.ps1 -Mode Start
+.\start-walklin.ps1 -Mode Status
+.\start-walklin.ps1 -Mode Restart
+.\start-walklin.ps1 -Mode Stop
+```
+
+The launcher opens separate service windows, checks required ports, preserves
+unknown processes, and skips Faster-Whisper with a warning if its environment
+is unavailable. The YOLO benchmark-environment fallback is retained
+temporarily. Open the development assistant at:
+
+`http://localhost:8000/dev/webrtc-test`
+
+The assistant supports authenticated WebRTC, OCR, detection, English/French
+transcription, explicit visual-question submission, and browser speech output.
+
+## Manual backend startup
 
 ```powershell
 cd backend
-py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements-dev.txt
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-The runtime dependencies are intentionally limited to FastAPI/Uvicorn, WebRTC
-support, and NumPy. They do not include AI frameworks or model providers.
+Useful endpoints are `/api/v1/health`, `/docs`, and the development page above.
+Pairing and session state are in memory and are lost when the backend restarts.
+The current WebRTC configuration is intended for local/same-LAN development;
+production identity, durable sessions, TURN, and deployment hardening remain
+unfinished.
 
-## Run the backend
+## Tests
 
-From `walklin/backend` with the virtual environment activated:
+Run backend tests from the backend directory so `app` is on the import path:
 
 ```powershell
-python -m uvicorn app.main:app --reload
+cd backend
+.\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Useful local URLs:
-
-- Health: `http://127.0.0.1:8000/api/v1/health`
-- Swagger: `http://127.0.0.1:8000/docs`
-- Publisher test page: `http://127.0.0.1:8000/dev/webrtc-test`
-- Viewer test page: `http://127.0.0.1:8000/api/v1/webrtc/viewer-test`
-
-## Run automated tests
-
-From `walklin/backend`:
+Run cross-client tests from the repository root:
 
 ```powershell
-python -m pytest
+node --test tests/client-integration.test.mjs
+node --test tests/frontend-v2.test.mjs
+node --test tests/mobile-phase2.test.mjs
+node --test tests/web-phase3.test.mjs
 ```
 
-The tests use FastAPI's in-process test client and mocks. They do not need a
-camera, mobile device, database, GPU, AI weights, Ollama server, Gemini key, or
-external AI service.
+The optional PostgreSQL integration test requires local Docker and an explicit
+`WALKLIN_RUN_POSTGRES_INTEGRATION=1`. Multimedia tests are owned by Zeinab and
+should be run using `multimedia/README.md`; do not collect them through an
+unconfigured root `pytest` invocation.
 
-## Current API
+## Verification status and limitations
 
-| Method   | Endpoint                                                   | Purpose                                    |
-| -------- | ---------------------------------------------------------- | ------------------------------------------ |
-| `GET`    | `/api/v1/health`                                           | Backend health status                      |
-| `POST`   | `/api/v1/pairing/exchange`                                 | Exchange a pairing code for a bearer token |
-| `POST`   | `/api/v1/sessions`                                         | Create a mobile-owned session              |
-| `GET`    | `/api/v1/sessions/{session_id}`                            | Read an authorized session                 |
-| `POST`   | `/api/v1/sessions/{session_id}/end`                        | End a mobile-owned session                 |
-| `POST`   | `/api/v1/webrtc/offer`                                     | Submit publisher or viewer signaling offer |
-| `GET`    | `/api/v1/webrtc/sessions/{session_id}/stats`               | Read authorized stream stats               |
-| `DELETE` | `/api/v1/webrtc/sessions/{session_id}/viewers/{viewer_id}` | Disconnect an authorized viewer            |
+Automated backend, client, and compatibility tests cover the contracts and
+mocked worker boundaries. Real Samsung WebRTC-to-PostgreSQL persistence has
+been demonstrated previously. Real OCR, YOLO, Faster-Whisper, Gemini, and
+browser speech require their corresponding local model, service, credentials,
+and device/runtime checks; this repository does not claim every combination
+is continuously verified. Google Colab is a benchmarking environment only,
+not a persistent Walklin inference service.
 
-## WebRTC limitations
-
-This is a local-development prototype. Pairing state, tokens, sessions, and
-stream state are in memory and are lost on restart. The signaling implementation
-uses no configured ICE servers, so it is suitable for local testing rather than
-internet deployment. The test pages are developer tools, not final mobile or
-dashboard interfaces.
-
-## Team scope
-
-- Maher: backend, authentication, WebRTC, stream processing, future AI integration.
-- Mario: React Native mobile app, dashboard, accessibility, speech interaction.
-- Zeinab: multimedia database, frame-quality work, embeddings, and retrieval.
-
-Do not add model providers, database implementations, or cloud inference to
-this recovered baseline until the architecture and benchmark decisions are
-approved.
+The optional CORS proposal at `docs/maher-cors-proposal.patch` remains
+unapplied; local Vite proxying is the supported dashboard development path.

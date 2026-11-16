@@ -17,6 +17,10 @@ from app.api.webrtc import (
     router as webrtc_router,
 )
 from app.api.ocr import router as ocr_router
+from app.api.objects import router as objects_router
+from app.api.questions import router as questions_router
+from app.api.visual_questions import router as visual_questions_router
+from app.api.transcribe import router as transcribe_router
 from app.core.auth import pairing_service
 from app.core.dashboard_links import dashboard_link_service
 from app.multimedia.runtime import multimedia_runtime
@@ -78,6 +82,10 @@ api_router.include_router(sessions_router)
 api_router.include_router(dashboard_links_router)
 api_router.include_router(webrtc_router)
 api_router.include_router(ocr_router)
+api_router.include_router(objects_router)
+api_router.include_router(questions_router)
+api_router.include_router(visual_questions_router)
+api_router.include_router(transcribe_router)
 
 app.include_router(api_router)
 

@@ -5,6 +5,9 @@ import os
 
 from app.multimedia.coordinator import MultimediaCoordinator
 from app.multimedia.mock_repository import MockMultimediaRepository
+from app.multimedia.postgres_repository import (
+    PostgresMultimediaRepository,
+)
 
 logger = logging.getLogger("walklin.multimedia")
 
@@ -21,7 +24,21 @@ class MultimediaRuntime:
         if self.coordinator is not None:
             await self.shutdown(stream_manager)
         mode = os.getenv("WALKLIN_MULTIMEDIA_MODE", "disabled").strip().lower()
-        if mode != "mock":
+        if mode == "mock":
+            repository = MockMultimediaRepository(max_frames=128)
+            logger.info("Mock multimedia integration enabled")
+        elif mode == "real":
+            try:
+                repository = PostgresMultimediaRepository()
+            except Exception:
+                # A missing optional OpenCV/PostgreSQL dependency must never make
+                # the WebRTC application unavailable.  Storage failures after a
+                # successful startup are handled by the background worker too.
+                logger.exception("Real multimedia mode is unavailable; integration disabled")
+                stream_manager.set_frame_subscriber(None)
+                return
+            logger.info("Real PostgreSQL multimedia integration enabled")
+        else:
             if mode != "disabled":
                 logger.warning("Unknown multimedia mode; integration remains disabled")
             stream_manager.set_frame_subscriber(None)
@@ -29,13 +46,12 @@ class MultimediaRuntime:
         queue_capacity = self._positive_int("WALKLIN_MULTIMEDIA_QUEUE_CAPACITY", 16)
         workers = self._positive_int("WALKLIN_MULTIMEDIA_WORKERS", 1)
         self.coordinator = MultimediaCoordinator(
-            MockMultimediaRepository(max_frames=128),
+            repository,
             queue_capacity=queue_capacity,
             worker_count=workers,
         )
         await self.coordinator.start()
         stream_manager.set_frame_subscriber(self.coordinator)
-        logger.info("Mock multimedia integration enabled")
 
     async def session_created(self, session_id: str) -> None:
         if self.coordinator is not None:

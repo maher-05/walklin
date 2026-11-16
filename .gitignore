@@ -236,6 +236,10 @@ runs/
 # Node.js dependencies (mobile and web)
 node_modules/
 
-# Mario's Python virtual environment
+# Legacy local backend virtual environment
 backend/.venv312/
 
+# Walklin multimedia generated frames
+/multimedia/storage/frames/*.jpg
+/multimedia/storage/frames/*.jpeg
+/multimedia/storage/frames/*.png

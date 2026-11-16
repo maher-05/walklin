@@ -42,7 +42,7 @@ class MockMultimediaRepository:
     def evaluate_frame(self, candidate: FrameCandidate) -> FrameEvaluation:
         if self.fail_evaluate:
             raise RepositoryError("Injected mock evaluation failure.")
-        # Deliberately simple and deterministic: this is not Zeinab's blur metric.
+        # Deliberately simple and deterministic: this is not the production blur metric.
         score = float(np.var(candidate.image_bgr.astype(np.float32)))
         accepted = score >= self.blur_threshold
         return FrameEvaluation(

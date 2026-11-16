@@ -2,10 +2,10 @@
 
 ## Purpose
 
-This is Maher's optional Application Backend boundary for the future Zeinab
-multimedia package. It is **disabled by default** and currently supports only
-an in-memory mock repository. It creates no database records and writes no
-image files.
+This is the Application Backend boundary for the root V1 multimedia package.
+It is **disabled by default**. It supports a bounded
+in-memory mock repository for normal tests and an opt-in real repository that
+uses its OpenCV, JPEG-storage, and PostgreSQL helpers.
 
 ```text
 WebRTC video frame
@@ -13,11 +13,23 @@ WebRTC video frame
   -> optional non-blocking submission
   -> bounded coordinator queue
   -> background worker / synchronous repository adapter
-  -> mock StoredFrame metadata
+  -> mock metadata or JPEG + PostgreSQL metadata
 ```
 
 The existing sample deque, WebRTC relay, viewer behavior, and public REST API
 are unchanged. `consume_video()` never awaits evaluation or persistence.
+
+## Component ownership and names
+
+- `backend/app/multimedia/` is the Application Backend integration boundary. It
+  owns queueing, lifecycle fencing, and the `PostgresMultimediaRepository`
+  adapter in `postgres_repository.py`.
+- Root `multimedia/` is the independently maintained multimedia package. It
+  owns OpenCV quality evaluation, JPEG storage, PostgreSQL operations, schema,
+  and migrations.
+
+The adapter calls only the package's public frame functions. It does not
+duplicate image processing, storage, or database SQL.
 
 ## Models and protocol
 
@@ -27,8 +39,8 @@ key. `FrameEvaluation` holds the candidate, processed BGR image, blur score,
 acceptance decision, and a rejection reason when rejected. `StoredFrame` holds
 opaque frame metadata, a safe relative media key, dimensions, and quality data.
 
-The synchronous repository protocol is intentionally compatible with Zeinab's
-current OpenCV/DB helpers:
+The synchronous repository protocol wraps the multimedia package's current
+public helpers:
 
 ```python
 evaluate_frame(candidate) -> FrameEvaluation
@@ -36,8 +48,20 @@ store_frame(evaluation) -> StoredFrame
 get_frame(frame_id) -> RetrievedFrame
 ```
 
-The coordinator invokes those blocking calls with `asyncio.to_thread`; Zeinab
-does not need to make her package async.
+`evaluate_frame(image_bgr)` returns `(processed_image_bgr, blur_score,
+accepted)`. `store_frame(session_id, captured_at, processed_image_bgr,
+blur_score)` returns `(frame_id, relative_image_path)`. `get_frame(frame_id)`
+returns metadata or `None`, and `load_image(relative_image_path)` returns BGR
+pixels. The coordinator invokes all blocking calls with `asyncio.to_thread`;
+the multimedia package remains synchronous.
+
+The backend validates readback metadata at this external boundary. Frame IDs
+must be strings or integers; session IDs and paths must be nonempty strings;
+timestamps must be `datetime` values; dimensions must be positive integers;
+blur scores must be finite numeric values; and `is_good` must be a boolean.
+Python and NumPy integer/float/boolean scalars are supported. A malformed row
+or a JPEG whose dimensions disagree with its metadata becomes a controlled
+repository readback failure; it cannot crash the WebRTC relay.
 
 ## Queue and lifecycle
 
@@ -68,15 +92,23 @@ publisher per session.
 `MockMultimediaRepository` uses only bounded process memory and returns keys
 under `mock/sessions/...`. A successful mock result is **not** PostgreSQL or
 durable media persistence. Its simple variance score is deterministic test
-behavior, not Zeinab's approved blur/quality policy.
+behavior, not the production blur/quality policy.
 
-No production repository mode exists. Future work may adapt Zeinab's
-`process_frame`, `save_image`, `create_session`, and `save_frame` helpers after
-the team agrees on transaction, storage-key, idempotency, retrieval, and
-retention behavior. A real persistence adapter must additionally provide a
-durable transaction or deletion fence: session deletion/shutdown must prevent
-an in-flight database or media write from becoming visible after the session is
-considered deleted.
+`WALKLIN_MULTIMEDIA_MODE=real` selects `PostgresMultimediaRepository`. It lazily
+imports `multimedia/` only in that mode, so the normal backend does not import
+OpenCV or psycopg. The adapter preserves the candidate's original UTC timestamp
+(including microseconds), delegates duplicate safety to Zeinab's database
+constraint on `(session_id, captured_at)`, and uses Zeinab's atomic duplicate
+cleanup to avoid retaining an extra JPEG. Database, filesystem, OpenCV, or
+readback failures become repository failures in a background worker; they do
+not interrupt the WebRTC relay or fabricate a frame result.
+
+The backend intentionally exposes no new public frame-read endpoint in V1.
+`get_frame()` is an internal repository operation until retrieval authorization
+and retention policy are agreed. The current session-close fence guarantees
+that no *new* store begins after `end_session()` returns. It cannot cancel a
+synchronous write that already began in a worker thread; durable deletion and
+transaction fencing remain a requirement for a future retention/delete API.
 
 ## Enabling mock processing
 
@@ -94,17 +126,66 @@ Unset the variables or set `WALKLIN_MULTIMEDIA_MODE=disabled` to restore the
 default no-op behavior. Unknown values also remain disabled. These controls do
 not expose any public debug endpoint or change mobile/dashboard payloads.
 
+## Enabling real V1 storage locally
+
+Use Python 3.11 and install the maintained requirements from both packages
+into the same local backend environment. This does not install AI models.
+
+```powershell
+cd walklin
+py -3.11 -m venv backend/.venv
+.\backend\.venv\Scripts\Activate.ps1
+python -m pip install -r backend/requirements-dev.txt
+python -m pip install -r multimedia/requirements.txt
+
+Copy-Item multimedia/.env.example multimedia/.env
+$env:DB_HOST = "127.0.0.1"
+$env:DB_PORT = "5433"
+$env:DB_NAME = "walklin"
+$env:DB_USER = "walklin_user"
+$env:DB_PASSWORD = "Choose-a-local-password"
+docker compose -f multimedia/docker-compose.yml up -d
+Get-Content multimedia/database/schema.sql -Raw | docker exec -i walklin-postgres psql -v ON_ERROR_STOP=1 -U walklin_user -d walklin
+Get-Content multimedia/database/migrations/001_unique_frame_timestamp.sql -Raw | docker exec -i walklin-postgres psql -v ON_ERROR_STOP=1 -U walklin_user -d walklin
+
+$env:WALKLIN_MULTIMEDIA_MODE = "real"
+$env:WALKLIN_MULTIMEDIA_QUEUE_CAPACITY = "16"
+$env:WALKLIN_MULTIMEDIA_WORKERS = "1"
+python -m uvicorn app.main:app --app-dir backend
+```
+
+Set the same `DB_PASSWORD` in Docker's environment before its first startup
+(for example in a local, ignored `multimedia/.env`). Do not put a real password
+in a committed file. A missing optional dependency disables the real adapter at
+startup; an unavailable database is reported by the worker while streaming
+continues. Do not run `docker compose down -v`, which destroys the database
+volume.
+
 ## First physical-phone test plan
 
-1. Start FastAPI with mock mode enabled and pair/start the normal phone stream.
-2. Confirm publisher/viewer behavior is unchanged.
-3. Inspect only internal test instrumentation or a debugger for mock metadata;
-   no public media endpoint exists yet.
-4. Stop the session, start a new session, and confirm that session identifiers
-   do not mix in coordinator/mock data.
-5. Repeat with the default disabled mode and confirm the normal stream remains
-   identical.
+1. Initialize a fresh local database using the commands above, then start the
+   backend with `WALKLIN_MULTIMEDIA_MODE=real`.
+2. Pair/start the normal phone stream and confirm publisher/viewer behavior is
+   unchanged.
+3. Stop the session, use a local database query and `load_image()` only to
+   confirm the stored row points to a readable JPEG with the expected session
+   and UTC timestamp. No public retrieval endpoint exists.
+4. Start a second session and confirm its rows and images do not use the first
+   session identifier.
+5. Repeat with disabled mode; it must create no frame records or JPEGs.
 
-Before a real Zeinab adapter is connected, agree on DB connection ownership,
-relative JPEG key layout, atomic file/DB behavior, retrieval authorization,
-retention, and cleanup. No schema migration is part of this adapter.
+The V1 package owns frame quality, JPEG writes, and PostgreSQL persistence.
+The Application Backend owns WebRTC sampling, queueing, session authorization,
+and lifecycle calls. Retention/deletion, embeddings, OCR, object detection, and
+public historical retrieval are deliberately outside this milestone.
+
+## Validation status
+
+Backend unit tests exercise the adapter through injected package-function
+doubles and do not require PostgreSQL. A genuine persistence test additionally
+requires Docker Desktop (or an equivalent reachable PostgreSQL service),
+`opencv-python`, `psycopg[binary]`, a local DB password, and the schema plus
+uniqueness migration. Physical Samsung validation additionally requires a
+paired phone and the existing mobile/dashboard setup. Do not describe either
+as complete until a real JPEG, matching database row, and BGR readback have
+been observed.

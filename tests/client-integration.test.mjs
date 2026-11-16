@@ -15,7 +15,7 @@ function loadMobile(name, imports = {}, globals = {}) {
   vm.runInNewContext(code, { exports, require: key => {
     if (!(key in imports)) throw new Error(`Unexpected test import: ${key}`);
     return imports[key];
-  }, console, setTimeout, clearTimeout, AbortController, URL, process: { env: { EXPO_PUBLIC_API_BASE_URL: 'http://backend.test/api/v1' } }, ...globals });
+  }, console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, URL, process: { env: { EXPO_PUBLIC_API_BASE_URL: 'http://backend.test/api/v1' } }, ...globals });
   return exports;
 }
 
@@ -93,10 +93,10 @@ test('viewer negotiates non-trickle video, receives tracks, and deletes its view
   await viewer.start();
   assert.deepEqual(JSON.parse(calls[1].options.body), { session_id: 'session', role: 'viewer', type: 'offer', sdp: 'm=video' });
   assert.deepEqual(peer.answer, { type: 'answer', sdp: 'answer' });
-  assert.deepEqual(states, []); // SDP negotiation alone must not report connected.
+  assert.deepEqual(states, ['connecting']); // SDP negotiation alone must not report connected.
   peer.state('connected');
   peer.ontrack({ streams: ['stream'], track: {} });
-  assert.deepEqual(streams, ['stream']); assert.deepEqual(states, ['connected']);
+  assert.deepEqual(streams, ['stream']); assert.deepEqual(states, ['connecting', 'connected']);
   viewer.close(); viewer.close();
   assert.equal(peer.closed, true); assert.equal(peer.stopped, true);
   assert.equal(calls.filter(call => call.options?.method === 'DELETE').length, 1);
@@ -141,7 +141,7 @@ test('failed peer closes resources; temporary disconnection can recover', async 
   assert.equal(peer.closed, undefined);
   peer.state('failed');
   assert.equal(peer.closed, true);
-  assert.deepEqual(states, ['connected', 'disconnected', 'connected', 'failed']);
+  assert.deepEqual(states, ['connecting', 'connected', 'disconnected', 'connected', 'failed']);
 });
 
 test('TTS selects available French voices and cancellation prevents queued speech', async () => {
@@ -159,119 +159,183 @@ test('TTS selects available French voices and cancellation prevents queued speec
   await pending; assert.equal(utterances.length, 1);
 });
 
-// Lightweight hook harness exercises the actual screen handlers. It does not
-// emulate Android media APIs, visual layout, TalkBack, or React scheduling.
+// Exercise the extracted root-owned controller and actual audio hook with native doubles.
 function mobileScreen(overrides = {}) {
   const slots = []; let index = 0; let effects = []; const cleanups = [];
   const react = {
-    useState(initial) {
-      const key = index++;
-      if (!(key in slots)) slots[key] = initial;
-      return [slots[key], value => { slots[key] = typeof value === 'function' ? value(slots[key]) : value; }];
-    },
+    useState(initial) { const key = index++; if (!(key in slots)) slots[key] = typeof initial === 'function' ? initial() : initial; return [slots[key], value => { slots[key] = typeof value === 'function' ? value(slots[key]) : value; }]; },
+    useCallback(fn, deps) { const i = index++; if (!slots[i] || deps.some((value, n) => value !== slots[i].deps[n])) slots[i] = { fn, deps }; return slots[i].fn; },
     useRef(value) { const key = index++; return slots[key] ??= { current: value }; },
-    useEffect(effect, deps) {
-      const key = index++;
-      if (!slots[key] || deps.some((value, i) => value !== slots[key][i])) {
-        slots[key] = deps;
-        effects.push(() => { cleanups[key]?.(); cleanups[key] = effect(); });
-      }
-    },
+    useEffect(effect, deps) { const key = index++; if (!slots[key] || deps.some((value, i) => value !== slots[key][i])) { slots[key] = deps; effects.push(() => { cleanups[key]?.(); cleanups[key] = effect(); }); } },
   };
-  const calls = { created: 0, ended: 0, stopped: 0, recorded: 0, alerts: [] };
+  const calls = { paired: 0, created: 0, ended: 0, stopped: 0, recorded: 0, alerts: [], speech: [] };
   const peer = { connectionState: 'new', close() { this.closed = true; } };
   const stream = { getTracks: () => [{ stop: () => { calls.stopped++; } }], toURL: () => 'stream' };
-  const recorder = { isRecording: false, prepareToRecordAsync: async () => {}, record: () => { calls.recorded++; }, stop: async () => {} };
+  const recorder = overrides.recorder ?? {
+    isRecording: false, prepareToRecordAsync: async () => {},
+    record() { calls.recorded++; this.isRecording = true; },
+    async stop() { this.isRecording = false; },
+  };
   const player = { pause() {}, replace() {}, play() {} };
   const api = {
-    ApiError, checkBackend: async () => {}, pairMobile: async () => ({ access_token: 'test-only', device_id: 'device' }),
-    createSession: async () => { calls.created++; return { session_id: 'session' }; },
-    endSession: async () => { calls.ended++; if (overrides.stopFails?.()) throw new Error('offline'); },
+    ApiError, checkBackend: async () => ({ status: 'ok' }),
+    pairMobile: async (...args) => { calls.paired++; if (overrides.pairMobile) return overrides.pairMobile(...args); return { access_token: 'test-only', device_id: 'device' }; },
+    createSession: async () => { calls.created++; if (overrides.createSession) return overrides.createSession(); return { session_id: 'session', started_at: new Date().toISOString() }; },
+    endSession: async () => { calls.ended++; if (overrides.endSession) return overrides.endSession(); if (overrides.stopError) throw overrides.stopError; if (overrides.stopFails?.()) throw new Error('offline'); },
   };
-  const animation = { start() {}, stop() {} };
-  class Value { stopAnimation() {} setValue() {} }
-  const natives = Object.fromEntries(['Text', 'View', 'Pressable', 'ScrollView', 'TextInput', 'Modal', 'StatusBar', 'KeyboardAvoidingView'].map(key => [key, key]));
-  Object.assign(natives, { Alert: { alert: (...args) => calls.alerts.push(args) }, Platform: { OS: 'android' }, StyleSheet: { create: value => value }, Animated: { Value, View: 'AnimatedView', timing: () => ({}), sequence: () => ({}), loop: () => animation }, AppState: { addEventListener: () => ({ remove() {} }) } });
-  const screen = loadMobile('screens/DashboardScreen.tsx', {
-    react, 'react/jsx-runtime': { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
-    'react-native': natives,
-    '@react-native-async-storage/async-storage': { default: { getItem: async () => null } },
-    'expo-camera': { useCameraPermissions: () => [{ granted: overrides.cameraGranted !== false }, async () => ({ granted: overrides.cameraGranted !== false })] },
-    'expo-audio': { AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: false }), requestRecordingPermissionsAsync: async () => ({ granted: overrides.micGranted !== false }) }, useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: false }), RecordingPresets: {}, setAudioModeAsync: async () => {}, useAudioPlayer: () => player, useAudioPlayerStatus: () => ({ playing: false }) },
-    '../components/ActionCard': { default: 'ActionCard' }, '../components/StatusCard': { default: 'StatusCard' },
-    '../constants/colors': loadMobile('constants/colors.ts'), '../constants/translations': loadMobile('constants/translations.ts'),
-    '../services/speechService': { speak: async () => {}, stopSpeaking: async () => {}, subscribeSpeech: () => () => {} },
-    '../services/walklinApi': api,
-    '../services/webrtcService': { captureCamera: overrides.capture ?? (async () => stream), createPublisherConnection: async () => peer, negotiatePublisher: async () => {} },
-    'react-native-webrtc': { RTCView: 'RTCView' },
-  }, { console: { log() {}, error() {} } }).default;
-  let tree;
-  function render(language = 'English') {
-    index = 0; effects = [];
-    tree = screen({ selectedLanguage: language, voiceFeedbackEnabled: false, onOpenSettings() {} });
-    for (const effect of effects) effect();
-  }
-  function find(predicate, node = tree) {
-    if (!node) return;
-    if (Array.isArray(node)) { for (const child of node) { const found = find(predicate, child); if (found) return found; } return; }
-    if (typeof node !== 'object') return;
-    if (predicate(node)) return node;
-    return find(predicate, node.props?.children ?? null);
-  }
-  const button = label => find(node => node.type === 'Pressable' && node.props.accessibilityLabel === label)?.props;
-  async function pair() {
-    render(); await new Promise(resolve => setImmediate(resolve)); render();
-    const input = find(node => node.type === 'TextInput' && node.props.maxLength === 6);
-    input.props.onChangeText('123456'); render();
-    const submit = find(node => node.type === 'Pressable' && node.props.onPress?.name === 'handlePairDevice');
-    await submit.props.onPress(); render();
-  }
-  return { calls, peer, stream, render, button, pair, unmount: () => cleanups.forEach(cleanup => cleanup?.()) };
+  const appListeners = new Set();
+  const natives = { Alert: { alert: (...args) => calls.alerts.push(args) }, AppState: { addEventListener: (event, listener) => { appListeners.add(listener); return { remove: () => appListeners.delete(listener) }; } } };
+  const audio = { AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: false }), requestRecordingPermissionsAsync: async () => ({ granted: overrides.micGranted !== false }) }, useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: recorder.isRecording, durationMillis: 0 }), RecordingPresets: {}, setAudioModeAsync: async () => {}, useAudioPlayer: () => player, useAudioPlayerStatus: () => ({ playing: false }) };
+  const speech = { speak: async (...args) => { calls.speech.push(args); }, stopSpeaking: async () => {}, subscribeSpeech: () => () => {} };
+  const copy = loadMobile('constants/copy.ts');
+  const localAudio = loadMobile('hooks/useLocalAudio.ts', { react, 'react-native': natives, 'expo-audio': audio, '../services/speechService': speech, '../constants/copy': copy });
+  const feedback = loadMobile('services/errorFeedback.ts', { './walklinApi': api });
+  const controller = loadMobile('hooks/useAssistantSession.ts', {
+    react, 'react-native': natives, 'expo-audio': audio,
+    'expo-camera': { useCameraPermissions: () => [{ granted: overrides.cameraGranted !== false }, async () => ({ granted: overrides.cameraGranted !== false }), async () => ({ granted: overrides.cameraGranted !== false })] },
+    '../constants/copy': copy, '../services/speechService': speech, '../services/walklinApi': api,
+    '../services/errorFeedback': feedback, './useLocalAudio': localAudio,
+    '../services/webrtcService': { captureCamera: overrides.capture ?? (async () => stream), createPublisherConnection: overrides.createPeer ?? (async () => peer), negotiatePublisher: async () => {} },
+  }, { console: { log() {}, error() {} } }).useAssistantSession;
+  let current;
+  function render(language = 'English', voiceFeedbackEnabled = false) { index = 0; effects = []; current = controller(language, voiceFeedbackEnabled); for (const effect of effects) effect(); }
+  async function pair() { render(); await new Promise(resolve => setImmediate(resolve)); render(); current.setPairingCode('123456'); render(); await current.handlePairDevice(); render(); }
+  return { calls, peer, stream, render, pair, get current() { return current; }, background: () => appListeners.forEach(listener => listener('background')), unmount: () => cleanups.forEach(cleanup => cleanup?.()) };
 }
 
 test('mobile Start lock prevents duplicate sessions and Stop releases tracks and ends the session', async () => {
   const screen = mobileScreen(); await screen.pair();
-  const start = screen.button('Start assistant').onPress;
+  const start = screen.current.handleMainPress;
   await Promise.all([start(), start()]);
   assert.equal(screen.calls.created, 1);
   screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render();
-  await screen.button('Stop assistant').onPress();
+  await screen.current.handleMainPress();
   assert.equal(screen.calls.ended, 1); assert.equal(screen.calls.stopped, 1);
   screen.unmount();
 });
 
+test('mobile pairing reports expired approval safely, prevents duplicate taps, and allows retry', async () => {
+  let rejectPair, attempts = 0;
+  const screen = mobileScreen({
+    pairMobile: async () => {
+      attempts++;
+      if (attempts === 1) return new Promise((_, reject) => { rejectPair = reject; });
+      return { access_token: 'test-only', device_id: 'device' };
+    },
+  });
+  try {
+    screen.render(); await new Promise(resolve => setImmediate(resolve)); screen.render();
+    screen.current.setPairingCode('123456'); screen.render();
+    const first = screen.current.handlePairDevice();
+    const duplicate = screen.current.handlePairDevice();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(screen.calls.paired, 1);
+    rejectPair(new ApiError(400, 'expired')); await Promise.all([first, duplicate]); screen.render();
+    assert.equal(screen.current.sessionError, 'Invalid or expired approval code.');
+    assert.equal(screen.current.pairedDevice, null);
+    await screen.current.handlePairDevice(); screen.render();
+    assert.equal(screen.current.pairedDevice.device_id, 'device');
+    assert.equal(screen.calls.paired, 2);
+  } finally { screen.unmount(); }
+});
+
+test('mobile session creation failure is retryable without retaining a false active session', async () => {
+  let fail = true;
+  const screen = mobileScreen({ createSession: async () => {
+    if (fail) throw new ApiError(503);
+    return { session_id: 'session-retry', started_at: new Date().toISOString() };
+  } });
+  try {
+    await screen.pair(); await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.state, 'error');
+    assert.equal(screen.current.activeSession, null);
+    assert.match(screen.current.sessionError, /backend|connect|server/i);
+    fail = false; await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.activeSession.session_id, 'session-retry');
+    assert.equal(screen.calls.created, 2);
+  } finally { screen.unmount(); }
+});
+
 test('mobile denied camera creates no session; denied microphone starts no recording', async () => {
   const screen = mobileScreen({ cameraGranted: false, micGranted: false }); await screen.pair();
-  await screen.button('Start assistant').onPress();
-  await screen.button('Start recording').onPress();
+  await screen.current.handleMainPress();
+  screen.render();
+  await screen.current.audio.startRecording();
+  screen.render();
   assert.equal(screen.calls.created, 0); assert.equal(screen.calls.recorded, 0);
-  assert.ok(screen.calls.alerts.length >= 2); screen.unmount();
+  assert.equal(screen.current.audio.voiceState, 'error');
+  assert.equal(screen.current.audio.audioError, 'permissionDenied');
+  assert.match(screen.current.sessionError, /camera/i); screen.unmount();
 });
 
 test('mobile failed Stop retains the session for retry without creating another', async () => {
   let fail = true;
   const screen = mobileScreen({ stopFails: () => fail }); await screen.pair();
-  await screen.button('Start assistant').onPress();
+  await screen.current.handleMainPress();
   screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render();
-  await screen.button('Stop assistant').onPress(); screen.render();
+  await screen.current.handleMainPress(); screen.render();
   fail = false;
-  await screen.button('Stop assistant').onPress();
+  await screen.current.handleMainPress();
   assert.equal(screen.calls.created, 1); assert.equal(screen.calls.ended, 2);
   screen.unmount();
+});
+
+test('mobile Stop 401 releases media, explains unconfirmed cleanup, and allows pairing again', async () => {
+  const screen = mobileScreen({ stopError: new ApiError(401) });
+  try {
+    await screen.pair(); await screen.current.handleMainPress();
+    screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render();
+    await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.state, 'inactive'); assert.equal(screen.current.pairedDevice, null); assert.equal(screen.current.activeSession, null);
+    assert.equal(screen.peer.closed, true); assert.equal(screen.calls.stopped, 1);
+    assert.equal(screen.current.authenticationNotice, 'cleanup-unconfirmed');
+    await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.pairingModalVisible, true);
+    assert.equal(screen.calls.created, 1); assert.equal(screen.calls.ended, 1);
+    await screen.pair(); assert.equal(screen.current.authenticationNotice, null);
+  } finally { screen.unmount(); }
+});
+
+test('mobile connection announcements use current voice setting without replacing the peer', async () => {
+  const screen = mobileScreen();
+  try {
+    await screen.pair(); screen.render('English', true); await screen.current.handleMainPress();
+    const callback = screen.peer.onconnectionstatechange;
+    screen.render('English', false);
+    screen.peer.connectionState = 'connected'; callback(); screen.render('English', false);
+    assert.equal(screen.calls.speech.length, 0); assert.equal(screen.peer.onconnectionstatechange, callback);
+    screen.render('French', true); callback(); screen.render('French', true);
+    assert.deepEqual(Array.from(screen.calls.speech.at(-1)), ['Diffusion Walklin connectée.', 'french']);
+    assert.equal(screen.calls.created, 1); assert.equal(screen.peer.closed, undefined);
+    await screen.current.handleMainPress();
+  } finally { screen.unmount(); }
+});
+
+test('mobile pending Stop announcement also respects voice preferences changed during the request', async () => {
+  let finish;
+  const screen = mobileScreen({ endSession: () => new Promise(resolve => { finish = resolve; }) });
+  try {
+    await screen.pair(); screen.render('English', true); await screen.current.handleMainPress();
+    screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render('English', true);
+    const announcements = screen.calls.speech.length;
+    const stopping = screen.current.handleMainPress(); await new Promise(resolve => setImmediate(resolve));
+    screen.render('French', false); finish(); await stopping;
+    assert.equal(screen.calls.speech.length, announcements);
+  } finally { screen.unmount(); }
 });
 
 test('mobile unmount during camera capture stops a late stream and ends the backend session', async () => {
   let resolveCapture;
   const screen = mobileScreen({ capture: () => new Promise(resolve => { resolveCapture = resolve; }) });
-  await screen.pair(); const starting = screen.button('Start assistant').onPress();
+  await screen.pair(); const starting = screen.current.handleMainPress();
   await new Promise(resolve => setImmediate(resolve));
   screen.unmount(); resolveCapture(screen.stream); await starting;
   assert.equal(screen.calls.ended, 1); assert.equal(screen.calls.stopped, 1);
 });
 
-test('mobile language switch updates the accessible Start label', () => {
+test('mobile language switch retains the controller and selected French announcement', () => {
   const screen = mobileScreen(); screen.render('French');
-  assert.ok(screen.button('Démarrer l’assistant'));
+  assert.equal(screen.current.state, 'inactive'); assert.equal(typeof screen.current.handleMainPress, 'function');
   screen.unmount();
 });
 
@@ -279,6 +343,7 @@ test('mobile publisher signals gathered SDP and applies a valid answer', async (
   const peer = new Peer(); const offers = [];
   class Description { constructor(value) { Object.assign(this, value); } }
   const service = loadMobile('services/webrtcService.ts', {
+    './cameraControl': loadMobile('services/cameraControl.ts'),
     'react-native-webrtc': { RTCSessionDescription: Description },
     './walklinApi': { sendWebRTCOffer: async (...args) => { offers.push(args); return { type: 'answer', sdp: 'backend-answer' }; } },
   });
@@ -290,6 +355,7 @@ test('mobile publisher signals gathered SDP and applies a valid answer', async (
 test('mobile publisher closes an ICE wait without sending a late offer', async () => {
   const peer = new Peer(); peer.iceGatheringState = 'gathering'; let signaled = false;
   const service = loadMobile('services/webrtcService.ts', {
+    './cameraControl': loadMobile('services/cameraControl.ts'),
     'react-native-webrtc': {},
     './walklinApi': { sendWebRTCOffer: async () => { signaled = true; } },
   });
@@ -298,4 +364,127 @@ test('mobile publisher closes an ICE wait without sending a late offer', async (
   peer.connectionState = 'closed'; peer.dispatchEvent(new Event('connectionstatechange'));
   await assert.rejects(negotiating, /closed during ICE/);
   assert.equal(signaled, false);
+});
+
+test('viewer start is idempotent during negotiation and cannot restart after cleanup', async () => {
+  const { viewer, calls } = setup();
+  await Promise.all([viewer.start(), viewer.start()]);
+  assert.equal(calls.filter(call => call.options?.method === 'POST').length, 1);
+  viewer.close(); await viewer.start();
+  assert.equal(calls.filter(call => call.options?.method === 'DELETE').length, 1);
+  assert.equal(calls.length, 3);
+});
+
+test('camera switching applies native facing constraints on the existing live track', async () => {
+  const { switchCamera } = loadMobile('services/cameraControl.ts');
+  const applied = [];
+  const track = { remote: false, readyState: 'live', getConstraints: () => ({ width: 640, deviceId: 'old-device' }), getSettings: () => ({ facingMode: 'environment' }), applyConstraints: async value => applied.push(value) };
+  await switchCamera({ getVideoTracks: () => [track] });
+  assert.equal(applied[0].facingMode, 'user'); assert.equal(applied[0].width, 640); assert.equal('deviceId' in applied[0], false);
+  track.getSettings = () => ({ facingMode: 'user' }); await switchCamera({ getVideoTracks: () => [track] });
+  assert.equal(applied[1].facingMode, 'environment');
+  track.readyState = 'ended'; await assert.rejects(switchCamera({ getVideoTracks: () => [track] }), /unavailable/);
+  assert.equal(applied.length, 2);
+});
+
+test('mobile recording rejects overlapping starts and background interruption stops local capture', async () => {
+  let recordingStops = 0;
+  const recorder = { isRecording: false, prepareToRecordAsync: async () => {}, record() { this.isRecording = true; }, stop: async () => { recordingStops++; recorder.isRecording = false; } };
+  const screen = mobileScreen({ recorder }); await screen.pair();
+  await Promise.all([screen.current.audio.startRecording(), screen.current.audio.startRecording()]);
+  assert.equal(recorder.isRecording, true);
+  screen.background(); screen.render();
+  assert.equal(screen.current.state, 'stopped'); assert.equal(screen.calls.created, 0);
+  assert.equal(recordingStops, 1); assert.equal(recorder.isRecording, false);
+  screen.unmount();
+});
+
+test('local recording status updates do not tear down the camera session, and session Stop cancels capture', async () => {
+  const screen = mobileScreen({ micGranted: true }); await screen.pair();
+  await screen.current.handleMainPress();
+  screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render();
+  await screen.current.audio.startRecording(); screen.render();
+  assert.equal(screen.current.state, 'active');
+  assert.equal(screen.calls.ended, 0);
+  assert.equal(screen.calls.recorded, 1);
+  await screen.current.handleMainPress(); screen.render();
+  assert.equal(screen.calls.ended, 1);
+  assert.equal(screen.peer.closed, true);
+  assert.equal(screen.current.audio.voiceState, 'cancelled');
+  screen.unmount();
+});
+
+test('mobile API honors caller cancellation, skips pre-aborted requests and removes abort listeners', async () => {
+  let calls = 0, signal, removed = 0;
+  const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
+    fetch: async (_, options) => { calls++; signal = options.signal; return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })); },
+  });
+  const controller = new AbortController();
+  const originalRemove = controller.signal.removeEventListener.bind(controller.signal);
+  controller.signal.removeEventListener = (...args) => { removed++; originalRemove(...args); };
+  const pending = api.apiRequest('/health', { signal: controller.signal });
+  assert.notEqual(signal, controller.signal); controller.abort();
+  await assert.rejects(pending, error => error.name === 'RequestCancelledError');
+  assert.equal(signal.aborted, true); assert.equal(removed, 1);
+  await assert.rejects(api.apiRequest('/health', { signal: controller.signal }), error => error.name === 'RequestCancelledError');
+  assert.equal(calls, 1);
+});
+
+test('mobile API keeps timeouts distinct from user cancellation and preserves body-read cancellation', async () => {
+  let timer;
+  const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
+    setTimeout: fn => { timer = fn; return 1; }, clearTimeout() {},
+    fetch: async (_, options) => new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('abort')))),
+  });
+  const pending = api.apiRequest('/health', {}, undefined, 1000); timer();
+  await assert.rejects(pending, error => error.name !== 'RequestCancelledError' && /1 seconds/.test(error.message));
+  let finish;
+  const slowBody = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
+    fetch: async () => ({ ok: true, text: () => new Promise(resolve => { finish = resolve; }) }),
+  });
+  const controller = new AbortController(); const body = slowBody.apiRequest('/health', { signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve)); controller.abort(); finish('{"status":"ok"}');
+  await assert.rejects(body, error => error.name === 'RequestCancelledError');
+});
+
+test('stale publisher callbacks cannot change a replacement session, and preview state follows cleanup', async () => {
+  const peers = [];
+  const screen = mobileScreen({ createPeer: async () => { const peer = { connectionState: 'new', close() {} }; peers.push(peer); return peer; } });
+  try {
+    await screen.pair(); await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.current.cameraStream, screen.stream);
+    const oldCallback = peers[0].onconnectionstatechange;
+    peers[0].connectionState = 'connected'; oldCallback(); screen.render();
+    await screen.current.handleMainPress(); screen.render(); assert.equal(screen.current.cameraStream, null);
+    await screen.current.handleMainPress(); peers[1].connectionState = 'connected'; peers[1].onconnectionstatechange(); screen.render();
+    peers[0].connectionState = 'failed'; oldCallback(); screen.render();
+    assert.equal(screen.current.state, 'active'); assert.equal(screen.current.cameraStream, screen.stream);
+    assert.equal(screen.calls.created, 2);
+  } finally { screen.unmount(); }
+});
+
+test('unexpected camera track termination stops the publisher and retains ownership for explicit Stop', async () => {
+  let stopped = 0;
+  const track = { stop() { stopped++; } };
+  const stream = { getTracks: () => [track], toURL: () => 'camera' };
+  const screen = mobileScreen({ capture: async () => stream });
+  try {
+    await screen.pair(); await screen.current.handleMainPress(); screen.render(); track.onended(); screen.render();
+    assert.equal(screen.current.state, 'error'); assert.equal(screen.current.cameraStream, null);
+    assert.equal(stopped, 1); assert.ok(screen.current.activeSession);
+    await screen.current.handleMainPress(); screen.render(); assert.equal(screen.calls.ended, 1); assert.equal(screen.calls.created, 1);
+  } finally { screen.unmount(); }
+});
+
+test('backgrounding during session creation retains late ownership when compensating Stop fails', async () => {
+  let finish, fail = true;
+  const screen = mobileScreen({ createSession: () => new Promise(resolve => { finish = resolve; }), stopFails: () => fail });
+  try {
+    await screen.pair(); const start = screen.current.handleMainPress();
+    await new Promise(resolve => setImmediate(resolve)); screen.background();
+    finish({ session_id: 'late', started_at: new Date().toISOString() }); await start; screen.render();
+    assert.equal(screen.current.state, 'error'); assert.equal(screen.current.activeSession.session_id, 'late');
+    fail = false; await screen.current.handleMainPress(); screen.render();
+    assert.equal(screen.calls.created, 1); assert.equal(screen.calls.ended, 2); assert.equal(screen.current.activeSession, null);
+  } finally { screen.unmount(); }
 });

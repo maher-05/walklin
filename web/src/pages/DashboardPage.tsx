@@ -3,6 +3,8 @@ import { request, errorFeedback } from '../services/api';
 import { useEffect, useRef, useState } from 'react';
 import StatusCard from '../components/StatusCard';
 import type { translations } from '../constants/translations';
+import type { BackendStatus } from '../services/health';
+import type { Overview } from './LiveSessionPage';
 
 type Translation = typeof translations.en | typeof translations.fr;
 
@@ -10,15 +12,18 @@ type DashboardPageProps = {
   t: Translation;
   language: 'en' | 'fr';
   paired: boolean;
+  overview?: Overview;
+  backendStatus?: BackendStatus;
   onPaired: (token: string) => void;
   onOpenLiveSession: () => void;
+  onOpenLinking: () => void;
 };
 
 type PairingStatus = 'idle' | 'unavailable' | 'busy' | 'paired';
 
 export default function DashboardPage({
-  t, language, paired, onPaired,
-  onOpenLiveSession,
+  t, language, paired, overview, backendStatus = 'checking', onPaired,
+  onOpenLiveSession, onOpenLinking,
 }: DashboardPageProps) {
   const [pairingCode, setPairingCode] = useState('');
   const [pairingStatus, setPairingStatus] =
@@ -89,29 +94,30 @@ export default function DashboardPage({
         </button>
       </section>
 
+      <button className="secondary-button" onClick={onOpenLinking}>{french ? 'Associer un téléphone' : 'Link your phone'}</button>
       {/* Device status */}
       <section
         className="stats-grid"
         aria-label={t.deviceStatus}
       >
         <StatusCard
-          title={t.assistant}
-          status={t.notConnected}
-          description={t.waitingBackend}
+          title="Application Backend"
+          status={backendStatus === 'online' ? (french ? 'Connecté' : 'Connected') : backendStatus === 'offline' ? (french ? 'Indisponible' : 'Unavailable') : (french ? 'Vérification' : 'Checking connection')}
+          description={french ? 'Authentification propre à ce navigateur' : 'Authentication belongs to this browser'}
           icon="✦"
         />
 
         <StatusCard
-          title={t.camera}
-          status={t.notConnected}
-          description={t.noStream}
+          title={french ? 'Téléphones autorisés' : 'Authorized phones'}
+          status={String(paired ? overview?.phones ?? 0 : 0)}
+          description={french ? 'Autorisations accordées par le téléphone' : 'Permissions granted on the phone'}
           icon="▣"
         />
 
         <StatusCard
-          title={t.microphone}
-          status={t.notConnected}
-          description={t.noAudio}
+          title={french ? 'Sessions actives' : 'Active sessions'}
+          status={String(paired ? overview?.sessions ?? 0 : 0)}
+          description={french ? 'Ouvrez Caméra pour voir les flux prêts' : 'Open Live Session to view ready streams'}
           icon="◉"
         />
       </section>
@@ -150,6 +156,7 @@ export default function DashboardPage({
               inputMode="numeric"
               autoComplete="one-time-code"
               disabled={pairingStatus === 'busy'}
+              onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void attemptPairing(); } }}
               maxLength={6}
               placeholder="000000"
               value={pairingCode}
@@ -215,20 +222,7 @@ export default function DashboardPage({
             <h4>{french ? 'Tableau de bord' : 'Dashboard'}</h4>
             <p>{paired ? (french ? 'Navigateur appairé' : 'Browser paired') : t.disconnected}</p>
 
-            <div className="pairing-device-row">
-              <span>{t.camera}</span>
-              <strong>{t.disconnected}</strong>
-            </div>
 
-            <div className="pairing-device-row">
-              <span>{t.microphone}</span>
-              <strong>{t.disconnected}</strong>
-            </div>
-
-            <div className="pairing-device-row">
-              <span>{t.connection}</span>
-              <strong>{paired ? (french ? 'Appairé' : 'Paired') : t.offline}</strong>
-            </div>
           </div>
         </div>
 
@@ -240,8 +234,12 @@ export default function DashboardPage({
       {/* System information */}
       <section className="content-card">
         <p className="eyebrow">WALKLIN SYSTEM</p>
-        <h3>{t.pending}</h3>
-        <p>{t.note}</p>
+        <h3>{french ? 'Votre première connexion' : 'Your first connection'}</h3>
+        <ol className="setup-steps">
+          <li>{french ? 'Appairez le navigateur et le téléphone séparément avec les codes du serveur.' : 'Pair this browser and your phone separately using fresh server codes.'}</li>
+          <li>{french ? 'Ouvrez Session en direct, générez un code à huit chiffres, puis autorisez le navigateur sur le téléphone.' : 'Open Live Session, generate an eight-digit code, then review and approve the browser on your phone.'}</li>
+          <li>{french ? 'Démarrez l’assistant. Une seule session prête se connecte automatiquement.' : 'Start the assistant. A single ready session connects automatically.'}</li>
+        </ol>
       </section>
     </div>
   );

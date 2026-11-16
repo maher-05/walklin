@@ -5,7 +5,7 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true,
       "bitcode": false
@@ -25,12 +25,13 @@
         "android.permission.BLUETOOTH"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#0B1220",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "softwareKeyboardLayoutMode": "resize"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -38,12 +39,17 @@
     "plugins": [
       "expo-audio",
       "@config-plugins/react-native-webrtc",
-      "expo-dev-client"
+      "expo-dev-client",
+      "expo-router",
+      "expo-status-bar",
+      "expo-system-ui"
     ],
     "extra": {
       "eas": {
         "projectId": "f7eefe03-5d42-44e1-a76d-b094d985d378"
       }
-    }
+    },
+    "scheme": "walklin",
+    "backgroundColor": "#0B1220"
   }
 }

@@ -1,5 +1,2 @@
-import AppNavigator from './src/navigation/AppNavigator';
-
-export default function App() {
-  return <AppNavigator />;
-}
+// Expo Router owns the entry point; retained for tools that inspect App.tsx.
+export { default } from './src/app/_layout';

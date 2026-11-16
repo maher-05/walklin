@@ -1,0 +1,546 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import ts from '../mobile/node_modules/typescript/lib/typescript.js';
+
+function load(file, imports = {}, globals = {}) {
+  const source = readFileSync(new URL(`../mobile/src/${file}`, import.meta.url), 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: key => { assert.ok(key in imports, key); return imports[key]; }, setTimeout, clearTimeout, AbortController, ...globals });
+  return exports;
+}
+function mount(file, name, imports, args = [], globals = {}) {
+  const slots = [], cleanups = [];
+  let cursor = 0, effects, current, mounted = true;
+  const react = {
+    useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], value => { assert.ok(mounted, 'update after unmount'); slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
+    useCallback(fn, deps) { const i = cursor++; if (!slots[i] || deps.some((value, n) => value !== slots[i].deps[n])) slots[i] = { fn, deps }; return slots[i].fn; },
+    useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial }; },
+    useEffect(effect, deps) { const i = cursor++; if (!slots[i] || deps.some((value, n) => value !== slots[i][n])) { slots[i] = deps; effects.push(() => { cleanups[i]?.(); cleanups[i] = effect(); }); } },
+  };
+  const hook = load(file, { react, ...imports }, globals)[name];
+  function render(next = args) { args = next; cursor = 0; effects = []; current = hook(...args); for (const effect of effects) effect(); }
+  async function flush() { for (let i = 0; i < 4; i++) { await new Promise(resolve => setImmediate(resolve)); render(); } }
+  render();
+  return { render, flush, get current() { return current; }, unmount() { mounted = false; cleanups.forEach(cleanup => cleanup?.()); } };
+}
+const copy = load('constants/copy.ts');
+const colors = load('constants/colors.ts');
+const theme = load('constants/theme.ts', { './colors': colors });
+const jsx = (type, props) => ({ type, props });
+const natives = Object.fromEntries(['View', 'Text', 'Pressable', 'ActivityIndicator', 'KeyboardAvoidingView', 'ScrollView'].map(name => [name, name]));
+const ui = load('components/ui.tsx', {
+  'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-native': { ...natives, StyleSheet: { create: value => value }, Platform: { OS: 'android' } },
+  'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' }, '../constants/theme': theme,
+});
+
+test('mobile preferences hydrate existing settings, persist language and serialize rapid writes', async () => {
+  const writes = [], speech = [];
+  const values = { '@walklin/voiceFeedbackEnabled': 'false', '@walklin/speechSpeed': 'slow', '@walklin/language': 'French' };
+  const screen = mount('hooks/usePreferences.ts', 'usePreferences', {
+    '@react-native-async-storage/async-storage': { __esModule: true, default: { getItem: async key => values[key], multiSet: async pairs => { writes.push(pairs); for (const [key, value] of pairs) values[key] = value; } } },
+    '../services/speechService': { setSpeechSpeed: value => speech.push(value), stopSpeaking: async () => {} },
+  });
+  await screen.flush();
+  assert.equal(screen.current.loaded, true); assert.equal(screen.current.language, 'French'); assert.equal(screen.current.voiceFeedbackEnabled, false); assert.equal(screen.current.speechSpeed, 'slow');
+  assert.equal(writes.length, 0, 'hydration must not overwrite stored settings');
+  screen.current.setVoiceFeedback(true); screen.render(); screen.current.setLanguage('English'); screen.render(); screen.current.setSpeed('fast'); await screen.flush();
+  assert.equal(values['@walklin/language'], 'English'); assert.equal(values['@walklin/voiceFeedbackEnabled'], 'true'); assert.equal(values['@walklin/speechSpeed'], 'fast');
+  assert.equal(speech.at(-1), 'fast'); screen.unmount();
+});
+
+test('failed preference reads never overwrite saved data with defaults and late hydration is ignored', async () => {
+  let writes = 0;
+  const make = getItem => mount('hooks/usePreferences.ts', 'usePreferences', {
+    '@react-native-async-storage/async-storage': { __esModule: true, default: { getItem, multiSet: async () => { writes++; } } },
+    '../services/speechService': { setSpeechSpeed() {}, stopSpeaking: async () => {} },
+  });
+  const failed = make(async () => { throw new Error('storage unavailable'); }); await failed.flush();
+  assert.equal(failed.current.saveFailed, true); assert.equal(failed.current.loaded, true); assert.equal(writes, 0); failed.unmount();
+  const resolves = []; const late = make(() => new Promise(resolve => resolves.push(resolve)));
+  late.unmount(); resolves.forEach(resolve => resolve('French')); await new Promise(resolve => setImmediate(resolve)); assert.equal(writes, 0);
+});
+
+test('backend health is serial, distinguishes failure from pairing, and pauses probes in background', async () => {
+  const listeners = new Set(), timers = new Map(), requests = [];
+  let timerId = 0;
+  const screen = mount('hooks/useBackendHealth.ts', 'useBackendHealth', {
+    'react-native': { AppState: { currentState: 'active', addEventListener: (_, listener) => { listeners.add(listener); return { remove: () => listeners.delete(listener) }; } } },
+    '../services/walklinApi': { checkBackend: () => new Promise((resolve, reject) => requests.push({ resolve, reject })) },
+  }, [], { setTimeout: fn => { timers.set(++timerId, fn); return timerId; }, clearTimeout: id => timers.delete(id) });
+  screen.current.refresh(); screen.current.refresh(); assert.equal(requests.length, 1);
+  requests[0].resolve({ status: 'ok' }); await screen.flush(); assert.equal(screen.current.status, 'online'); assert.equal(timers.size, 1);
+  listeners.forEach(listener => listener('background')); assert.equal(timers.size, 0);
+  screen.current.refresh(); assert.equal(requests.length, 1);
+  listeners.forEach(listener => listener('active')); assert.equal(requests.length, 2);
+  requests[1].reject(new Error('offline')); await screen.flush(); assert.equal(screen.current.status, 'offline');
+  screen.current.refresh(); assert.equal(requests.length, 3); screen.unmount(); requests[2].resolve({ status: 'ok' }); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timers.size, 0); assert.equal(listeners.size, 0);
+});
+
+test('saved questions keep existing local storage, reject duplicate submissions and confirm deletion', async () => {
+  const writes = [], alerts = []; let finish;
+  const screen = mount('hooks/useQuestions.ts', 'useQuestions', {
+    'react-native': { Alert: { alert: (...args) => alerts.push(args) } }, '../constants/copy': copy,
+    '../services/speechService': { speak: async () => {} },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: { getItem: async () => '[]', setItem: (key, value) => { writes.push([key, value]); return new Promise(resolve => { finish = resolve; }); }, removeItem: async key => writes.push([key, null]) } },
+  }, ['English']);
+  await screen.flush(); screen.current.setText('  Where is the exit?  '); screen.render(); const save = screen.current.save; const first = save(); await save();
+  assert.equal(writes.length, 1); finish(); await first; await screen.flush();
+  assert.equal(screen.current.items[0].text, 'Where is the exit?'); assert.equal(screen.current.message, 'saved');
+  screen.current.clear(); assert.equal(writes.length, 1); alerts[0][2][1].onPress(); await screen.flush();
+  assert.equal(writes[1][1], null); assert.equal(screen.current.items.length, 0); screen.unmount();
+});
+
+test('question save confirmation captures its locale and replay retains that spoken language', async () => {
+  const spoken = [];
+  const speech = load('services/speechService.ts', {
+    'expo-speech': {
+      stop: async () => {},
+      getAvailableVoicesAsync: async () => [
+        { identifier: 'english', language: 'en-US' },
+        { identifier: 'french', language: 'fr-FR' },
+      ],
+      speak: (message, options) => spoken.push({ message, options }),
+    },
+  });
+  let releaseFirstWrite;
+  let deferWrite = true;
+  const storage = {
+    getItem: async () => '[]',
+    setItem: () => {
+      if (deferWrite) {
+        deferWrite = false;
+        return new Promise(resolve => { releaseFirstWrite = resolve; });
+      }
+      return Promise.resolve();
+    },
+    removeItem: async () => {},
+  };
+  const screen = mount('hooks/useQuestions.ts', 'useQuestions', {
+    'react-native': { Alert: { alert() {} } },
+    '../constants/copy': copy,
+    '../services/speechService': { speak: (...args) => speech.speak(...args) },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: storage },
+  }, ['English', true]);
+  await screen.flush();
+  screen.current.setText('English draft'); screen.render();
+  const savingEnglish = screen.current.save();
+  screen.render(['French', true]);
+  releaseFirstWrite();
+  await savingEnglish; await screen.flush();
+  assert.equal(spoken[0].message, copy.default.English.saved);
+  assert.equal(spoken[0].options.language, 'en-US');
+  spoken[0].options.onDone();
+
+  screen.current.setText('Question française'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(spoken[1].message, copy.default.French.saved);
+  assert.equal(spoken[1].options.language, 'fr-FR');
+  spoken[1].options.onDone();
+
+  screen.render(['English', true]);
+  screen.current.setText('English after switching back'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(spoken[2].message, copy.default.English.saved);
+  assert.equal(spoken[2].options.language, 'en-US');
+  spoken[2].options.onDone();
+
+  screen.render(['French', true]);
+  screen.render(['English', true]);
+  screen.render(['French', true]);
+  screen.current.setText('Question après changements rapides'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(spoken[3].message, copy.default.French.saved);
+  assert.equal(spoken[3].options.language, 'fr-FR');
+  spoken[3].options.onDone();
+
+  screen.render(['English', true]);
+  await speech.replayLastSpeech();
+  assert.equal(spoken[4].message, copy.default.French.saved);
+  assert.equal(spoken[4].options.language, 'fr-FR');
+  screen.unmount();
+});
+
+test('question save respects disabled voice feedback and storage failure never announces success', async () => {
+  const spoken = [];
+  let fail = false;
+  const screen = mount('hooks/useQuestions.ts', 'useQuestions', {
+    'react-native': { Alert: { alert() {} } },
+    '../constants/copy': copy,
+    '../services/speechService': { speak: (...args) => { spoken.push(args); } },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: {
+      getItem: async () => '[]',
+      setItem: async () => { if (fail) throw new Error('storage unavailable'); },
+      removeItem: async () => {},
+    } },
+  }, ['English', false]);
+  await screen.flush();
+  screen.current.setText('Silent confirmation'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(screen.current.message, 'saved');
+  assert.equal(spoken.length, 0);
+
+  screen.render(['French', true]);
+  fail = true;
+  screen.current.setText('Échec de stockage'); screen.render();
+  await screen.current.save(); await screen.flush();
+  assert.equal(screen.current.message, 'storageError');
+  assert.equal(spoken.length, 0);
+  screen.unmount();
+});
+
+test('English and French cover identical mobile UI keys with honest unavailable-feature labels', () => {
+  assert.deepEqual(Object.keys(copy.default.English).sort(), Object.keys(copy.default.French).sort());
+  assert.ok(Object.values(copy.default.French).every(value => typeof value === 'string' && value.trim()));
+  assert.match(copy.default.English.wakeUnavailable, /not available/); assert.match(copy.default.French.questionsHint, /pas encore connectées/);
+});
+
+test('shared controls expose busy/disabled state and screen content uses safe-area edges', () => {
+  const button = ui.Button({ label: 'Start assistant', onPress() {}, busy: true });
+  assert.equal(button.type, 'Pressable'); assert.equal(button.props.accessibilityLabel, 'Start assistant');
+  assert.equal(button.props.disabled, true); assert.equal(button.props.accessibilityState.busy, true);
+  const flat = Object.assign({}, ...button.props.style({ pressed: false }).filter(Boolean)); assert.ok(flat.minHeight >= 48);
+  const screen = ui.Screen({ children: 'content' }); assert.equal(screen.type, 'SafeAreaView');
+  assert.deepEqual(Array.from(screen.props.edges), ['top', 'left', 'right']);
+  // Check the declared constraints at compact phone and tablet widths; this is not a Yoga/device visual test.
+  for (const width of [320, 360, 412, 600, 840]) {
+    const contentWidth = Math.min(width, ui.styles.content.maxWidth) - 2 * ui.styles.content.padding;
+    assert.ok(contentWidth > 0 && contentWidth <= width); assert.ok(Number.isFinite(contentWidth / theme.theme.layout.cameraAspect));
+  }
+});
+
+test('root layout places the assistant owner above Router and the pairing modal', () => {
+  const root = load('app/_layout.tsx', {
+    'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-native-safe-area-context': { SafeAreaProvider: 'SafeAreaProvider' }, 'expo-status-bar': { StatusBar: 'StatusBar' },
+    '../state/AssistantProvider': { AssistantProvider: 'AssistantProvider' },
+    '../navigation/AppNavigator': { __esModule: true, default: 'AppNavigator' }, '../components/PairingSheet': { __esModule: true, default: 'PairingSheet' },
+  }).default();
+  assert.equal(root.type, 'SafeAreaProvider'); assert.equal(root.props.children.type, 'AssistantProvider');
+  assert.deepEqual(Array.from(root.props.children.props.children, node => node.type), ['StatusBar', 'AppNavigator', 'PairingSheet']);
+});
+
+test('assistant controls localize Start/Stop and paired navigation never re-pairs an active session', () => {
+  const paths = []; let pairings = 0;
+  const context = {
+    preferences: { language: 'English' }, health: { status: 'online' },
+    assistant: { state: 'inactive', speechStatus: 'idle', sessionSeconds: 0, audio: { recorderState: {}, micPermission: true }, permission: { granted: true },
+      setPairingModalVisible: () => pairings++, handleMainPress() {} },
+  };
+  const imports = {
+    'react/jsx-runtime': { jsx, jsxs: jsx }, 'expo-router': { router: { push: path => paths.push(path) } },
+    'react-native': { ...natives, StyleSheet: { create: value => value } },
+    '../state/AssistantProvider': { useWalklin: () => context }, '../constants/copy': copy, '../constants/colors': colors,
+    '../components/ui': { ...Object.fromEntries(['Badge', 'Button', 'Card', 'Heading', 'Notice', 'Screen'].map(name => [name, name])), styles: ui.styles },
+    ...Object.fromEntries(['AssistantOrb', 'CameraPreview', 'LocalTools'].map(name => [`../components/${name}`, { __esModule: true, default: name }])),
+  };
+  const screen = mount('screens/DashboardScreen.tsx', 'default', imports);
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
+  let all = nodes(screen.current);
+  assert.ok(all.some(node => node.type === 'Button' && node.props.label === copy.default.English.start));
+  all.find(node => node.type === 'Pressable').props.onPress(); assert.equal(pairings, 1);
+  context.preferences.language = 'French'; context.assistant.state = 'active'; context.assistant.isActive = true;
+  context.assistant.pairedDevice = { access_token: 'not-rendered' }; screen.render(); all = nodes(screen.current);
+  assert.ok(all.some(node => node.type === 'Button' && node.props.label === copy.default.French.stop));
+  all.find(node => node.type === 'Pressable').props.onPress(); assert.deepEqual(paths, ['/settings']); assert.equal(pairings, 1);
+  context.assistant.state = 'error'; screen.render();
+  assert.ok(nodes(screen.current).some(node => node.type === 'Button' && node.props.label === copy.default.French.retryStop));
+  screen.unmount();
+});
+
+test('local drafts edit and delete persist first and preserve history after storage failure', async () => {
+  let fail = false; const writes = [];
+  const original = { id: 'draft', text: 'Original', createdAt: '2026-11-14T10:00:00Z' };
+  const screen = mount('hooks/useQuestions.ts', 'useQuestions', {
+    'react-native': { Alert: { alert() {} } }, '../constants/copy': copy, '../services/speechService': { speak: async () => {} },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: {
+      getItem: async () => JSON.stringify([original]), setItem: async (key, value) => { if (fail) throw new Error('full'); writes.push(JSON.parse(value)); }, removeItem: async () => {},
+    } },
+  }, ['English']);
+  await screen.flush(); screen.current.edit(screen.current.items[0]); screen.render();
+  screen.current.setText('Revised'); screen.render(); await screen.current.save(); await screen.flush();
+  assert.equal(screen.current.items[0].text, 'Revised'); assert.equal(screen.current.items[0].createdAt, original.createdAt);
+  assert.equal(screen.current.editingId, null); assert.equal(writes.length, 1);
+  fail = true; await screen.current.remove('draft'); await screen.flush();
+  assert.equal(screen.current.items.length, 1); assert.equal(screen.current.message, 'storageError');
+  fail = false; await screen.current.remove('draft'); await screen.flush(); assert.equal(screen.current.items.length, 0);
+  screen.unmount();
+});
+
+test('unreadable question history is never overwritten by a new draft', async () => {
+  let writes = 0;
+  const screen = mount('hooks/useQuestions.ts', 'useQuestions', {
+    'react-native': { Alert: { alert() {} } }, '../constants/copy': copy, '../services/speechService': { speak: async () => {} },
+    '@react-native-async-storage/async-storage': { __esModule: true, default: { getItem: async () => { throw new Error('unreadable'); }, setItem: async () => writes++, removeItem: async () => writes++ } },
+  }, ['English']);
+  await screen.flush(); screen.current.setText('New'); screen.render(); await screen.current.save();
+  assert.equal(writes, 0); assert.equal(screen.current.message, 'storageError'); screen.unmount();
+});
+
+test('speech replay retains the last real spoken message and handles unavailable voices', async () => {
+  const spoken = []; let voices = [{ identifier: 'fr', language: 'fr-FR' }]; const statuses = [];
+  const speech = load('services/speechService.ts', { 'expo-speech': { stop: async () => {}, getAvailableVoicesAsync: async () => voices, speak: (message, options) => spoken.push({ message, options }) } });
+  speech.subscribeSpeech(status => statuses.push(status));
+  await speech.replayLastSpeech(); assert.equal(spoken.length, 0);
+  await speech.speak('Bonjour', 'french'); speech.setSpeechSpeed('slow'); await speech.replayLastSpeech();
+  assert.equal(spoken.length, 2); assert.equal(spoken[1].message, 'Bonjour'); assert.equal(spoken[1].options.rate, 0.7);
+  voices = []; await speech.replayLastSpeech(); assert.equal(spoken.length, 2); assert.equal(statuses.at(-1), 'unavailable');
+  await speech.stopSpeaking(); assert.equal(statuses.at(-1), 'idle');
+});
+
+test('local audio duration limit stops recording, playback conflicts are guarded and timers clean up', async () => {
+  const timers = new Map(); let timerId = 0, stopped = 0, played = 0;
+  const recorder = { isRecording: true, uri: 'local-only', stop: async () => { stopped++; recorder.isRecording = false; } };
+  const recorderState = { isRecording: true, durationMillis: 119000 };
+  const player = { replace() {}, pause() {}, play() { played++; }, seekTo: async () => {} };
+  const runtime = { mountedRef: { current: true }, operationRef: { current: false }, generationRef: { current: 0 } };
+  const screen = mount('hooks/useLocalAudio.ts', 'useLocalAudio', {
+    'react-native': { Alert: { alert() {} }, AppState: { addEventListener: () => ({ remove() {} }) } },
+    'expo-audio': { AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: true }) }, useAudioRecorder: () => recorder, useAudioRecorderState: () => recorderState, useAudioPlayer: () => player, useAudioPlayerStatus: () => ({ playing: false }), RecordingPresets: {}, setAudioModeAsync: async () => {} },
+    '../services/speechService': { stopSpeaking: async () => {} }, '../constants/copy': copy,
+  }, [runtime, 'English'], { setTimeout: (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; }, clearTimeout: id => timers.delete(id) });
+  assert.equal([...timers.values()][0].delay, 1000);
+  await screen.current.startRecording(); assert.equal(stopped, 0);
+  [...timers.values()][0].fn(); await screen.flush(); assert.equal(stopped, 1); assert.equal(screen.current.recordingUri, 'local-only');
+  recorder.isRecording = true; await screen.current.togglePlayback(); assert.equal(played, 0);
+  recorder.isRecording = false; await screen.current.togglePlayback(); assert.equal(played, 1);
+  screen.unmount(); assert.equal(timers.size, 0);
+});
+
+test('local voice permission denial is announced and never starts the recorder', async () => {
+  let starts = 0;
+  const recorder = { isRecording: false, prepareToRecordAsync: async () => {}, record() { starts++; this.isRecording = true; }, stop: async () => {} };
+  const screen = mount('hooks/useLocalAudio.ts', 'useLocalAudio', {
+    'react-native': { AppState: { addEventListener: () => ({ remove() {} }) } },
+    'expo-audio': {
+      AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: false }), requestRecordingPermissionsAsync: async () => ({ granted: false }) },
+      useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: recorder.isRecording, durationMillis: 0 }),
+      useAudioPlayer: () => ({ pause() {}, play() {}, replace() {}, seekTo: async () => {} }), useAudioPlayerStatus: () => ({ playing: false }),
+      RecordingPresets: {}, setAudioModeAsync: async () => {},
+    },
+    '../services/speechService': { stopSpeaking: async () => {} },
+  }, [{ mountedRef: { current: true }, operationRef: { current: false }, generationRef: { current: 0 } }, 'English']);
+  await screen.flush();
+  await screen.current.startRecording();
+  screen.render();
+  assert.equal(screen.current.voiceState, 'error');
+  assert.equal(screen.current.audioError, 'permissionDenied');
+  assert.equal(screen.current.micPermission, false);
+  assert.equal(starts, 0);
+  assert.equal(screen.current.recordingBusy, false);
+  screen.unmount();
+});
+
+test('local recording starts once, finalizes locally, and cancellation releases an active recording', async () => {
+  let starts = 0, stops = 0;
+  const recorder = {
+    isRecording: false, uri: 'file://local-only',
+    async prepareToRecordAsync() {},
+    record() { starts++; this.isRecording = true; },
+    async stop() { stops++; this.isRecording = false; },
+  };
+  const modes = [];
+  const screen = mount('hooks/useLocalAudio.ts', 'useLocalAudio', {
+    'react-native': { AppState: { addEventListener: () => ({ remove() {} }) } },
+    'expo-audio': {
+      AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: true }) },
+      useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: recorder.isRecording, durationMillis: 1250 }),
+      useAudioPlayer: () => ({ pause() {}, play() {}, replace() {}, seekTo: async () => {} }), useAudioPlayerStatus: () => ({ playing: false }),
+      RecordingPresets: {}, setAudioModeAsync: async mode => modes.push(mode),
+    },
+    '../services/speechService': { stopSpeaking: async () => {} },
+  }, [{ mountedRef: { current: true }, operationRef: { current: false }, generationRef: { current: 0 } }, 'English']);
+  await screen.flush();
+  await Promise.all([screen.current.startRecording(), screen.current.startRecording()]);
+  screen.render();
+  assert.equal(starts, 1);
+  assert.equal(screen.current.voiceState, 'listening');
+  await screen.current.stopRecording();
+  screen.render();
+  assert.equal(screen.current.voiceState, 'completed');
+  assert.equal(screen.current.recordingUri, 'file://local-only');
+  assert.equal(modes.at(-1).allowsRecording, false);
+
+  await screen.current.startRecording();
+  await screen.current.cancelRecording();
+  screen.render();
+  assert.equal(starts, 2);
+  assert.equal(stops, 2);
+  assert.equal(screen.current.voiceState, 'cancelled');
+  assert.equal(screen.current.recordingUri, null);
+  assert.equal(screen.current.recordingBusy, false);
+  screen.unmount();
+});
+
+test('recording start and stop failures restore audio mode and expose retryable errors', async () => {
+  let failPrepare = true, failStop = false;
+  const recorder = {
+    isRecording: false,
+    async prepareToRecordAsync() { if (failPrepare) throw new Error('device unavailable'); },
+    record() { this.isRecording = true; },
+    async stop() { if (failStop) throw new Error('stop failed'); this.isRecording = false; },
+  };
+  const modes = [];
+  const screen = mount('hooks/useLocalAudio.ts', 'useLocalAudio', {
+    'react-native': { AppState: { addEventListener: () => ({ remove() {} }) } },
+    'expo-audio': {
+      AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: true }) },
+      useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: recorder.isRecording, durationMillis: 0 }),
+      useAudioPlayer: () => ({ pause() {}, play() {}, replace() {}, seekTo: async () => {} }), useAudioPlayerStatus: () => ({ playing: false }),
+      RecordingPresets: {}, setAudioModeAsync: async mode => modes.push(mode),
+    },
+    '../services/speechService': { stopSpeaking: async () => {} },
+  }, [{ mountedRef: { current: true }, operationRef: { current: false }, generationRef: { current: 0 } }, 'French']);
+  await screen.flush();
+  await screen.current.startRecording();
+  screen.render();
+  assert.equal(screen.current.audioError, 'recordingStartError');
+  assert.equal(modes.at(-1).allowsRecording, false);
+  assert.equal(screen.current.recordingBusy, false);
+
+  failPrepare = false;
+  await screen.current.startRecording();
+  screen.render();
+  failStop = true;
+  await screen.current.stopRecording();
+  screen.render();
+  assert.equal(screen.current.voiceState, 'error');
+  assert.equal(screen.current.audioError, 'recordingStopError');
+  assert.equal(screen.current.recordingBusy, false);
+  assert.equal(modes.at(-1).allowsRecording, false);
+  screen.unmount();
+});
+
+test('voice controls announce local completion, preserve drafts, and stop or replay speech accessibly', async () => {
+  const actions = [];
+  const t = copy.default.French;
+  const context = {
+    preferences: { language: 'French' },
+    assistant: {
+      speechStatus: 'speaking',
+      isStarting: false,
+      audio: {
+        voiceState: 'completed', audioError: null, recorderState: { isRecording: false, durationMillis: 4200 },
+        playerStatus: { playing: false }, recordingUri: 'file://local-only', recordingBusy: false, micPermission: true,
+        audioPlayer: { pause() { actions.push('pauseClip'); } },
+        cancelRecording: async () => actions.push('cancel'),
+        requestMicPermission: async () => true, startRecording: async () => {}, stopRecording: async () => {},
+        togglePlayback: async () => {}, stopPlayback: () => actions.push('stopClip'),
+      },
+    },
+    questions: {
+      loaded: true, items: [{ id: 'draft', text: 'Question locale', createdAt: '2026-11-14T10:00:00Z' }],
+      busy: false, text: '', setText() {}, save() {}, clear() {}, editingId: null, edit() {}, cancelEdit() {}, remove: async () => {},
+    },
+  };
+  let closed = 0, replayed = 0, spokenStopped = 0;
+  const screen = mount('components/LocalTools.tsx', 'default', {
+    'react-native': {
+      ...natives, Modal: 'Modal', TextInput: 'TextInput', AccessibilityInfo: {}, Animated: {},
+      Linking: { openSettings: async () => {} }, Platform: { OS: 'android' },
+    },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    '../state/AssistantProvider': { useWalklin: () => context },
+    './ui': ui, '../constants/copy': copy, '../constants/colors': colors,
+    '../services/speechService': { replayLastSpeech: async () => { replayed++; }, stopSpeaking: async () => { spokenStopped++; } },
+  }, [{ visible: true, onClose: () => closed++ }]);
+  function nodes(node) { return !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)]; }
+  let all = nodes(screen.current);
+  const text = all.filter(node => node.type === 'Text').map(node => node.props.children).flat().join(' ');
+  assert.match(text, /Enregistrement sauvegardé/);
+  assert.ok(all.some(node => node.type === ui.Notice && node.props.text === t.transcribeUnavailable));
+  assert.match(text, /Question locale/);
+  const replay = all.find(node => node.type === ui.Button && node.props.label === t.replaySpeech);
+  const stop = all.find(node => node.type === ui.Button && node.props.label === t.stopSpeech);
+  assert.ok(replay && stop);
+  replay.props.onPress(); stop.props.onPress(); await screen.flush();
+  assert.equal(replayed, 1); assert.equal(spokenStopped, 1); assert.deepEqual(actions, ['pauseClip']);
+  context.assistant.audio.voiceState = 'listening'; screen.render();
+  all = nodes(screen.current);
+  const cancel = all.find(node => node.type === ui.Button && node.props.label === t.cancelRecording);
+  assert.ok(cancel); cancel.props.onPress(); await screen.flush();
+  assert.equal(actions.at(-1), 'cancel');
+  const close = all.find(node => node.type === ui.Button && node.props.label === t.close);
+  close.props.onPress(); await screen.flush();
+  assert.equal(closed, 1); assert.equal(spokenStopped, 2); assert.equal(actions.at(-1), 'pauseClip');
+  screen.unmount();
+});
+
+test('long speech is bounded by native limits, uses one voice and cancels remaining chunks', async () => {
+  const spoken = [], statuses = [];
+  const speech = load('services/speechService.ts', { 'expo-speech': {
+    maxSpeechInputLength: 12, stop: async () => {}, getAvailableVoicesAsync: async () => [{ language: 'fr-FR', identifier: 'fr' }],
+    speak: (text, options) => spoken.push({ text, options }),
+  } });
+  speech.subscribeSpeech(status => statuses.push(status));
+  const original = 'Bonjour tout le monde et bonne journee';
+  await speech.speak(original, 'french'); assert.equal(spoken.length, 1);
+  spoken[0].options.onDone(); assert.equal(spoken.length, 2);
+  await speech.stopSpeaking(); spoken[1].options.onDone(); assert.equal(spoken.length, 2);
+  assert.equal(statuses.at(-1), 'idle');
+  await speech.replayLastSpeech(); assert.equal(spoken[2].text, spoken[0].text);
+  for (let i = 2; i < spoken.length; i++) spoken[i].options.onDone();
+  assert.ok(spoken.every(chunk => chunk.text.length <= 12 && chunk.options.voice === 'fr'));
+  assert.equal(spoken.slice(2).map(chunk => chunk.text).join(' '), original);
+  assert.equal(statuses.at(-1), 'idle');
+  const unicode = speech.speechChunks('ab😀cd😀ef', 3);
+  assert.equal(unicode.join(''), 'ab😀cd😀ef'); assert.ok(unicode.every(chunk => chunk.length <= 3));
+});
+
+test('a late Stop speech completion never marks a newer utterance idle', async () => {
+  let finish, stops = 0; const statuses = [], spoken = [];
+  const speech = load('services/speechService.ts', { 'expo-speech': {
+    stop: () => ++stops === 1 ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(),
+    getAvailableVoicesAsync: async () => [{ language: 'en-US', identifier: 'en' }], speak: (_, options) => spoken.push(options),
+  } });
+  speech.subscribeSpeech(status => statuses.push(status)); const oldStop = speech.stopSpeaking();
+  await speech.speak('Current text'); spoken[0].onStart(); finish(); await oldStop;
+  assert.deepEqual(statuses, ['speaking']); await speech.stopSpeaking(); assert.equal(statuses.at(-1), 'idle');
+});
+
+test('operation presentation is inactive by default, bilingual and contains no backend operation', () => {
+  const feedback = load('components/OperationFeedback.tsx', {
+    'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-native': { Text: 'Text', ActivityIndicator: 'ActivityIndicator' }, './ui': ui, '../constants/colors': colors,
+  }).default;
+  assert.equal(feedback({ status: 'idle', language: 'English', message: '' }), null);
+  const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
+  const actions = [];
+  const failed = nodes(feedback({ status: 'failed', language: 'French', message: 'Test failure', onRetry: () => actions.push('retry') }));
+  assert.ok(failed.some(node => node.type === ui.Notice && node.props.error));
+  failed.find(node => node.type === ui.Button).props.onPress(); assert.deepEqual(actions, ['retry']);
+  const text = 'Long frontend text '.repeat(1000);
+  const completed = nodes(feedback({ status: 'completed', language: 'English', message: 'Test completion', text }));
+  assert.ok(completed.some(node => node.type === 'Text' && node.props.selectable && node.props.children === text));
+  const pending = nodes(feedback({ status: 'processing', language: 'French', message: 'Test progress', onCancel: () => actions.push('cancel') }));
+  assert.ok(pending.some(node => node.type === 'ActivityIndicator')); pending.find(node => node.type === ui.Button).props.onPress();
+  assert.deepEqual(actions, ['retry', 'cancel']);
+});
+
+test('health aborts background requests and ignores their late success after foreground restoration', async () => {
+  const listeners = new Set(), requests = [], timers = new Map(); let nextTimer = 0;
+  const screen = mount('hooks/useBackendHealth.ts', 'useBackendHealth', {
+    'react-native': { AppState: { currentState: 'active', addEventListener: (_, callback) => { listeners.add(callback); return { remove: () => listeners.delete(callback) }; } } },
+    '../services/walklinApi': { checkBackend: signal => new Promise(resolve => requests.push({ signal, resolve })) },
+  }, [], { setTimeout: fn => { timers.set(++nextTimer, fn); return nextTimer; }, clearTimeout: id => timers.delete(id) });
+  listeners.forEach(fn => fn('background')); assert.equal(requests[0].signal.aborted, true);
+  listeners.forEach(fn => fn('active')); requests[0].resolve({ status: 'ok' }); await screen.flush();
+  assert.equal(screen.current.status, 'checking'); assert.equal(requests.length, 2);
+  requests[1].resolve({ status: 'ok' }); await screen.flush(); assert.equal(screen.current.status, 'online');
+  screen.unmount(); assert.equal(requests[1].signal.aborted, true); assert.equal(timers.size, 0);
+});
+
+test('native speech interruption and error prevent late completion from advancing queued text', async () => {
+  const spoken = [], statuses = [];
+  const speech = load('services/speechService.ts', { 'expo-speech': {
+    maxSpeechInputLength: 8, stop: async () => {}, getAvailableVoicesAsync: async () => [{ language: 'en-US', identifier: 'en' }],
+    speak: (text, options) => spoken.push(options),
+  } });
+  speech.subscribeSpeech(status => statuses.push(status));
+  await speech.speak('First second third'); spoken[0].onStopped(); spoken[0].onDone();
+  assert.equal(spoken.length, 1); assert.equal(statuses.at(-1), 'idle');
+  await speech.speak('First second third'); spoken[1].onError(); spoken[1].onDone();
+  assert.equal(spoken.length, 2); assert.equal(statuses.at(-1), 'error');
+});

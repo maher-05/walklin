@@ -33,24 +33,37 @@ const WEBRTC_TIMEOUT_MS = 35000;
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly code?: string;
+  constructor(status: number, code?: string) {
     super(`Application Backend request failed (HTTP ${status}).`);
     this.status = status;
+    this.code = code;
   }
 }
 
-async function apiRequest<T>(
+/** Client-side cancellation; this does not claim to cancel server processing. */
+export class RequestCancelledError extends Error {
+  constructor() { super('Request cancelled.'); this.name = 'RequestCancelledError'; }
+}
+
+export async function apiRequest<T>(
   path: string,
-  options: RequestInit = {},
+  options: RequestInit & { expectedStatus?: number } = {},
   token?: string,
   timeoutMs = REQUEST_TIMEOUT_MS
 ): Promise<T> {
   const controller = new AbortController();
+  const { expectedStatus, ...fetchOptions } = options;
+  const callerSignal = options.signal;
+  const cancel = () => controller.abort();
+  callerSignal?.addEventListener('abort', cancel, { once: true });
+  if (callerSignal?.aborted) controller.abort();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    if (callerSignal?.aborted) throw new RequestCancelledError();
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
-      ...options,
+      ...fetchOptions,
       signal: controller.signal,
       headers: {
         'Content-Type': 'application/json',
@@ -60,6 +73,8 @@ async function apiRequest<T>(
     });
 
     const raw = await response.text();
+    if (callerSignal?.aborted) throw new RequestCancelledError();
+    if (controller.signal.aborted) throw new Error('Request timed out.');
     let data: unknown = null;
     if (raw) {
       try {
@@ -71,11 +86,14 @@ async function apiRequest<T>(
 
     if (!response.ok) {
       // Validation bodies may echo submitted credentials. Never surface them.
-      throw new ApiError(response.status);
+      const code = (data as { detail?: { code?: unknown } } | null)?.detail?.code;
+      throw new ApiError(response.status, typeof code === 'string' && /^[a-z_]{1,80}$/.test(code) ? code : undefined);
     }
 
+    if (expectedStatus !== undefined && response.status !== expectedStatus) throw new Error('Unexpected backend response status.');
     return data as T;
   } catch (error) {
+    if (callerSignal?.aborted) throw new RequestCancelledError();
     if (controller.signal.aborted) {
       throw new Error(`Walklin backend did not respond within ${Math.round(timeoutMs / 1000)} seconds.`);
     }
@@ -85,15 +103,16 @@ async function apiRequest<T>(
     throw error;
   } finally {
     clearTimeout(timeout);
+    callerSignal?.removeEventListener('abort', cancel);
   }
 }
 
-export async function checkBackend(): Promise<{
+export async function checkBackend(signal?: AbortSignal): Promise<{
   service: string;
   status: string;
   version: string;
 }> {
-  return apiRequest('/health');
+  return apiRequest('/health', { signal });
 }
 
 export async function pairMobile(pairingCode: string): Promise<PairedDevice> {

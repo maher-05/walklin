@@ -11,30 +11,40 @@ export function resolveApiBaseUrl(value?: string): string {
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly code?: string;
+  constructor(status: number, code?: string) {
     super(`Application Backend HTTP ${status}`);
     this.status = status;
+    this.code = code;
   }
 }
 
-export async function request<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, token: string, options: RequestInit & { expectedStatus?: number } = {}): Promise<T> {
+  const { expectedStatus, ...fetchOptions } = options;
   const timeout = AbortSignal.timeout(35000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const response = await fetch(`${resolveApiBaseUrl(import.meta.env?.VITE_API_BASE_URL)}${path}`, {
-    ...options, signal,
+    ...fetchOptions, signal,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });
   // Do not include server bodies: validation errors can echo credentials.
-  if (!response.ok) throw new ApiError(response.status);
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const code = body?.detail?.code;
+    throw new ApiError(response.status, typeof code === 'string' && /^[a-z_]{1,80}$/.test(code) ? code : undefined);
+  }
+  if (expectedStatus !== undefined && response.status !== expectedStatus) throw new Error('Unexpected backend response status.');
   return response.status === 204 ? undefined as T : response.json() as Promise<T>;
 }
 
 export function errorFeedback(error: unknown, french: boolean): string {
   if (error instanceof ApiError) {
     const messages: Record<number, [string, string]> = {
+      400: ['Invalid or expired approval code.', 'Code invalide ou expiré.'],
+      503: ['Backend temporarily unavailable. Try again shortly.', 'Serveur temporairement indisponible. Réessayez bientôt.'],
       401: ['Invalid or expired credentials. Pair again.', 'Identifiants invalides ou expirés. Recommencez l’appairage.'],
       403: ['Access denied. Use a dashboard token.', 'Accès refusé. Utilisez un jeton dashboard.'],
-      404: ['Session not found.', 'Session introuvable.'],
+      404: ['Resource missing or no longer authorized.', 'Ressource absente ou autorisation retirée.'],
       409: ['Session ended or phone publisher not ready. Start streaming on the phone first.', 'Session terminée ou diffusion indisponible. Démarrez la diffusion sur le téléphone.'],
       422: ['Invalid request. Check the session ID and pairing code.', 'Requête invalide. Vérifiez l’ID de session et le code.'],
       429: ['Too many requests or viewers. Disconnect unused viewers and retry later.', 'Trop de requêtes ou de spectateurs. Déconnectez les autres spectateurs et réessayez.'],

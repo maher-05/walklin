@@ -1,0 +1,14 @@
+{
+  "folders": [
+    { "path": "." }
+  ],
+  "settings": {
+    "typescript.tsdk": "mobile/node_modules/typescript/lib",
+    "typescript.enablePromptUseWorkspaceTsdk": true,
+    "eslint.workingDirectories": [
+      "./mobile",
+      "./web"
+    ],
+    "js/ts.tsdk.path": "mobile/node_modules/typescript/lib"
+  }
+}

@@ -17,6 +17,7 @@ export function createViewer(options: ViewerOptions) {
   let peer: RTCPeerConnection | undefined;
   let viewerId: string | undefined;
   let closed = false;
+  let started = false;
   let removeIceListener: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -44,7 +45,10 @@ export function createViewer(options: ViewerOptions) {
   }
 
   async function start() {
+    if (started || closed) return;
+    started = true;
     try {
+      options.onState('connecting');
       const session = await api<{ status: string }>(`/sessions/${encodeURIComponent(options.sessionId)}`, options.token, { signal: controller.signal });
       if (closed) return;
       if (session.status !== 'active') throw new ApiError(409);
@@ -106,5 +110,17 @@ export function createViewer(options: ViewerOptions) {
       throw error;
     }
   }
-  return { start, close };
+  async function statistics(): Promise<Record<string, number>> {
+    if (closed || !peer) return {};
+    const report = await peer.getStats();
+    const result: Record<string, number> = {};
+    report.forEach(item => {
+      if (item.type !== 'inbound-rtp' || item.kind !== 'video') return;
+      for (const key of ['bytesReceived', 'framesDecoded', 'packetsLost', 'jitter']) {
+        if (typeof item[key] === 'number' && Number.isFinite(item[key])) result[key] = item[key];
+      }
+    });
+    return result;
+  }
+  return { start, close, statistics };
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
 import { useCameraPermissions } from 'expo-camera';
 import type { MediaStream, RTCPeerConnection } from 'react-native-webrtc';
-import { ApiError, checkBackend, pairMobile, createSession, endSession, type PairedDevice, type WalklinSession } from '../services/walklinApi';
+import { ApiError, checkBackend, pairMobile, createSession, endSession, transcribeAudio, askVisualQuestion, type PairedDevice, type WalklinSession, type TranscriptionResponse, type VisualQuestionResponse } from '../services/walklinApi';
 import { switchCamera, captureCamera, createPublisherConnection, negotiatePublisher } from '../services/webrtcService';
 import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../services/speechService';
 import { errorFeedback } from '../services/errorFeedback';
@@ -34,6 +34,16 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const operationRef = useRef(false);
   const generationRef = useRef(0);
   const sessionRef = useRef<{ session: WalklinSession; token: string } | null>(null);
+  const aiRequestRef = useRef(0);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const [transcriptionText, setTranscriptionText] = useState('');
+  const [transcriptionLanguage, setTranscriptionLanguage] = useState<string | null>(null);
+  const [transcriptionMeta, setTranscriptionMeta] = useState<TranscriptionResponse | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
+  const [transcriptionError, setTranscriptionError] = useState<string | null>(null);
+  const [visualAnswer, setVisualAnswer] = useState<VisualQuestionResponse | null>(null);
+  const [askingVisualQuestion, setAskingVisualQuestion] = useState(false);
+  const [visualError, setVisualError] = useState<string | null>(null);
   const connectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const audio = useLocalAudio({ mountedRef, operationRef, generationRef }, selectedLanguage, speechStatus);
   const { audioPlayer, audioRecorder, recordingBusyRef } = audio;
@@ -120,6 +130,9 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const invalidateAuthentication = useCallback(() => {
     const cleanupUnconfirmed = sessionRef.current !== null;
     generationRef.current += 1;
+    aiRequestRef.current += 1;
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
     cleanupWebRTC();
     void stopSpeaking();
     audioPlayer.pause();
@@ -131,6 +144,68 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
 
     setAuthenticationNotice(cleanupUnconfirmed ? 'cleanup-unconfirmed' : 'expired');
   }, [audioPlayer, cancelRecording, cleanupWebRTC]);
+
+  const transcribeCurrentRecording = useCallback(async (uri: string) => {
+    const currentSession = sessionRef.current;
+    if (!currentSession || currentSession.session.status !== 'active') {
+      throw new Error('Start an active assistant session before transcribing.');
+    }
+    const requestId = ++aiRequestRef.current;
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    setTranscribing(true); setTranscriptionError(null);
+    try {
+      const result = await transcribeAudio(currentSession.session.session_id, currentSession.token, uri, controller.signal);
+      if (requestId !== aiRequestRef.current || sessionRef.current !== currentSession || !mountedRef.current) return null;
+      setTranscriptionText(result.text); setTranscriptionLanguage(result.language); setTranscriptionMeta(result);
+      return result;
+    } catch (error) {
+      if (requestId !== aiRequestRef.current || !mountedRef.current) return null;
+      const message = error instanceof ApiError
+        ? (error.status === 401 ? 'Mobile authentication expired. Pair this phone again.' : `Transcription failed (HTTP ${error.status}).`)
+        : error instanceof Error ? error.message : 'Transcription failed. Try recording again.';
+      setTranscriptionError(message); throw error;
+    } finally {
+      if (requestId === aiRequestRef.current && mountedRef.current) setTranscribing(false);
+      if (aiAbortRef.current === controller) aiAbortRef.current = null;
+    }
+  }, []);
+
+  const submitVisualQuestion = useCallback(async (question: string, cloudConsent: boolean) => {
+    const currentSession = sessionRef.current;
+    if (!currentSession || currentSession.session.status !== 'active') throw new Error('Start an active assistant session first.');
+    if (!cloudConsent) throw new Error('Cloud consent is required before sending the camera image to Gemini.');
+    const requestId = ++aiRequestRef.current;
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    setAskingVisualQuestion(true); setVisualError(null); setVisualAnswer(null);
+    try {
+      const result = await askVisualQuestion(currentSession.session.session_id, currentSession.token, question, cloudConsent, controller.signal);
+      if (requestId !== aiRequestRef.current || sessionRef.current !== currentSession || !mountedRef.current) return null;
+      setVisualAnswer(result); return result;
+    } catch (error) {
+      if (requestId !== aiRequestRef.current || !mountedRef.current) return null;
+      const message = error instanceof ApiError
+        ? (error.status === 401 ? 'Mobile authentication expired. Pair this phone again.' : `Visual question failed (HTTP ${error.status}).`)
+        : error instanceof Error ? error.message : 'Visual question failed. Try again.';
+      setVisualError(message); throw error;
+    } finally {
+      if (requestId === aiRequestRef.current && mountedRef.current) setAskingVisualQuestion(false);
+      if (aiAbortRef.current === controller) aiAbortRef.current = null;
+    }
+  }, []);
+
+  const cancelAiRequests = useCallback(() => {
+    aiRequestRef.current += 1;
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    if (mountedRef.current) {
+      setTranscribing(false);
+      setAskingVisualQuestion(false);
+    }
+  }, []);
 
   // A ref lock prevents duplicate taps before React renders the disabled state.
   async function handleMainPress() {
@@ -149,6 +224,9 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       if (!current()) return;
       // Retain a failed-to-end session so Stop retries rather than creating another.
       if (sessionRef.current) {
+        aiRequestRef.current += 1;
+        aiAbortRef.current?.abort();
+        aiAbortRef.current = null;
         setState('stopping');
         cleanupWebRTC();
         const pending = sessionRef.current;
@@ -163,6 +241,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
         return;
       }
       if (!pairedDevice) { setPairingModalVisible(true); return; }
+      setTranscriptionText(''); setTranscriptionLanguage(null); setTranscriptionMeta(null); setTranscriptionError(null); setVisualAnswer(null); setVisualError(null);
       setState('starting');
       const cameraPermission = permission?.granted ? permission : await requestPermission();
       if (!cameraPermission.granted) { setSessionError(copy[selectedLanguage].cameraDenied); setState('inactive'); return; }
@@ -252,6 +331,9 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     mountedRef.current = true;
     const stopLocal = () => {
       generationRef.current += 1;
+      aiRequestRef.current += 1;
+      aiAbortRef.current?.abort();
+      aiAbortRef.current = null;
       cleanupWebRTC();
       void stopSpeaking();
       audioPlayer.pause();
@@ -297,6 +379,8 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   return { state, cameraSwitching, handleSwitchCamera, speechStatus, pairedDevice, authenticationNotice, sessionError, pairingCode, setPairingCode,
     pairingModalVisible, setPairingModalVisible, pairingBusy, handlePairDevice, activeSession, sessionSeconds,
     permission, requestPermission, handleMainPress, invalidateAuthentication, audio,
+    transcriptionText, setTranscriptionText, transcriptionLanguage, transcriptionMeta, transcribing, transcriptionError, transcribeCurrentRecording,
+    visualAnswer, askingVisualQuestion, visualError, submitVisualQuestion, cancelAiRequests,
     cameraStream, isStarting: state === 'starting' || state === 'stopping',
     isActive: state === 'active' || (state === 'error' && activeSession !== null) };
 }

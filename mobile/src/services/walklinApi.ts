@@ -1,4 +1,5 @@
 import { resolveApiBaseUrl } from './apiConfig';
+import { File } from 'expo-file-system';
 
 export type PairedDevice = {
   access_token: string;
@@ -21,6 +22,29 @@ export type WebRTCAnswer = {
   sdp: string;
   type: 'answer';
   viewer_id?: string;
+};
+
+export type TranscriptionResponse = {
+  request_id: string;
+  session_id: string;
+  text: string;
+  language: 'en' | 'fr' | string;
+  model: string;
+  processing_ms: number;
+  status: string;
+};
+
+export type VisualQuestionResponse = {
+  request_id: string;
+  session_id: string;
+  source_frame_captured_at: string;
+  answer: string;
+  language: string;
+  provider: string;
+  model: string;
+  processing_ms: number;
+  limitation: string | null;
+  cloud_used: boolean;
 };
 
 // Resolve lazily so a missing setting is shown as an actionable request error.
@@ -62,11 +86,12 @@ export async function apiRequest<T>(
 
   try {
     if (callerSignal?.aborted) throw new RequestCancelledError();
+    const isMultipart = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
     const response = await fetch(`${getApiBaseUrl()}${path}`, {
       ...fetchOptions,
       signal: controller.signal,
       headers: {
-        'Content-Type': 'application/json',
+        ...(isMultipart ? {} : { 'Content-Type': 'application/json' }),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...options.headers,
       },
@@ -105,6 +130,68 @@ export async function apiRequest<T>(
     clearTimeout(timeout);
     callerSignal?.removeEventListener('abort', cancel);
   }
+}
+
+function audioUploadDescriptor(uri: string): { name: string; type: string } {
+  const lower = uri.split('?')[0].toLowerCase();
+  if (lower.endsWith('.webm')) return { name: 'walklin-recording.webm', type: 'audio/webm' };
+  if (lower.endsWith('.ogg') || lower.endsWith('.oga')) return { name: 'walklin-recording.ogg', type: 'audio/ogg' };
+  // expo-audio's native high-quality preset records MPEG-4/AAC in an m4a file.
+  return { name: 'walklin-recording.m4a', type: 'audio/mp4' };
+}
+
+export async function transcribeAudio(
+  sessionId: string,
+  token: string,
+  uri: string,
+  signal?: AbortSignal
+): Promise<TranscriptionResponse> {
+  if (!uri) throw new Error('No recording is available to transcribe.');
+  const descriptor = audioUploadDescriptor(uri);
+  const audioFile = new File(uri);
+  if (!audioFile.exists || audioFile.size <= 0) {
+    throw new Error('The recording file is missing or empty. Record it again before transcribing.');
+  }
+  const expectedExtension = descriptor.name.slice(descriptor.name.lastIndexOf('.')).toLowerCase();
+  if (!audioFile.name.toLowerCase().endsWith(expectedExtension)) {
+    throw new Error(`The recording container is not supported. Expected ${expectedExtension}.`);
+  }
+  const form = new FormData();
+  // Expo's native fetch accepts the SDK File/Blob object. Do not use the
+  // legacy React Native { uri, name, type } pseudo-part here.
+  form.append('audio', audioFile, descriptor.name);
+  const result = await apiRequest<TranscriptionResponse>(
+    `/sessions/${encodeURIComponent(sessionId)}/transcribe`,
+    { method: 'POST', body: form, signal },
+    token,
+    135000
+  );
+  if (typeof result?.text !== 'string' || typeof result.language !== 'string') {
+    throw new Error('The backend returned an invalid transcription response.');
+  }
+  return result;
+}
+
+export async function askVisualQuestion(
+  sessionId: string,
+  token: string,
+  question: string,
+  cloudConsent: boolean,
+  signal?: AbortSignal
+): Promise<VisualQuestionResponse> {
+  const trimmed = question.trim();
+  if (!trimmed) throw new Error('Enter a question before asking Walklin.');
+  if (!cloudConsent) throw new Error('Cloud consent is required before sending an image to Gemini.');
+  const result = await apiRequest<VisualQuestionResponse>(
+    `/sessions/${encodeURIComponent(sessionId)}/visual-questions`,
+    { method: 'POST', body: JSON.stringify({ question: trimmed, cloud_consent: true }), signal },
+    token,
+    90000
+  );
+  if (typeof result?.answer !== 'string' || !result.answer.trim()) {
+    throw new Error('The visual provider returned no answer.');
+  }
+  return result;
 }
 
 export async function checkBackend(signal?: AbortSignal): Promise<{

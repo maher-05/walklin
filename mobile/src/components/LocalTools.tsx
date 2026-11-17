@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Animated, KeyboardAvoidingView, Linking, Modal, Platform, ScrollView, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Animated, KeyboardAvoidingView, Linking, Modal, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Heading, Notice, styles } from './ui';
 import copy from '../constants/copy';
 import colors from '../constants/colors';
-import { replayLastSpeech, stopSpeaking } from '../services/speechService';
+import { replayLastSpeech, speak, stopSpeaking } from '../services/speechService';
 
 function RecordingIndicator({ active }: { active: boolean }) {
   const [scale] = useState(() => new Animated.Value(1));
@@ -35,18 +35,30 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
   const { preferences: p, assistant: a, questions: q } = useWalklin();
   const t = copy[p.language];
   const audio = a.audio;
+  const visualAnswer = a.visualAnswer;
+  const cancelAiRequests = a.cancelAiRequests;
+  const [cloudConsent, setCloudConsent] = useState(false);
+  const [questionText, setQuestionText] = useState('');
   const { audioPlayer, cancelRecording } = audio;
   const close = () => {
     void cancelRecording();
+    cancelAiRequests?.();
     void stopSpeaking();
     audioPlayer.pause();
+    setCloudConsent(false);
+    setQuestionText('');
     onClose();
   };
   useEffect(() => () => {
     void cancelRecording();
+    cancelAiRequests?.();
     void stopSpeaking();
     audioPlayer.pause();
-  }, [audioPlayer, cancelRecording]);
+  }, [cancelAiRequests, audioPlayer, cancelRecording]);
+  useEffect(() => {
+    if (!visualAnswer || !p.voiceFeedbackEnabled) return;
+    void speak(visualAnswer.answer, visualAnswer.language.toLowerCase().startsWith('fr') ? 'french' : 'english');
+  }, [visualAnswer, p.voiceFeedbackEnabled]);
   const voiceStatus = {
     idle: t.voiceIdle,
     requestingPermission: t.permissionRequest,
@@ -78,12 +90,29 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
               {audio.voiceState !== 'error' && <Text style={[styles.body, { flex: 1 }]}>{voiceStatus}</Text>}
             </View>
             {audio.voiceState === 'error' && <Notice text={audio.audioError ? t[audio.audioError] : t.audioError} error />}
-            {audio.voiceState === 'completed' && <Notice text={t.transcribeUnavailable} />}
+            {audio.voiceState === 'completed' && <Notice text={t.recordingReady} />}
             {audio.micPermission === false && <><Button label={t.allowMicrophone} variant="secondary" busy={audio.recordingBusy} onPress={() => { void audio.requestMicPermission(); }} /><Button label={t.openSettings} variant="secondary" onPress={() => { void Linking.openSettings().catch(() => {}); }} /></>}
             <Button label={recordingActive ? t.stopRecording : t.startRecording} variant={recordingActive ? 'danger' : 'primary'} busy={audio.recordingBusy && !recordingActive} disabled={a.isStarting} onPress={() => { void (recordingActive ? audio.stopRecording() : audio.startRecording()); }} />
             {hasActiveRecording && <Button label={t.cancelRecording} variant="secondary" onPress={() => { void audio.cancelRecording(); }} />}
             {audio.recordingUri && !audio.recorderState.isRecording && <Button label={audio.playerStatus.playing ? t.pause : t.play} variant="secondary" onPress={() => { void audio.togglePlayback(); }} />}
             {audio.recordingUri && <Button label={t.stopPlayback} variant="secondary" onPress={audio.stopPlayback} />}
+            {audio.recordingUri && !audio.recorderState.isRecording && <Button label={a.transcribing ? t.transcribing : t.transcribe} busy={a.transcribing} disabled={a.transcribing || !a.activeSession} onPress={() => { void a.transcribeCurrentRecording(audio.recordingUri!).catch(() => {}); }} />}
+            {a.transcriptionError && <Notice text={a.transcriptionError} error />}
+            {(a.transcriptionText || a.transcribing) && <>
+              <Text style={styles.label}>{t.transcript}</Text>
+              <TextInput accessibilityLabel={t.transcript} value={a.transcriptionText} onChangeText={a.setTranscriptionText} multiline maxLength={500} placeholder={t.transcriptPlaceholder} placeholderTextColor={colors.dim} style={[styles.input, { minHeight: 90, textAlignVertical: 'top' }]} />
+              {!!a.transcriptionLanguage && <Text style={styles.body}>{t.detectedLanguage}: {a.transcriptionLanguage.toUpperCase()} {a.transcriptionMeta ? `· ${a.transcriptionMeta.processing_ms} ms` : ''}</Text>}
+            </>}
+          </Card>
+          <Card>
+            <Text style={styles.sectionTitle}>{t.visualQuestion}</Text>
+            <Text style={styles.body}>{t.visualQuestionHint}</Text>
+            <TextInput accessibilityLabel={t.questionPlaceholder} value={questionText || a.transcriptionText} onChangeText={setQuestionText} multiline maxLength={500} placeholder={t.questionPlaceholder} placeholderTextColor={colors.dim} style={[styles.input, { minHeight: 90, textAlignVertical: 'top' }]} />
+            <View style={[styles.row, { alignItems: 'center' }]}><Switch accessibilityLabel={t.cloudConsent} value={cloudConsent} onValueChange={setCloudConsent} /><Text style={[styles.body, { flex: 1 }]}>{t.cloudConsent}</Text></View>
+            <Button label={a.askingVisualQuestion ? t.asking : t.askVisualQuestion} busy={a.askingVisualQuestion} disabled={!a.activeSession || !cloudConsent || !(questionText || a.transcriptionText).trim() || a.askingVisualQuestion} onPress={() => { setCloudConsent(false); void a.submitVisualQuestion(questionText || a.transcriptionText, cloudConsent).catch(() => {}); }} />
+            {a.visualError && <Notice text={a.visualError} error />}
+            {a.visualAnswer && <><Text style={styles.label}>{t.answer}</Text><Text selectable style={styles.body}>{a.visualAnswer.answer}</Text><Text style={styles.body}>{a.visualAnswer.provider} · {a.visualAnswer.model} · {a.visualAnswer.processing_ms} ms</Text><Button label={t.speakAnswer} variant="secondary" disabled={a.speechStatus === 'speaking'} onPress={() => { void speak(a.visualAnswer!.answer, a.visualAnswer!.language.toLowerCase().startsWith('fr') ? 'french' : 'english'); }} /></>}
+            <Text style={styles.body}>{t.cloudConsentHint}</Text>
           </Card>
           <Card><Text style={styles.sectionTitle}>{t.questions}</Text><Text style={styles.body}>{p.language === 'French' ? 'Brouillons locaux : aucun envoi à une IA.' : 'Local drafts: never submitted to AI.'}</Text><Text style={styles.body}>{t.questionsHint}</Text>
             {!q.loaded ? <Text style={styles.body}>{t.loading}</Text> : q.items.length === 0 ? <Text style={styles.body}>{t.noQuestions}</Text> : q.items.map(item => <View key={item.id} style={{ borderLeftWidth: 2, borderLeftColor: colors.primary, paddingLeft: 12, gap: 5 }}><Text selectable style={styles.label}>{item.text}</Text><Text style={styles.body}>{new Date(item.createdAt).toLocaleString(p.language === 'French' ? 'fr-FR' : 'en-US')}</Text><Button label={p.language === 'French' ? 'Modifier' : 'Edit'} variant="secondary" disabled={q.busy} onPress={() => q.edit(item)} /><Button label={p.language === 'French' ? 'Supprimer' : 'Delete'} variant="secondary" disabled={q.busy} onPress={() => { void q.remove(item.id); }} /></View>)}

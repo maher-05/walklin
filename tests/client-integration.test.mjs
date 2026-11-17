@@ -12,9 +12,13 @@ function loadMobile(name, imports = {}, globals = {}) {
   const source = readFileSync(new URL(`../mobile/src/${name}`, import.meta.url), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
+  const resolvedImports = { ...imports };
+  if (!('expo-file-system' in resolvedImports)) {
+    resolvedImports['expo-file-system'] = { File: class { constructor(uri) { this.uri = uri; this.name = uri.split('/').at(-1); this.exists = true; this.size = 1; } } };
+  }
   vm.runInNewContext(code, { exports, require: key => {
-    if (!(key in imports)) throw new Error(`Unexpected test import: ${key}`);
-    return imports[key];
+    if (!(key in resolvedImports)) throw new Error(`Unexpected test import: ${key}`);
+    return resolvedImports[key];
   }, console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, URL, process: { env: { EXPO_PUBLIC_API_BASE_URL: 'http://backend.test/api/v1' } }, ...globals });
   return exports;
 }
@@ -55,6 +59,43 @@ test('mobile API never exposes a validation response containing credentials', as
     fetch: async () => ({ ok: false, status: 422, text: async () => '{"detail":"private-test-value"}' }),
   });
   await assert.rejects(api.pairMobile('123456'), error => error.status === 422 && !error.message.includes('private-test-value'));
+});
+
+test('mobile AI client uploads native audio as multipart and requires explicit visual consent', async () => {
+  const calls = [];
+  class FileDouble {
+    constructor(uri) { this.uri = uri; this.name = uri.split('/').at(-1); this.exists = !uri.includes('missing'); this.size = uri.includes('empty') ? 0 : 42; this.type = 'audio/mp4'; }
+  }
+  class FormDataDouble {
+    entries = [];
+    append(name, value, filename) { this.entries.push([name, value, filename]); }
+  }
+  const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl }, 'expo-file-system': { File: FileDouble } }, {
+    FormData: FormDataDouble,
+    fetch: async (url, options) => {
+      calls.push({ url, options });
+      const body = url.includes('/transcribe')
+        ? { request_id: 'r', session_id: 's', text: 'bonjour', language: 'fr', model: 'whisper', processing_ms: 10, status: 'completed' }
+        : { request_id: 'r', session_id: 's', source_frame_captured_at: new Date().toISOString(), answer: 'A real answer', language: 'fr', provider: 'gemini', model: 'model', processing_ms: 10, limitation: null, cloud_used: true };
+      return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+    },
+  });
+  await assert.rejects(api.askVisualQuestion('s', 'token', 'Question', false), /consent/);
+  assert.equal(calls.length, 0);
+  const transcription = await api.transcribeAudio('s', 'token', 'file:///recording.m4a');
+  assert.equal(transcription.language, 'fr');
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer token');
+  assert.equal(calls[0].options.headers['Content-Type'], undefined);
+  const upload = calls[0].options.body.entries[0][1];
+  assert.ok(upload instanceof FileDouble);
+  assert.equal(calls[0].options.body.entries[0][2], 'walklin-recording.m4a');
+  await assert.rejects(api.transcribeAudio('s', 'token', 'file:///missing.m4a'), /missing or empty/);
+  await api.transcribeAudio('s', 'token', 'file:///recording.webm');
+  assert.equal(calls[1].options.body.entries[0][2], 'walklin-recording.webm');
+  await assert.rejects(api.transcribeAudio('s', 'token', 'file:///empty.ogg'), /missing or empty/);
+  const answer = await api.askVisualQuestion('s', 'token', 'Question', true);
+  assert.equal(answer.provider, 'gemini');
+  assert.deepEqual(JSON.parse(calls[2].options.body), { question: 'Question', cloud_consent: true });
 });
 
 test('web HTTP errors redact bodies and supply English/French authentication feedback', async () => {

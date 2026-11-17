@@ -120,6 +120,24 @@ temporarily. Open the development assistant at:
 The assistant supports authenticated WebRTC, OCR, detection, English/French
 transcription, explicit visual-question submission, and browser speech output.
 
+For Samsung testing, opt into LAN exposure and Expo Metro with an explicit
+address when the laptop has more than one network adapter:
+
+```powershell
+.\start-walklin.ps1 -Mode Start -Phone
+.\start-walklin.ps1 -Mode Status -Phone
+.\start-walklin.ps1 -Mode Restart -Phone
+.\start-walklin.ps1 -Mode Stop -Phone
+.\start-walklin.ps1 -Mode Start -Phone -LanIp 192.168.1.25
+```
+
+Phone mode binds only FastAPI to `0.0.0.0`; the OCR, YOLO and speech workers
+remain on `127.0.0.1`. It launches Metro from `mobile/` with the existing
+native development-client workflow and passes its public API URL directly to
+that process. Expo Go is not supported because the app uses native WebRTC.
+Windows Firewall access, if requested, should be limited to the private Wi-Fi
+network. The launcher never creates a firewall rule automatically.
+
 ## Manual backend startup
 
 ```powershell

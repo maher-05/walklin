@@ -30,7 +30,7 @@ const copy = load('constants/copy.ts');
 const colors = load('constants/colors.ts');
 const theme = load('constants/theme.ts', { './colors': colors });
 const jsx = (type, props) => ({ type, props });
-const natives = Object.fromEntries(['View', 'Text', 'Pressable', 'ActivityIndicator', 'KeyboardAvoidingView', 'ScrollView'].map(name => [name, name]));
+const natives = Object.fromEntries(['View', 'Text', 'Pressable', 'ActivityIndicator', 'KeyboardAvoidingView', 'ScrollView', 'Switch'].map(name => [name, name]));
 const ui = load('components/ui.tsx', {
   'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-native': { ...natives, StyleSheet: { create: value => value }, Platform: { OS: 'android' } },
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' }, '../constants/theme': theme,
@@ -192,7 +192,7 @@ test('question save respects disabled voice feedback and storage failure never a
   screen.unmount();
 });
 
-test('English and French cover identical mobile UI keys with honest unavailable-feature labels', () => {
+test('English and French cover identical mobile UI keys with honest AI integration labels', () => {
   assert.deepEqual(Object.keys(copy.default.English).sort(), Object.keys(copy.default.French).sort());
   assert.ok(Object.values(copy.default.French).every(value => typeof value === 'string' && value.trim()));
   assert.match(copy.default.English.wakeUnavailable, /not available/); assert.match(copy.default.French.questionsHint, /pas encore connectées/);
@@ -451,7 +451,7 @@ test('voice controls announce local completion, preserve drafts, and stop or rep
   let all = nodes(screen.current);
   const text = all.filter(node => node.type === 'Text').map(node => node.props.children).flat().join(' ');
   assert.match(text, /Enregistrement sauvegardé/);
-  assert.ok(all.some(node => node.type === ui.Notice && node.props.text === t.transcribeUnavailable));
+  assert.ok(all.some(node => node.type === ui.Notice && node.props.text === t.recordingReady));
   assert.match(text, /Question locale/);
   const replay = all.find(node => node.type === ui.Button && node.props.label === t.replaySpeech);
   const stop = all.find(node => node.type === ui.Button && node.props.label === t.stopSpeech);

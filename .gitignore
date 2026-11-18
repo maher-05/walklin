@@ -267,3 +267,6 @@ backend/.venv312/
 
 # Local service-manager state (contains only process IDs and timestamps)
 /.walklin-state/
+
+# Local semantic search test images
+/multimedia/tests/semantic_images/

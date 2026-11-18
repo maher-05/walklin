@@ -1,4 +1,5 @@
-
+import os
+import uuid
 from pathlib import Path
 import cv2
 
@@ -9,10 +10,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Folder where images will be stored
 FRAMES_DIR = BASE_DIR / "storage" / "frames"
 
-
 def save_image(image, filename):
 
-    # Make sure the filename is safe
+    # Validate the filename
     if not isinstance(filename, str) or not filename:
         raise ValueError("Invalid filename.")
 
@@ -22,21 +22,38 @@ def save_image(image, filename):
     if not filename.lower().endswith(".jpg"):
         raise ValueError("Only JPG filenames are allowed.")
 
-    # Create the folder if it does not exist
     FRAMES_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Build the complete image path
     image_path = FRAMES_DIR / filename
+    temp_path = FRAMES_DIR / (str(uuid.uuid4()) + ".tmp")
 
-    # Save the image
-    success = cv2.imwrite(str(image_path), image)
+    try:
+        # Encode the JPEG in memory
+        success, encoded_image = cv2.imencode(".jpg", image)
 
-    if not success:
-        raise ValueError("Could not save the image.")
+        if not success:
+            raise ValueError("Could not encode the image.")
 
-    # Return the relative path
-    return str(image_path.relative_to(BASE_DIR))
+        # Write the complete JPEG to a temporary file
+        with open(temp_path, "xb") as file:
+            file.write(encoded_image.tobytes())
+            file.flush()
+            os.fsync(file.fileno())
 
+        # Publish only when the final filename doesn't exist.
+        # Hard-link creation fails rather than overwriting an existing file.
+        os.link(temp_path, image_path)
+
+        return str(image_path.relative_to(BASE_DIR))
+
+    except FileExistsError:
+        raise ValueError("Image already exists: " + filename)
+
+    finally:
+        # Remove the temporary file.
+        # A successfully published image remains in place.
+        temp_path.unlink(missing_ok=True)
+        
 def load_image(image_path):
 
     # Convert Windows backslashes to forward slashes

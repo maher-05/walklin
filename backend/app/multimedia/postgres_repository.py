@@ -32,6 +32,10 @@ from app.multimedia.contracts import (
 Image = NDArray[np.uint8]
 EvaluateFunction = Callable[[Image], tuple[Image, float, bool]]
 StoreFunction = Callable[[str, datetime, Image, float], tuple[object, str]]
+SaveOCRFunction = Callable[[object, str, object, object], object]
+SaveObjectFunction = Callable[[object, str, float, list[int]], object]
+SaveEmbeddingFunction = Callable[[object, list[float]], object]
+SearchFunction = Callable[..., list[dict[str, object]]]
 FrameIdentifier = str | int | np.integer
 MetadataInteger = int | np.integer
 MetadataNumber = int | float | np.integer | np.floating
@@ -67,6 +71,10 @@ class PostgresMultimediaFunctions:
     store_frame: StoreFunction
     get_frame: GetFunction
     load_image: LoadFunction
+    save_ocr: SaveOCRFunction | None = None
+    save_object: SaveObjectFunction | None = None
+    save_embedding: SaveEmbeddingFunction | None = None
+    search_multimedia_frames: SearchFunction | None = None
 
 
 def _multimedia_root() -> Path:
@@ -124,6 +132,7 @@ def load_postgres_functions() -> PostgresMultimediaFunctions:
         frame_storage = importlib.import_module("storage.frame_storage")
         image_storage = importlib.import_module("storage.image_storage")
         database_operations = importlib.import_module("database.database_operations")
+        retrieval = importlib.import_module("database.multimedia_retrieval")
     except (ImportError, ModuleNotFoundError) as exc:
         raise RepositoryError(
             "Real multimedia mode requires multimedia/requirements.txt dependencies."
@@ -133,6 +142,10 @@ def load_postgres_functions() -> PostgresMultimediaFunctions:
         store_frame=frame_storage.store_frame,
         get_frame=database_operations.get_frame,
         load_image=image_storage.load_image,
+        save_ocr=database_operations.save_ocr,
+        save_object=database_operations.save_object,
+        save_embedding=database_operations.save_embedding,
+        search_multimedia_frames=retrieval.search_multimedia_frames,
     )
 
 
@@ -219,6 +232,69 @@ class PostgresMultimediaRepository:
             raise
         except Exception as exc:
             raise RepositoryError("Frame readback failed.") from exc
+
+    def store_ocr(
+        self,
+        frame_id: str,
+        recognized_text: str,
+        confidence: float | None = None,
+        bbox: list[int] | None = None,
+    ) -> str:
+        function = self._functions.save_ocr
+        if function is None:
+            raise RepositoryError("OCR persistence is unavailable.")
+        try:
+            return str(function(frame_id, recognized_text, confidence, bbox))
+        except Exception as exc:
+            raise RepositoryError("OCR persistence failed.") from exc
+
+    def store_object(
+        self,
+        frame_id: str,
+        label: str,
+        confidence: float,
+        bbox: list[int],
+    ) -> str:
+        function = self._functions.save_object
+        if function is None:
+            raise RepositoryError("Object persistence is unavailable.")
+        try:
+            return str(function(frame_id, label, confidence, bbox))
+        except Exception as exc:
+            raise RepositoryError("Object persistence failed.") from exc
+
+    def store_embedding(self, frame_id: str, embedding: list[float]) -> str:
+        function = self._functions.save_embedding
+        if function is None:
+            raise RepositoryError("Embedding persistence is unavailable.")
+        try:
+            return str(function(frame_id, embedding))
+        except Exception as exc:
+            raise RepositoryError("Embedding persistence failed.") from exc
+
+    def search_multimedia_frames(
+        self,
+        query_embedding: list[float],
+        query_text: str,
+        limit: int,
+        session_id: str,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+    ) -> list[dict[str, object]]:
+        function = self._functions.search_multimedia_frames
+        if function is None:
+            raise RepositoryError("Multimedia retrieval is unavailable.")
+        try:
+            return function(
+                query_embedding,
+                query_text,
+                limit=limit,
+                session_id=session_id,
+                start_time=start_time,
+                end_time=end_time,
+            )
+        except Exception as exc:
+            raise RepositoryError("Multimedia retrieval failed.") from exc
 
 
 def _metadata_string(value: object, field: str) -> str:

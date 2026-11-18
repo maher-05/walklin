@@ -5,6 +5,7 @@ import logging
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from typing import Callable
 
 import numpy as np
 
@@ -16,6 +17,7 @@ from app.multimedia.contracts import (
     MultimediaRepository,
     RepositoryError,
     SourceFrameReference,
+    StoredFrame,
     candidate_key_for,
 )
 
@@ -45,6 +47,7 @@ class MultimediaCoordinator:
         queue_capacity: int = 16,
         worker_count: int = 1,
         dedupe_capacity: int = 1024,
+        on_frame_stored: Callable[[StoredFrame], None] | None = None,
     ) -> None:
         if queue_capacity < 1 or worker_count < 1 or dedupe_capacity < 1:
             raise ValueError(
@@ -54,6 +57,7 @@ class MultimediaCoordinator:
         self.queue: asyncio.Queue[FrameCandidate] = asyncio.Queue(queue_capacity)
         self.worker_count = worker_count
         self.dedupe_capacity = dedupe_capacity
+        self._on_frame_stored = on_frame_stored
         self._stats = MultimediaStats()
         self._workers: list[asyncio.Task[None]] = []
         self._accepting = False
@@ -70,6 +74,12 @@ class MultimediaCoordinator:
         self._generation_counter = 0
         self._repository_failure_counts: dict[str, int] = {}
         self._warning_counts: dict[str, int] = {}
+
+    def set_frame_stored_callback(
+        self, callback: Callable[[StoredFrame], None] | None
+    ) -> None:
+        """Install a non-blocking hook for optional post-storage indexing."""
+        self._on_frame_stored = callback
 
     async def start(self) -> None:
         if self._accepting:
@@ -168,6 +178,17 @@ class MultimediaCoordinator:
     ) -> SourceFrameReference | None:
         association = self.get_frame_association(session_id, captured_at)
         return association.source if association and association.status == "stored" else None
+
+    def source_is_current(self, source: SourceFrameReference) -> bool:
+        """Check that an optional analysis write still belongs to a live generation."""
+        if self._shutting_down or source.session_id in self._closed_sessions:
+            return False
+        association = self.get_frame_association(source.session_id, source.captured_at)
+        return bool(
+            association
+            and association.status == "stored"
+            and association.source == source
+        )
 
     async def wait_for_source_frame(
         self,
@@ -280,6 +301,12 @@ class MultimediaCoordinator:
                     )
                     self._increment(candidate.session_id, "stored")
                     self._set_association(candidate, "stored", source)
+                    callback = self._on_frame_stored
+                    if callback is not None:
+                        try:
+                            callback(stored)
+                        except Exception:
+                            logger.exception("Optional frame-indexing hook failed")
                     logger.debug(
                         "Stored multimedia frame session=%s frame_id=%s",
                         candidate.session_id,

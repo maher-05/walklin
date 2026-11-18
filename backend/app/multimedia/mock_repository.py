@@ -38,6 +38,9 @@ class MockMultimediaRepository:
         self._by_candidate: dict[str, str] = {}
         self._candidate_by_frame: dict[str, str] = {}
         self._session_ids: dict[str, set[str]] = defaultdict(set)
+        self._ocr_by_frame: dict[str, str] = {}
+        self._objects_by_frame: dict[str, list[dict[str, object]]] = defaultdict(list)
+        self._embeddings_by_frame: dict[str, list[float]] = {}
 
     def evaluate_frame(self, candidate: FrameCandidate) -> FrameEvaluation:
         if self.fail_evaluate:
@@ -102,3 +105,26 @@ class MockMultimediaRepository:
     def frame_ids_for_session(self, session_id: str) -> set[str]:
         with self._lock:
             return set(self._session_ids.get(session_id, set()))
+
+    def store_ocr(self, frame_id: str, recognized_text: str, confidence=None, bbox=None) -> str:
+        with self._lock:
+            if frame_id not in self._by_id:
+                raise FrameNotFoundError(f"Mock frame {frame_id} was not found.")
+            self._ocr_by_frame.setdefault(frame_id, recognized_text)
+            return f"mock-ocr-{frame_id}"
+
+    def store_object(self, frame_id: str, label: str, confidence: float, bbox: list[int]) -> str:
+        with self._lock:
+            if frame_id not in self._by_id:
+                raise FrameNotFoundError(f"Mock frame {frame_id} was not found.")
+            item = {"label": label, "confidence": confidence, "bbox": list(bbox)}
+            if item not in self._objects_by_frame[frame_id]:
+                self._objects_by_frame[frame_id].append(item)
+            return f"mock-object-{frame_id}-{len(self._objects_by_frame[frame_id])}"
+
+    def store_embedding(self, frame_id: str, embedding: list[float]) -> str:
+        with self._lock:
+            if frame_id not in self._by_id:
+                raise FrameNotFoundError(f"Mock frame {frame_id} was not found.")
+            self._embeddings_by_frame.setdefault(frame_id, list(embedding))
+            return f"mock-embedding-{frame_id}"

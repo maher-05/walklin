@@ -24,6 +24,8 @@ requests resubmit through their action buttons so Gemini consent is
 collected again. Session language is fixed when the phone starts the session.
 The UI keeps English and French wording, and labels without a known French
 equivalent retain the model's label.
+Automatic OCR speech is transient and leaves the local speech replay buffer
+unchanged.
 
 The dashboard continues to show the authorized live camera and session
 language. The backend offers no dashboard AI results route, model readiness

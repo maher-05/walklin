@@ -239,6 +239,19 @@ test('TTS selects available French voices and cancellation prevents queued speec
   await pending; assert.equal(utterances.length, 1);
 });
 
+test('transient OCR speech does not leave recognized text in local replay', async () => {
+  const utterances = [];
+  const speech = loadMobile('services/speechService.ts', { 'expo-speech': {
+    stop: async () => {},
+    getAvailableVoicesAsync: async () => [{ language: 'en-US', identifier: 'en' }],
+    speak: text => utterances.push(text),
+  } });
+  await speech.speak('Saved');
+  await speech.speak('Private camera text', 'english', { remember: false });
+  await speech.replayLastSpeech();
+  assert.deepEqual(utterances, ['Saved', 'Private camera text', 'Saved']);
+});
+
 // Exercise the extracted root-owned controller and actual audio hook with native doubles.
 function mobileScreen(overrides = {}) {
   const slots = []; let index = 0; let effects = []; const cleanups = [];
@@ -266,7 +279,7 @@ function mobileScreen(overrides = {}) {
   const appListeners = new Set();
   const natives = { Alert: { alert: (...args) => calls.alerts.push(args) }, AppState: { addEventListener: (event, listener) => { appListeners.add(listener); return { remove: () => appListeners.delete(listener) }; } } };
   const audio = { AudioModule: { getRecordingPermissionsAsync: async () => ({ granted: false }), requestRecordingPermissionsAsync: async () => ({ granted: overrides.micGranted !== false }) }, useAudioRecorder: () => recorder, useAudioRecorderState: () => ({ isRecording: recorder.isRecording, durationMillis: 0 }), RecordingPresets: {}, setAudioModeAsync: async () => {}, useAudioPlayer: () => player, useAudioPlayerStatus: () => ({ playing: false }) };
-  const speech = { speak: async (...args) => { calls.speech.push(args); }, stopSpeaking: async () => {}, subscribeSpeech: () => () => {} };
+  const speech = { speak: async (...args) => { calls.speech.push(args); }, stopSpeaking: overrides.stopSpeaking ?? (async () => {}), subscribeSpeech: () => () => {} };
   const copy = loadMobile('constants/copy.ts');
   const localAudio = loadMobile('hooks/useLocalAudio.ts', { react, 'react-native': natives, 'expo-audio': audio, '../services/speechService': speech, '../constants/copy': copy });
   const feedback = loadMobile('services/errorFeedback.ts', { './walklinApi': api });
@@ -305,7 +318,9 @@ test('recognized text uses the response locale and current speech preference, an
     assert.equal(screen.current.ownsActiveCamera('session', 'test-only'), true);
     assert.equal(screen.current.ownsActiveCamera('session', 'other'), false);
     screen.current.readRecognizedText('Bonjour', 'fr');
-    assert.deepEqual(screen.calls.speech.at(-1), ['Bonjour', 'french']);
+    assert.equal(screen.calls.speech.at(-1)[0], 'Bonjour');
+    assert.equal(screen.calls.speech.at(-1)[1], 'french');
+    assert.equal(screen.calls.speech.at(-1)[2].remember, false);
     const count = screen.calls.speech.length;
     screen.render('French', false);
     screen.current.readRecognizedText('Hello', 'en');
@@ -319,6 +334,31 @@ test('recognized text uses the response locale and current speech preference, an
     assert.equal(screen.calls.stopped, 1);
     assert.equal(screen.calls.ended, 0);
     assert.equal(screen.current.ownsActiveCamera('session', 'test-only'), false);
+  } finally { screen.unmount(); }
+});
+
+test('mobile Stop closes camera AI eligibility before waiting for native audio cleanup', async () => {
+  let releaseSpeech;
+  let defer = false;
+  const screen = mobileScreen({ stopSpeaking: () => defer ? new Promise(resolve => { releaseSpeech = resolve; }) : Promise.resolve() });
+  try {
+    await screen.pair();
+    await screen.current.handleMainPress();
+    screen.peer.connectionState = 'connected';
+    screen.peer.onconnectionstatechange();
+    screen.render();
+    assert.equal(screen.current.ownsActiveCamera('session', 'test-only'), true);
+    screen.peer.connectionState = 'disconnected';
+    assert.equal(screen.current.ownsActiveCamera('session', 'test-only'), false);
+    screen.peer.connectionState = 'connected';
+    defer = true;
+    const stopping = screen.current.handleMainPress();
+    screen.render();
+    assert.equal(screen.current.state, 'stopping');
+    assert.equal(screen.current.ownsActiveCamera('session', 'test-only'), false);
+    assert.equal(screen.calls.stopped, 1);
+    releaseSpeech();
+    await stopping;
   } finally { screen.unmount(); }
 });
 

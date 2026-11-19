@@ -134,7 +134,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
 
   function ownsActiveCamera(sessionId: string, token: string) {
     const owner = sessionRef.current;
-    return mountedRef.current && !operationRef.current && cameraStreamRef.current !== null &&
+    return mountedRef.current && !operationRef.current && peerConnectionRef.current?.connectionState === 'connected' &&
       owner?.session.session_id === sessionId && owner.token === token;
   }
 
@@ -154,7 +154,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   function readRecognizedText(text: string, language: string) {
     if (!preferencesRef.current.voiceFeedbackEnabled || audioRecorder.isRecording ||
         recordingBusyRef.current || audioPlayer.playing) return;
-    if (language === 'en' || language === 'fr') void speak(text, language === 'fr' ? 'french' : 'english');
+    if (language === 'en' || language === 'fr') void speak(text, language === 'fr' ? 'french' : 'english', { remember: false });
   }
 
   // A ref lock prevents duplicate taps before React renders the disabled state.
@@ -162,6 +162,10 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     if (operationRef.current || recordingBusyRef.current) return;
     operationRef.current = true;
     setSessionError(null);
+    if (sessionRef.current) {
+      setState('stopping');
+      cleanupWebRTC();
+    }
     const generation = generationRef.current;
     const current = () => mountedRef.current && generationRef.current === generation;
     const french = selectedLanguage === 'French';
@@ -169,13 +173,10 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     try {
       await stopSpeaking();
       audioPlayer.pause();
-      if (sessionRef.current) cleanupWebRTC();
       await cancelRecording();
       if (!current()) return;
       // Retain a failed-to-end session so Stop retries rather than creating another.
       if (sessionRef.current) {
-        setState('stopping');
-        cleanupWebRTC();
         const pending = sessionRef.current;
         await endSession(pending.session.session_id, pending.token);
         if (!current()) return;

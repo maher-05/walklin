@@ -52,6 +52,7 @@ function SessionAi({ sessionId, token, language, openRecorder }: {
   const t = aiCopy[preferences.language];
   const [question, setQuestion] = useState('');
   const [consent, setConsent] = useState(false);
+  const cloudConsent = useRef(false);
   const [pending, setPending] = useState<AiAction['kind'] | null>(null);
   const [result, setResult] = useState<AiResult | null>(null);
   const [error, setError] = useState<keyof Copy | null>(null);
@@ -71,6 +72,7 @@ function SessionAi({ sessionId, token, language, openRecorder }: {
       setPending(null);
       setResult(null);
       setRetry(null);
+      cloudConsent.current = false;
       setConsent(false);
     });
     return () => { abort(); subscription.remove(); };
@@ -84,6 +86,7 @@ function SessionAi({ sessionId, token, language, openRecorder }: {
     setResult(null);
     setError(null);
     setRetry(null);
+    cloudConsent.current = false;
     setConsent(false);
     const current = () => flight.current === controller && assistant.ownsActiveCamera(sessionId, token);
     try {
@@ -130,12 +133,16 @@ function SessionAi({ sessionId, token, language, openRecorder }: {
       onPress={() => void submit({ kind: 'questions', question })} />
     <View style={styles.row}>
       <Text style={[styles.body, { flex: 1 }]}>{t.cloud}</Text>
-      <Switch accessibilityLabel={t.cloudLabel} disabled={busy} value={consent} onValueChange={setConsent} />
+      <Switch accessibilityLabel={t.cloudLabel} disabled={busy} value={consent} onValueChange={value => {
+        if (flight.current) return;
+        cloudConsent.current = value;
+        setConsent(value);
+      }} />
     </View>
     <Button label={t['visual-questions']} variant="secondary" disabled={busy || !validQuestion(question)}
-      onPress={() => void submit({ kind: 'visual-questions', question, cloudConsent: consent })} />
+      onPress={() => void submit({ kind: 'visual-questions', question, cloudConsent: cloudConsent.current })} />
     <Button label={t.describeScene} variant="secondary" disabled={busy}
-      onPress={() => void submit({ kind: 'visual-questions', question: prompts.scenePrompt, cloudConsent: consent })} />
+      onPress={() => void submit({ kind: 'visual-questions', question: prompts.scenePrompt, cloudConsent: cloudConsent.current })} />
     <Text style={styles.body}>{uri && !recordingFile(uri) ? t.audioFormat : t.record}</Text>
     <Button label={t.openRecorder} variant="secondary" onPress={openRecorder} />
     <Button label={t.transcribe} variant="secondary" disabled={busy || audioBusy || !uri || !recordingFile(uri)}

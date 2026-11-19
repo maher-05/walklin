@@ -68,10 +68,10 @@ test('camera AI fences cancelled results and sends a transcript as a question on
     const session = tree.props.children[1];
     return session.type(session.props);
   });
-  function find(node, label) {
-    if (node?.props?.label === label) return node;
+  function find(node, label, prop = 'label') {
+    if (node?.props?.[prop] === label) return node;
     for (const child of [node?.props?.children].flat()) {
-      const match = child && find(child, label);
+      const match = child && find(child, label, prop);
       if (match) return match;
     }
   }
@@ -95,6 +95,22 @@ test('camera AI fences cancelled results and sends a transcript as a question on
     assert.equal(requests[2].action.question, 'What objects?');
     listeners.forEach(listener => listener('background'));
     assert.equal(requests[2].signal.aborted, true);
+    screen.render();
+    const toggleConsent = value => find(screen.current, 'Allow Gemini for this request', 'accessibilityLabel').props.onValueChange(value);
+    toggleConsent(true);
+    screen.render();
+    toggleConsent(false);
+    tap('Describe the scene with the visual model');
+    assert.equal(requests[3].action.cloudConsent, false);
+    requests[3].resolve({ kind: 'visual-questions', text: 'A cup.', language: 'en' });
+    await screen.flush();
+    toggleConsent(true);
+    tap('Describe the scene with the visual model');
+    assert.equal(requests[4].action.cloudConsent, true);
+    requests[4].resolve({ kind: 'visual-questions', text: 'A cup.', language: 'en' });
+    await screen.flush();
+    tap('Describe the scene with the visual model');
+    assert.equal(requests[5].action.cloudConsent, false);
   } finally { screen.unmount(); }
 });
 

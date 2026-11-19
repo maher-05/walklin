@@ -57,6 +57,86 @@ test('mobile API never exposes a validation response containing credentials', as
   await assert.rejects(api.pairMobile('123456'), error => error.status === 422 && !error.message.includes('private-test-value'));
 });
 
+function mobileAi(fetch, FormData = globalThis.FormData, timers = {}) {
+  const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, { fetch, FormData, ...timers });
+  const ai = loadMobile('services/aiApi.ts', { './walklinApi': api }, { FormData });
+  return { ...api, ...ai };
+}
+
+test('mobile AI submits owner-authenticated OCR, objects and both question contracts', async () => {
+  const calls = [];
+  const client = mobileAi(async (url, options) => {
+    calls.push({ url, ...options });
+    const result = { session_id: 'session/one', request_id: 'request', language: 'fr', text: 'Bonjour',
+      detections: [{ label: 'cup', confidence: 0.8 }], answer: 'Une tasse.', cloud_used: true };
+    return new Response(JSON.stringify(result));
+  });
+  const signal = new AbortController().signal;
+  const send = action => client.requestAi('session/one', 'owner', action, signal);
+  assert.equal((await send({ kind: 'ocr' })).text, 'Bonjour');
+  assert.equal((await send({ kind: 'objects' })).detections[0].confidence, 0.8);
+  assert.equal((await send({ kind: 'questions', question: '  Décris les objets. ' })).language, 'fr');
+  assert.equal((await send({ kind: 'visual-questions', question: 'Que vois-tu ?', cloudConsent: true })).cloudUsed, true);
+  assert.deepEqual(calls.map(call => call.url), ['ocr', 'objects', 'questions', 'visual-questions']
+    .map(path => `http://backend.test/api/v1/sessions/session%2Fone/${path}`));
+  assert.ok(calls.every(call => call.method === 'POST' && call.headers.Authorization === 'Bearer owner'));
+  assert.equal(calls[0].body, undefined);
+  assert.deepEqual(JSON.parse(calls[2].body), { question: 'Décris les objets.' });
+  assert.deepEqual(JSON.parse(calls[3].body), { question: 'Que vois-tu ?', cloud_consent: true });
+  assert.equal(client.validQuestion('😀'.repeat(300)), true);
+  await assert.rejects(send({ kind: 'questions', question: '😀'.repeat(301) }), /Invalid question/);
+  assert.equal(calls.length, 4);
+});
+
+test('mobile transcription uploads the explicit native M4A clip as multipart audio', async () => {
+  class NativeFormData {
+    append(key, value) { this.field = key; this.file = value; }
+  }
+  const calls = [];
+  const client = mobileAi(async (_, options) => {
+    calls.push(options);
+    return new Response(JSON.stringify({ session_id: 's', request_id: 'r', text: '', language: 'en', status: 'no_speech' }));
+  }, NativeFormData);
+  const send = uri => client.requestAi('s', 'owner', { kind: 'transcribe', uri }, new AbortController().signal);
+  assert.equal((await send('file:///local/test.m4a')).text, '');
+  assert.equal(calls[0].body.field, 'audio');
+  assert.equal(calls[0].body.file.type, 'audio/mp4');
+  assert.equal(calls[0].body.file.uri, 'file:///local/test.m4a');
+  assert.equal(calls[0].headers['Content-Type'], undefined);
+  await assert.rejects(send('https://example.test/remote.m4a'), /Unsupported recording/);
+  assert.equal(calls.length, 1);
+});
+
+test('mobile AI rejects stale session results and maps only known safe backend details', async () => {
+  const responses = [
+    new Response(JSON.stringify({ session_id: 'other', request_id: 'r', text: 'wrong session', language: 'en' })),
+    new Response('{"detail":"Session ended while OCR was processing"}', { status: 409 }),
+    new Response('{"detail":"private-text"}', { status: 502 }),
+  ];
+  const client = mobileAi(async () => responses.shift());
+  const send = () => client.requestAi('s', 'owner', { kind: 'ocr' }, new AbortController().signal);
+  await assert.rejects(send(), /Invalid AI response/);
+  await assert.rejects(send(), error => error.status === 409 && error.code === 'session_ended');
+  await assert.rejects(send(), error => error.status === 502 && !error.message.includes('private-text'));
+});
+
+test('mobile AI distinguishes timeout from user cancellation and allows a fresh request', async () => {
+  let deadline;
+  let delay;
+  const client = mobileAi(async (_, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', reject, { once: true });
+  }), FormData, { setTimeout(callback, ms) { deadline = callback; delay = ms; }, clearTimeout() {} });
+  const controller = new AbortController();
+  const send = signal => client.requestAi('s', 'owner', { kind: 'visual-questions', question: 'Describe.', cloudConsent: false }, signal);
+  const first = send(controller.signal);
+  assert.equal(delay, 50000);
+  controller.abort();
+  await assert.rejects(first, client.RequestCancelledError);
+  const second = send(new AbortController().signal);
+  deadline();
+  await assert.rejects(second, client.RequestTimeoutError);
+});
+
 test('web HTTP errors redact bodies and supply English/French authentication feedback', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = async () => new Response('private-test-value', { status: 401 });
@@ -212,6 +292,34 @@ test('mobile Start lock prevents duplicate sessions and Stop releases tracks and
   await screen.current.handleMainPress();
   assert.equal(screen.calls.ended, 1); assert.equal(screen.calls.stopped, 1);
   screen.unmount();
+});
+
+test('recognized text uses the response locale and current speech preference, and remote end releases only the matching session', async () => {
+  const screen = mobileScreen();
+  try {
+    await screen.pair();
+    await screen.current.handleMainPress();
+    screen.peer.connectionState = 'connected';
+    screen.peer.onconnectionstatechange();
+    screen.render('English', true);
+    assert.equal(screen.current.ownsActiveCamera('session', 'test-only'), true);
+    assert.equal(screen.current.ownsActiveCamera('session', 'other'), false);
+    screen.current.readRecognizedText('Bonjour', 'fr');
+    assert.deepEqual(screen.calls.speech.at(-1), ['Bonjour', 'french']);
+    const count = screen.calls.speech.length;
+    screen.render('French', false);
+    screen.current.readRecognizedText('Hello', 'en');
+    assert.equal(screen.calls.speech.length, count);
+    screen.current.acknowledgeEndedSession('other', 'test-only', 'Ended');
+    assert.equal(screen.calls.stopped, 0);
+    screen.current.acknowledgeEndedSession('session', 'test-only', 'Ended');
+    screen.render();
+    assert.equal(screen.current.state, 'stopped');
+    assert.equal(screen.current.sessionError, 'Ended');
+    assert.equal(screen.calls.stopped, 1);
+    assert.equal(screen.calls.ended, 0);
+    assert.equal(screen.current.ownsActiveCamera('session', 'test-only'), false);
+  } finally { screen.unmount(); }
 });
 
 test('mobile pairing reports expired approval safely, prevents duplicate taps, and allows retry', async () => {

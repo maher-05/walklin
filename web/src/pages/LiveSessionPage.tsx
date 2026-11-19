@@ -147,6 +147,10 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
       {target && (state === 'failed' || state === 'closed') && <button className="primary-button" onClick={() => setRetry(value => value + 1)}>{french ? 'Réessayer la connexion' : 'Retry connection'}</button>}
       {target && playbackBlocked && <button className="primary-button" onClick={() => { void video.current?.play().catch(() => setPlaybackBlocked(true)); }}>{french ? 'Lire la vidéo' : 'Play video'}</button>}
       <p className="muted-note">{french ? 'Une autorisation ne signifie pas qu’une caméra diffuse. Aucun son du téléphone n’est transmis.' : 'An authorized phone is not necessarily streaming. Phone audio is not transmitted.'}</p>
+      <p className="muted-note">{french
+        ? 'Les commandes et les résultats IA sont disponibles sur le téléphone qui diffuse.'
+        : 'Use the streaming phone to run AI tools and view their results.'}</p>
+      {session ? <p className="muted-note">{french ? 'Langue de la session' : 'Session language'} · {session.language.toUpperCase()}</p> : null}
     </section>
     {token && onOpenLinking ? <section className="content-card"><h3>{french ? 'Autorisation du téléphone' : 'Phone authorization'}</h3><button className="primary-button" onClick={onOpenLinking}>{french ? 'Associer un téléphone' : 'Link your phone'}</button></section> : token ? <DeviceLinking key={token} token={token} french={french} onAuthLost={authLost} /> : <section className="content-card"><h3>{french ? 'Commencer par l’appairage' : 'Pair the browser first'}</h3><p>{french ? 'Ouvrez Vue d’ensemble et utilisez le code à six chiffres du serveur.' : 'Open Dashboard and enter the server’s six-digit pairing code.'}</p></section>}
     </div>

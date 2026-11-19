@@ -132,6 +132,31 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     setAuthenticationNotice(cleanupUnconfirmed ? 'cleanup-unconfirmed' : 'expired');
   }, [audioPlayer, cancelRecording, cleanupWebRTC]);
 
+  function ownsActiveCamera(sessionId: string, token: string) {
+    const owner = sessionRef.current;
+    return mountedRef.current && !operationRef.current && cameraStreamRef.current !== null &&
+      owner?.session.session_id === sessionId && owner.token === token;
+  }
+
+  function acknowledgeEndedSession(sessionId: string, token: string, message: string) {
+    if (!ownsActiveCamera(sessionId, token)) return;
+    generationRef.current += 1;
+    sessionRef.current = null;
+    cleanupWebRTC();
+    void stopSpeaking();
+    audioPlayer.pause();
+    void cancelRecording();
+    setActiveSession(null);
+    setSessionError(message);
+    setState('stopped');
+  }
+
+  function readRecognizedText(text: string, language: string) {
+    if (!preferencesRef.current.voiceFeedbackEnabled || audioRecorder.isRecording ||
+        recordingBusyRef.current || audioPlayer.playing) return;
+    if (language === 'en' || language === 'fr') void speak(text, language === 'fr' ? 'french' : 'english');
+  }
+
   // A ref lock prevents duplicate taps before React renders the disabled state.
   async function handleMainPress() {
     if (operationRef.current || recordingBusyRef.current) return;
@@ -297,6 +322,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   return { state, cameraSwitching, handleSwitchCamera, speechStatus, pairedDevice, authenticationNotice, sessionError, pairingCode, setPairingCode,
     pairingModalVisible, setPairingModalVisible, pairingBusy, handlePairDevice, activeSession, sessionSeconds,
     permission, requestPermission, handleMainPress, invalidateAuthentication, audio,
+    ownsActiveCamera, acknowledgeEndedSession, readRecognizedText,
     cameraStream, isStarting: state === 'starting' || state === 'stopping',
     isActive: state === 'active' || (state === 'error' && activeSession !== null) };
 }

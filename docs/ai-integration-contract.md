@@ -2,6 +2,11 @@
 
 **For Maher — 14 November 2026. Status: requirements awaiting approval.**
 
+Phase 7 uses the five implemented Application Backend routes in commit
+`b8ec5b5`. See [Phase 7 frontend AI integration](./phase7-frontend-ai.md)
+for the current contracts and deployment dependencies. The proposal below
+records the earlier state of the project.
+
 This document distinguishes existing public API contracts from missing AI capabilities. Sections B–D are **PROPOSED — NOT IMPLEMENTED**. They are not an OpenAPI specification, approved JSON schema, endpoint reservation or promise of available AI functionality. No frontend calls those capabilities, and no backend/AI Engine code was changed in this preparation.
 
 ## A. Existing implemented behavior

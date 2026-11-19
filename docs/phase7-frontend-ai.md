@@ -36,6 +36,9 @@ configuration contains worker URLs or credentials.
 
 ## Deployment and device checks
 
+The [Phase 7.5 Samsung runbook](./phase75-samsung-test.md) covers LAN startup
+and the on-device smoke test.
+
 - Maher owns worker startup, tokens, models/weights, Gemini configuration
   and quota, and worker readiness. Follow the repository README for the
   runtime setup. The two legacy backend compatibility cases also need

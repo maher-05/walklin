@@ -1,0 +1,142 @@
+# Walklin Phase 7.5 — Samsung smoke test
+
+Use a trusted Wi-Fi network that allows connections between the test laptop and
+phone. Use a Walklin Android development build with the project's native
+modules. Use the existing build if its native dependencies match this checkout.
+If a build is needed, the `development` profile in `mobile/eas.json` creates an
+installable Android APK. An authorized Expo project member can run
+`npx eas-cli@latest build --platform android --profile development` from
+`mobile`. [Expo development builds](https://docs.expo.dev/develop/development-builds/use-development-builds/).
+
+## Start the laptop services
+
+The [repository setup](../README.md#windows-setup) creates the worker
+environments. PaddleOCR needs readable cached or downloadable
+`PP-OCRv5_mobile_det` and `latin_PP-OCRv5_mobile_rec` models. Put the official
+YOLO26n weights in `ai_engine/models/yolo26n.pt` or set
+`WALKLIN_DETECTION_MODEL_PATH` to an absolute local path. Faster-Whisper needs
+the multilingual `base` checkpoint. To warm its cache, run the following in
+the server PowerShell before starting the workers. Keep the same `HF_HOME`
+in the worker environment.
+
+```powershell
+$env:HF_HOME = Join-Path (Get-Location) 'ai_engine\.venv_stt\hf-cache'
+& .\ai_engine\.venv_stt\Scripts\python.exe -c "from faster_whisper.utils import download_model; download_model('base')"
+```
+
+The default launcher binds the application server to loopback. Use this
+LAN workflow for a phone on a separate device. Run from the repository root
+and set `$lan` to the Wi-Fi adapter IPv4 shown by `ipconfig`. The private
+workers listen only on loopback.
+
+```powershell
+$root = (Get-Location).Path
+$lan = Read-Host 'Laptop Wi-Fi IPv4'
+$env:WALKLIN_MULTIMEDIA_MODE = 'disabled'
+$env:PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT = 'False'
+$env:WALKLIN_AI_ENGINE_URL = 'http://127.0.0.1:8090/v1/ocr'
+$env:WALKLIN_DETECTION_ENGINE_URL = 'http://127.0.0.1:8091/v1/detect'
+$env:WALKLIN_STT_ENGINE_URL = 'http://127.0.0.1:8092/v1/transcribe'
+$workerKey = [byte[]]::new(32)
+$random = [Security.Cryptography.RandomNumberGenerator]::Create()
+try { $random.GetBytes($workerKey) } finally { $random.Dispose() }
+$env:WALKLIN_AI_ENGINE_TOKEN = [Convert]::ToBase64String($workerKey)
+$env:WALKLIN_DETECTION_ENGINE_TOKEN = $env:WALKLIN_AI_ENGINE_TOKEN
+$env:WALKLIN_STT_ENGINE_TOKEN = $env:WALKLIN_AI_ENGINE_TOKEN
+
+function Start-WalklinTestJob($name, $python, $directory, $app, $bind, $port) {
+  $exe = (Resolve-Path -LiteralPath (Join-Path $root $python) -ErrorAction Stop).Path
+  Start-Job -Name $name -ArgumentList $exe, (Join-Path $root $directory), $app, $bind, $port -ScriptBlock {
+    param($exe, $dir, $app, $bind, $port)
+    & $exe -m uvicorn $app --app-dir $dir --host $bind --port $port
+  }
+}
+
+$jobs = @(
+  Start-WalklinTestJob walklin-ocr 'ai_engine\.venv\Scripts\python.exe' ai_engine 'app:app' 127.0.0.1 8090
+  Start-WalklinTestJob walklin-yolo 'ai_engine\.venv_detection\Scripts\python.exe' ai_engine 'detection_worker:app' 127.0.0.1 8091
+  Start-WalklinTestJob walklin-stt 'ai_engine\.venv_stt\Scripts\python.exe' ai_engine 'stt_worker:app' 127.0.0.1 8092
+  Start-WalklinTestJob walklin-api 'backend\.venv\Scripts\python.exe' backend 'app.main:app' $lan 8000
+)
+Invoke-RestMethod "http://${lan}:8000/api/v1/health"
+Receive-Job -Name walklin-api -Keep
+```
+
+On the Phase 7.5 Windows checkout, the existing
+`backend\.venv312\Scripts\python.exe` was used for the backend and PaddleOCR
+in separate processes, and `backend\.venv\Scripts\python.exe` for YOLO.
+Use those interpreter paths in the command above if using the same prepared
+checkout and the dedicated OCR/YOLO environments are still absent. An
+optional worker can be omitted to test the available features. Startup and
+health checks confirm HTTP transport. The first inference loads the model.
+If the first OCR call times out, wait for the worker to finish before retrying.
+
+For Gemini, set `WALKLIN_VLM_PROVIDER=gemini`,
+`WALKLIN_GEMINI_MODEL`, and a server-side `GEMINI_API_KEY` in the backend
+terminal before starting the backend. Install the Gemini SDK from
+`backend/requirements.txt` in the selected backend environment. Use a
+secret manager or a secure prompt. For local inference, start Ollama with an
+image-capable model and set `WALKLIN_VLM_PROVIDER=ollama`,
+`WALKLIN_VLM_MODEL`, and `WALKLIN_VLM_URL` (the local Ollama chat endpoint)
+on the backend. The frontend uses the application API URL.
+The development backend prints the current six-digit pairing code locally.
+Use the newest code because successful pairing rotates it. If the code
+expires before pairing, restart the backend job to generate a new one.
+Restarting invalidates existing in-memory pairing and sessions.
+
+In a second PowerShell window from the repository root, replace the sample
+address with the same laptop Wi-Fi IPv4 and start Metro.
+
+```powershell
+Set-Location mobile
+$env:EXPO_PUBLIC_API_BASE_URL = 'http://192.0.2.10:8000/api/v1'
+npx.cmd --no-install expo start --dev-client --lan
+```
+
+Allow the Application Backend and Metro through the laptop firewall on the
+private network if needed. The workers need no phone-facing firewall rule.
+When testing is over, stop Metro with Ctrl+C and run
+`$jobs | Stop-Job; $jobs | Remove-Job` in the service terminal.
+
+## On the Samsung phone
+
+1. Join the same Wi-Fi as the laptop. In the phone browser open
+   `http://<laptop-ip>:8000/api/v1/health` and check for the JSON health
+   response. Install or open the current Walklin development APK, then scan
+   Metro's QR code and open the link in Walklin.
+2. Tap **Pair your phone**, enter the current six-digit backend code, and pair.
+   In **Settings**, choose **English** and enable voice feedback. Return to
+   **Assistant**, tap **Start assistant**, and allow camera access. Wait for
+   the live preview and active status.
+3. Hold a well-lit printed `WALKLIN 123` sign steady in the rear camera.
+   Under **Camera AI**, tap **Read camera text**. Verify the displayed text
+   and English reading. Point at a blank wall and check the no-text state.
+4. Put a cup or laptop in view. Tap **Detect objects** and check the label
+   and confidence are reachable. Tap **Describe detected objects**.
+   Type `What objects do you see?` and tap **Ask about objects or text**.
+5. If Gemini was set up, type `Describe this scene` and submit once with
+   **Allow Gemini for this request** off. Verify the app asks for consent.
+   Turn it on, tap **Ask the visual model**, and confirm the answer and
+   Gemini indication. Verify the switch resets. Enable consent again and
+   tap **Describe the scene with the visual model**. Use a non-sensitive
+   test scene for these calls. With a configured local provider, leave the
+   consent switch off and verify the local visual answer.
+6. Tap **Open recording tools**, **Start recording**, and allow microphone
+   access. Say “What objects do you see?” then tap **Stop recording**.
+   Close the tools. Tap **Transcribe recording**, verify the transcript,
+   then tap **Use transcript as question**. Edit the draft and tap
+   **Ask about objects or text**. Verify an answer arrives after submission.
+7. Tap **Stop assistant**. Under **Settings**, choose **Français**, then
+   start a new session so the server uses French. Repeat OCR with
+   `ÉCOLE OUVERTE` and record “Décris les objets devant moi.” Verify French
+   reading, transcript, and feedback. Pause or stop local audio playback
+   before checking automatic speech. Disable voice feedback and verify the
+   recognized text still appears silently.
+8. In Samsung **Settings → Accessibility → TalkBack**, enable TalkBack.
+   Return to Walklin, swipe through the AI controls, and double-tap the
+   focused control to activate it. Check focus labels, the Gemini switch,
+   processing and errors, recognized text, and detection confidence.
+9. Start a slower request and tap **Cancel waiting** before it completes.
+   Verify no late result or speech. Repeat while stopping the assistant or
+   sending it to the background. Start a new session and check that the old
+   result does not appear.

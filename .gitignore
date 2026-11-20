@@ -270,3 +270,6 @@ backend/.venv312/
 
 # Local semantic search test images
 /multimedia/tests/semantic_images/
+
+# Local retention cleanup test images
+/multimedia/tests/retention_test_files/

@@ -46,7 +46,9 @@ def _intent(question: str) -> str:
         return "text"
     if any(term in text for term in ("how many", "combien")):
         return "count"
-    if any(term in text for term in ("is there", "do you see", "y a-t-il", "vois-tu")):
+    if any(term in text for term in ("what objects", "what do you see", "describe", "objets")):
+        return "objects"
+    if any(term in text for term in ("is there", "do you see", "can you see", "y a-t-il", "vois-tu")):
         return "presence"
     if any(term in text for term in ("what objects", "describe", "décri", "objets")):
         return "objects"
@@ -105,13 +107,22 @@ async def answer_question(
                     answer = ("Je ne peux compter ou vérifier que les objets détectés pris en charge." if language == "fr" else "I can only count or check supported detected objects.")
                     uncertainty = "unsupported_object"
                 else:
-                    count = sum(1 for item in detections if item.get("label") == label and float(item.get("confidence", 0)) >= 0.5)
+                    matching = [item for item in detections if item.get("label") == label]
+                    count = sum(1 for item in matching if float(item.get("confidence", 0)) >= 0.5)
                     display = FRENCH_LABELS.get(label, label) if language == "fr" else label
                     if intent == "presence":
-                        answer = (f"Oui, je détecte {display}." if count else f"Non, je ne détecte pas {display}.") if language == "fr" else (f"Yes, I detect a {display}." if count else f"No, I do not detect a {display}.")
+                        if count:
+                            answer = f"Oui, je détecte {display}." if language == "fr" else f"Yes, I detect a {display}."
+                            uncertainty = "confirmed_detection"
+                        elif matching:
+                            answer = f"Je vois peut-être {display}, mais la confiance est faible." if language == "fr" else f"I may detect {display}, but the confidence is low."
+                            uncertainty = "low_confidence"
+                        else:
+                            answer = f"Je n'ai pas de preuve suffisante pour confirmer {display}." if language == "fr" else f"I do not have enough evidence to confirm {display}."
+                            uncertainty = "insufficient_evidence"
                     else:
                         answer = (f"Je détecte {count} {display}." if language == "fr" else f"I detect {count} {display}{'' if count == 1 else 's'}.")
-                    uncertainty = "detections"
+                        uncertainty = "detections"
     except asyncio.TimeoutError:
         raise HTTPException(504, "Perception request timed out")
     except AIEngineBusy:

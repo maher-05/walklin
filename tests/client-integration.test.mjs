@@ -61,7 +61,7 @@ test('mobile API never exposes a validation response containing credentials', as
   await assert.rejects(api.pairMobile('123456'), error => error.status === 422 && !error.message.includes('private-test-value'));
 });
 
-test('mobile AI client uploads native audio as multipart and requires explicit visual consent', async () => {
+test('mobile AI client uploads native audio as multipart and forwards per-request visual consent', async () => {
   const calls = [];
   class FileDouble {
     constructor(uri) { this.uri = uri; this.name = uri.split('/').at(-1); this.exists = !uri.includes('missing'); this.size = uri.includes('empty') ? 0 : 42; this.type = 'audio/mp4'; }
@@ -74,28 +74,30 @@ test('mobile AI client uploads native audio as multipart and requires explicit v
     FormData: FormDataDouble,
     fetch: async (url, options) => {
       calls.push({ url, options });
+      const requestBody = typeof options.body === 'string' ? JSON.parse(options.body) : null;
       const body = url.includes('/transcribe')
         ? { request_id: 'r', session_id: 's', text: 'bonjour', language: 'fr', model: 'whisper', processing_ms: 10, status: 'completed' }
-        : { request_id: 'r', session_id: 's', source_frame_captured_at: new Date().toISOString(), answer: 'A real answer', language: 'fr', provider: 'gemini', model: 'model', processing_ms: 10, limitation: null, cloud_used: true };
+        : { request_id: 'r', session_id: 's', source_frame_captured_at: new Date().toISOString(), answer: 'A real answer', language: 'fr', provider: requestBody?.cloud_consent ? 'gemini' : 'local_yolo', model: 'model', processing_ms: 10, limitation: null, cloud_used: requestBody?.cloud_consent === true };
       return { ok: true, status: 200, text: async () => JSON.stringify(body) };
     },
   });
-  await assert.rejects(api.askVisualQuestion('s', 'token', 'Question', false), /consent/);
-  assert.equal(calls.length, 0);
+  const localResult = await api.askVisualQuestion('s', 'token', 'Question', false);
+  assert.equal(localResult.cloud_used, false);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { question: 'Question', cloud_consent: false });
   const transcription = await api.transcribeAudio('s', 'token', 'file:///recording.m4a');
   assert.equal(transcription.language, 'fr');
-  assert.equal(calls[0].options.headers.Authorization, 'Bearer token');
-  assert.equal(calls[0].options.headers['Content-Type'], undefined);
-  const upload = calls[0].options.body.entries[0][1];
+  assert.equal(calls[1].options.headers.Authorization, 'Bearer token');
+  assert.equal(calls[1].options.headers['Content-Type'], undefined);
+  const upload = calls[1].options.body.entries[0][1];
   assert.ok(upload instanceof FileDouble);
-  assert.equal(calls[0].options.body.entries[0][2], 'walklin-recording.m4a');
+  assert.equal(calls[1].options.body.entries[0][2], 'walklin-recording.m4a');
   await assert.rejects(api.transcribeAudio('s', 'token', 'file:///missing.m4a'), /missing or empty/);
   await api.transcribeAudio('s', 'token', 'file:///recording.webm');
-  assert.equal(calls[1].options.body.entries[0][2], 'walklin-recording.webm');
+  assert.equal(calls[2].options.body.entries[0][2], 'walklin-recording.webm');
   await assert.rejects(api.transcribeAudio('s', 'token', 'file:///empty.ogg'), /missing or empty/);
   const answer = await api.askVisualQuestion('s', 'token', 'Question', true);
   assert.equal(answer.provider, 'gemini');
-  assert.deepEqual(JSON.parse(calls[2].options.body), { question: 'Question', cloud_consent: true });
+  assert.deepEqual(JSON.parse(calls[3].options.body), { question: 'Question', cloud_consent: true });
 });
 
 test('web HTTP errors redact bodies and supply English/French authentication feedback', async () => {

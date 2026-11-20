@@ -80,6 +80,15 @@ async def handle_offer(
                     offer.session_id, viewer_id, expected_peer=peer
                 )
 
+    @peer.on("iceconnectionstatechange")
+    async def on_ice_connection_state_change() -> None:
+        logger.info(
+            "%s %s ICE connection: %s",
+            offer.role,
+            offer.session_id,
+            peer.iceConnectionState,
+        )
+
     try:
         if offer.role == "publisher":
             state = stream_manager.register(offer.session_id, peer)
@@ -113,6 +122,13 @@ async def handle_offer(
         await peer.setLocalDescription(answer)
         if peer.localDescription is None:
             raise RuntimeError("Could not create a WebRTC answer.")
+        logger.info(
+            "WebRTC offer accepted role=%s session=%s connection=%s ice=%s",
+            offer.role,
+            offer.session_id,
+            peer.connectionState,
+            peer.iceConnectionState,
+        )
 
         return WebRTCAnswer(
             sdp=peer.localDescription.sdp,

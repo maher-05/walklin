@@ -6,6 +6,7 @@ import { Badge, Button, Card, Heading, Notice, Screen, styles } from '../compone
 import AssistantOrb from '../components/AssistantOrb';
 import CameraPreview from '../components/CameraPreview';
 import LocalTools from '../components/LocalTools';
+import DevAiTestPanel from '../components/DevAiTestPanel';
 import copy from '../constants/copy';
 import colors from '../constants/colors';
 
@@ -38,6 +39,7 @@ export default function DashboardScreen() {
     {a.authenticationNotice && <Notice error text={`${t.pairExpired}${a.authenticationNotice === 'cleanup-unconfirmed' ? ` ${t.cleanupUnknown}` : ''}`} />}
     {a.sessionError && <Notice error text={a.sessionError} />}
     <CameraPreview />
+    {__DEV__ && <DevAiTestPanel />}
     <View style={styles.row}>
       <View style={s.permission}><Text style={styles.body}>{t.camera}</Text><Badge label={a.permission === null ? t.checking : a.permission.granted ? t.allowed : t.required} tone={a.permission?.granted ? 'success' : 'warning'} /></View>
       <View style={s.permission}><Text style={styles.body}>{t.microphone}</Text><Badge label={a.audio.micPermission === null ? t.checking : a.audio.micPermission ? t.allowed : t.required} tone={a.audio.micPermission ? 'success' : 'warning'} /></View>

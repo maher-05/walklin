@@ -21,6 +21,7 @@ _engine_load_ms: float | None = None
 _inference_lock = threading.Lock()
 logger = logging.getLogger(__name__)
 
+
 class OCRRequest(BaseModel):
     image_bgr_base64: str = Field(min_length=1)
     height: int = Field(gt=0); width: int = Field(gt=0)
@@ -35,6 +36,12 @@ def engine():
         _engine_load_ms = round((time.perf_counter() - started) * 1000, 2)
         logger.info("PaddleOCR model loaded in %.2f ms", _engine_load_ms)
     return _engine
+
+
+@app.on_event("startup")
+def warm_engine() -> None:
+    """Load cached OCR models before the worker accepts requests."""
+    engine()
 
 def _text(image: np.ndarray) -> str:
     values = []

@@ -1,5 +1,6 @@
 
 from .connection import get_connection
+from .retention_lock import RETENTION_LOCK_KEY
 
 
 def create_session(session_id):
@@ -32,6 +33,11 @@ def save_frame(session_id, image_path, captured_at,
 
     try:
         with connection.cursor() as cursor:
+            # Coordinate with production retention cleanup.
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock_shared(%s)",
+                (RETENTION_LOCK_KEY,),
+            )
             cursor.execute("""
                 INSERT INTO frames (
                     session_id, image_path, captured_at,
@@ -268,6 +274,11 @@ def save_session_and_frame(session_id, image_path, captured_at,
 
     try:
         with connection.cursor() as cursor:
+            # Coordinate with production retention cleanup.
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock_shared(%s)",
+                (RETENTION_LOCK_KEY,),
+            )
 
             # Create session if it does not exist
             cursor.execute("""

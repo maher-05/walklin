@@ -43,6 +43,13 @@ class MultimediaRuntime:
                 logger.exception("Real multimedia mode is unavailable; integration disabled")
                 stream_manager.set_frame_subscriber(None)
                 return
+            try:
+                from processing.frame_novelty import is_novel_frame
+            except ImportError:
+                # Test doubles and legacy adapters may not expose Stage 9;
+                # preserve real-mode startup while leaving novelty disabled.
+                is_novel_frame = None
+                logger.warning("Stage 9 novelty filter is unavailable; using quality-only persistence")
             logger.info("Real PostgreSQL multimedia integration enabled")
         else:
             if mode != "disabled":
@@ -55,6 +62,8 @@ class MultimediaRuntime:
             repository,
             queue_capacity=queue_capacity,
             worker_count=workers,
+            novelty_evaluator=is_novel_frame if mode == "real" else None,
+            novelty_threshold=self._positive_float("WALKLIN_MULTIMEDIA_NOVELTY_THRESHOLD", 0.06),
         )
         await self.coordinator.start()
         indexing_enabled = os.getenv("WALKLIN_MULTIMEDIA_EMBEDDINGS", "0").strip().lower() in {

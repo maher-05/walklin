@@ -8,6 +8,7 @@ import numpy as np
 
 from storage.image_storage import save_image, BASE_DIR
 from database.database_operations import save_session_and_frame
+from database.retention_lock import frame_write_lock
 
 logger = logging.getLogger(__name__)
 
@@ -51,46 +52,48 @@ def store_frame(session_id, captured_at, processed_image_bgr, blur_score):
 
     logger.debug("Frame storage input validation succeeded session=%s", session_id)
 
-    # 5. Generate a unique filename
-    filename = str(uuid.uuid4()) + ".jpg"
+    # Keep the lock until BOTH the JPEG and PostgreSQL commit are finished.
+    with frame_write_lock():
+        # 5. Generate a unique filename
+        filename = str(uuid.uuid4()) + ".jpg"
 
-    # 6. Save the JPEG
-    image_path = save_image(processed_image_bgr, filename)
+        # 6. Save the JPEG
+        image_path = save_image(processed_image_bgr, filename)
 
-    # This path belongs only to the current request
-    new_file = BASE_DIR / image_path
+        # This path belongs only to the current request
+        new_file = BASE_DIR / image_path
 
-    try:
-        height, width = processed_image_bgr.shape[:2]
+        try:
+            height, width = processed_image_bgr.shape[:2]
 
-        # 7. Insert the frame or retrieve the existing frame
-        frame_id, saved_path, is_new = save_session_and_frame(
-            session_id=session_id,
-            image_path=image_path,
-            captured_at=captured_at,
-            image_width=width,
-            image_height=height,
-            blur_score=float(blur_score),
-            is_good=True
-        )
+            # 7. Insert the frame or retrieve the existing frame
+            frame_id, saved_path, is_new = save_session_and_frame(
+                session_id=session_id,
+                image_path=image_path,
+                captured_at=captured_at,
+                image_width=width,
+                image_height=height,
+                blur_score=float(blur_score),
+                is_good=True
+            )
 
-    except Exception:
-        # Database failed: remove only this request's JPEG
-        new_file.unlink(missing_ok=True)
-        raise
+        except Exception:
+            # Database failed: remove only this request's JPEG
+            new_file.unlink(missing_ok=True)
+            raise
 
-    if not is_new:
-        # Duplicate frame: remove only the extra JPEG
-        new_file.unlink(missing_ok=True)
+        if not is_new:
+            # Duplicate frame: remove only the extra JPEG
+            new_file.unlink(missing_ok=True)
 
-        logger.debug(
-            "Duplicate frame reused session=%s frame_id=%s",
-            session_id,
-            frame_id,
-        )
+            logger.debug(
+                "Duplicate frame reused session=%s frame_id=%s",
+                session_id,
+                frame_id,
+            )
 
-    else:
-        logger.debug("New frame stored session=%s frame_id=%s", session_id, frame_id)
+        else:
+            logger.debug("New frame stored session=%s frame_id=%s", session_id, frame_id)
 
-    # Always return the path stored in PostgreSQL
-    return frame_id, saved_path.replace("\\", "/")
+        # Always return the path stored in PostgreSQL
+        return frame_id, saved_path.replace("\\", "/")

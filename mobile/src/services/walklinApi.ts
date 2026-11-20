@@ -45,6 +45,51 @@ export type VisualQuestionResponse = {
   processing_ms: number;
   limitation: string | null;
   cloud_used: boolean;
+  fallback_used?: boolean;
+  fallback_reason?: string | null;
+  detections?: Detection[];
+  ocr_text?: string | null;
+  uncertainty?: string;
+};
+
+export type OCRResponse = {
+  request_id: string;
+  session_id: string;
+  source_frame_captured_at: string;
+  text: string;
+  language: string;
+  processing_ms: number;
+  status: string;
+};
+
+export type Detection = {
+  label: string;
+  confidence: number;
+  bbox_xyxy: number[];
+};
+
+export type ObjectsResponse = {
+  request_id: string;
+  session_id: string;
+  source_frame_captured_at: string;
+  model: string;
+  image_width: number;
+  image_height: number;
+  detections: Detection[];
+  processing_ms: number;
+};
+
+export type GroundedQuestionResponse = {
+  request_id: string;
+  session_id: string;
+  source_frame_captured_at: string;
+  answer: string;
+  language: string;
+  capability: string;
+  uncertainty: string;
+  detections: Detection[];
+  ocr_text: string | null;
+  processing_ms: number;
 };
 
 // Resolve lazily so a missing setting is shown as an actionable request error.
@@ -181,10 +226,9 @@ export async function askVisualQuestion(
 ): Promise<VisualQuestionResponse> {
   const trimmed = question.trim();
   if (!trimmed) throw new Error('Enter a question before asking Walklin.');
-  if (!cloudConsent) throw new Error('Cloud consent is required before sending an image to Gemini.');
   const result = await apiRequest<VisualQuestionResponse>(
     `/sessions/${encodeURIComponent(sessionId)}/visual-questions`,
-    { method: 'POST', body: JSON.stringify({ question: trimmed, cloud_consent: true }), signal },
+    { method: 'POST', body: JSON.stringify({ question: trimmed, cloud_consent: cloudConsent }), signal },
     token,
     90000
   );
@@ -192,6 +236,48 @@ export async function askVisualQuestion(
     throw new Error('The visual provider returned no answer.');
   }
   return result;
+}
+
+export async function runOcr(
+  sessionId: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<OCRResponse> {
+  return apiRequest<OCRResponse>(
+    `/sessions/${encodeURIComponent(sessionId)}/ocr`,
+    { method: 'POST', signal },
+    token,
+    30000,
+  );
+}
+
+export async function detectObjects(
+  sessionId: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<ObjectsResponse> {
+  return apiRequest<ObjectsResponse>(
+    `/sessions/${encodeURIComponent(sessionId)}/objects`,
+    { method: 'POST', signal },
+    token,
+    30000,
+  );
+}
+
+export async function askGroundedQuestion(
+  sessionId: string,
+  token: string,
+  question: string,
+  signal?: AbortSignal,
+): Promise<GroundedQuestionResponse> {
+  const trimmed = question.trim();
+  if (!trimmed) throw new Error('Enter a question before asking Walklin.');
+  return apiRequest<GroundedQuestionResponse>(
+    `/sessions/${encodeURIComponent(sessionId)}/questions`,
+    { method: 'POST', body: JSON.stringify({ question: trimmed }), signal },
+    token,
+    30000,
+  );
 }
 
 export async function checkBackend(signal?: AbortSignal): Promise<{

@@ -34,6 +34,7 @@ class MultimediaStats:
     dropped: int = 0
     cancelled: int = 0
     duplicates: int = 0
+    novelty_rejected: int = 0
     session_ended: int = 0
 
 
@@ -48,11 +49,15 @@ class MultimediaCoordinator:
         worker_count: int = 1,
         dedupe_capacity: int = 1024,
         on_frame_stored: Callable[[StoredFrame], None] | None = None,
+        novelty_evaluator: Callable[..., tuple[bool, float]] | None = None,
+        novelty_threshold: float = 0.06,
     ) -> None:
         if queue_capacity < 1 or worker_count < 1 or dedupe_capacity < 1:
             raise ValueError(
                 "Queue capacity, worker count, and dedupe capacity must be positive."
             )
+        if novelty_evaluator is not None and not 0 <= novelty_threshold <= 1:
+            raise ValueError("Novelty threshold must be between 0 and 1.")
         self.repository = repository
         self.queue: asyncio.Queue[FrameCandidate] = asyncio.Queue(queue_capacity)
         self.worker_count = worker_count
@@ -74,6 +79,9 @@ class MultimediaCoordinator:
         self._generation_counter = 0
         self._repository_failure_counts: dict[str, int] = {}
         self._warning_counts: dict[str, int] = {}
+        self._novelty_evaluator = novelty_evaluator
+        self._novelty_threshold = float(novelty_threshold)
+        self._last_stored_images: OrderedDict[str, np.ndarray] = OrderedDict()
 
     def set_frame_stored_callback(
         self, callback: Callable[[StoredFrame], None] | None
@@ -101,6 +109,7 @@ class MultimediaCoordinator:
         while len(self._session_generations) > self.dedupe_capacity:
             self._session_generations.popitem(last=False)
         self._forget_session_associations(session_id)
+        self._last_stored_images.pop(session_id, None)
         self._seen_keys = OrderedDict(
             (key, value)
             for key, value in self._seen_keys.items()
@@ -220,6 +229,7 @@ class MultimediaCoordinator:
                 return
             self._remember_closed_session(session_id)
             self._increment(session_id, "session_ended")
+            self._last_stored_images.pop(session_id, None)
             self._log_session_summary(session_id)
 
     async def shutdown(self) -> None:
@@ -244,6 +254,7 @@ class MultimediaCoordinator:
         if self._workers:
             await asyncio.gather(*self._workers, return_exceptions=True)
         self._workers.clear()
+        self._last_stored_images.clear()
 
     def statistics(self) -> dict[str, int]:
         values = asdict(self._stats)
@@ -285,6 +296,24 @@ class MultimediaCoordinator:
                         self._increment(candidate.session_id, "dropped")
                         self._set_association(candidate, "dropped")
                         continue
+                    if self._novelty_evaluator is not None:
+                        previous = self._last_stored_images.get(candidate.session_id)
+                        is_novel, novelty_score = await asyncio.to_thread(
+                            self._novelty_evaluator,
+                            evaluation.processed_image_bgr,
+                            previous,
+                            self._novelty_threshold,
+                        )
+                        if not is_novel:
+                            self._increment(candidate.session_id, "rejected")
+                            self._increment(candidate.session_id, "novelty_rejected")
+                            self._set_association(candidate, "rejected")
+                            logger.debug(
+                                "Rejected non-novel multimedia frame session=%s score=%.4f",
+                                candidate.session_id,
+                                novelty_score,
+                            )
+                            continue
                     stored = await asyncio.to_thread(self.repository.store_frame, evaluation)
                     if (
                         stored.session_id != candidate.session_id
@@ -300,6 +329,13 @@ class MultimediaCoordinator:
                         height=stored.height,
                     )
                     self._increment(candidate.session_id, "stored")
+                    if self._novelty_evaluator is not None:
+                        self._last_stored_images[candidate.session_id] = (
+                            evaluation.processed_image_bgr.copy()
+                        )
+                        self._last_stored_images.move_to_end(candidate.session_id)
+                        while len(self._last_stored_images) > self.dedupe_capacity:
+                            self._last_stored_images.popitem(last=False)
                     self._set_association(candidate, "stored", source)
                     callback = self._on_frame_stored
                     if callback is not None:

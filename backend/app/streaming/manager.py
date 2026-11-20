@@ -66,6 +66,7 @@ class StreamState:
     frames_sampled: int = 0
     latest_frame_at: datetime | None = None
     last_sample_time: float = 0.0
+    last_rtp_stats_time: float = 0.0
 
     samples: deque[SampledFrame] = field(
         default_factory=lambda: deque(maxlen=5)
@@ -122,6 +123,21 @@ class StreamManager:
             return
 
         state.source_track = track
+        logger.info(
+            "Publisher video track attached session=%s kind=%s track_id=%s",
+            state.session_id,
+            track.kind,
+            getattr(track, "id", "unknown"),
+        )
+        receivers = state.peer.getReceivers()
+        transceivers = state.peer.getTransceivers()
+        logger.info(
+            "Publisher video transport session=%s receivers=%s video_receivers=%s transceivers=%s",
+            state.session_id,
+            len(receivers),
+            sum(receiver.track.kind == "video" for receiver in receivers),
+            len(transceivers),
+        )
 
         sample_track = state.relay.subscribe(
             track,
@@ -273,6 +289,23 @@ class StreamManager:
 
                 state.frames_received += 1
                 state.latest_frame_at = captured_at
+                if time.monotonic() - state.last_rtp_stats_time >= 5.0:
+                    state.last_rtp_stats_time = time.monotonic()
+                    asyncio.create_task(self._log_inbound_rtp_stats(state))
+                if state.frames_received == 1:
+                    logger.info(
+                        "First video frame received session=%s width=%s height=%s",
+                        state.session_id,
+                        frame.width,
+                        frame.height,
+                    )
+                elif state.frames_received % 30 == 0:
+                    logger.debug(
+                        "Video frames received session=%s received=%s sampled=%s",
+                        state.session_id,
+                        state.frames_received,
+                        state.frames_sampled,
+                    )
 
                 now = time.monotonic()
 
@@ -303,6 +336,13 @@ class StreamManager:
                 state.samples.append(sample)
 
                 state.frames_sampled += 1
+                if state.frames_sampled == 1:
+                    logger.info(
+                        "First video frame sampled session=%s width=%s height=%s",
+                        state.session_id,
+                        width,
+                        height,
+                    )
 
                 # This must never await image processing or persistence.
                 subscriber = self._frame_subscriber
@@ -335,6 +375,49 @@ class StreamManager:
             await self.close(
                 state.session_id,
                 expected_peer=state.peer,
+            )
+
+    async def _log_inbound_rtp_stats(self, state: StreamState) -> None:
+        """Log sparse receiver counters without affecting frame processing."""
+        try:
+            receivers = [
+                receiver for receiver in state.peer.getReceivers()
+                if receiver.track.kind == "video"
+            ]
+            if not receivers:
+                logger.warning(
+                    "No video receiver available session=%s",
+                    state.session_id,
+                )
+                return
+            reports = []
+            for receiver in receivers:
+                stats = await receiver.getStats()
+                reports.extend(stats.values())
+            inbound = [
+                report for report in reports
+                if getattr(report, "type", None) == "inbound-rtp"
+                and getattr(report, "kind", getattr(report, "mediaType", None)) == "video"
+            ]
+            if not inbound:
+                logger.warning(
+                    "No inbound video RTP report session=%s report_types=%s",
+                    state.session_id,
+                    sorted({getattr(report, "type", "unknown") for report in reports}),
+                )
+                return
+            for report in inbound:
+                logger.debug(
+                    "Inbound video RTP session=%s packetsReceived=%s bytesReceived=%s framesDecoded=%s",
+                    state.session_id,
+                    getattr(report, "packetsReceived", None),
+                    getattr(report, "bytesReceived", None),
+                    getattr(report, "framesDecoded", None),
+                )
+        except Exception:
+            logger.exception(
+                "Inbound video RTP diagnostics failed session=%s",
+                state.session_id,
             )
 
     def get_stats(self, session_id: str) -> dict:

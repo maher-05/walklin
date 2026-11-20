@@ -3,6 +3,7 @@ uvicorn[standard]>=0.29,<1.0
 numpy>=1.26,<3.0
 paddlepaddle==3.3.0
 paddleocr==3.3.2
+setuptools>=77.0.3
 # Run detection_worker.py in its isolated environment when PaddleOCR and
 # Ultralytics cannot safely share a Windows process.
 # torch==2.15.0

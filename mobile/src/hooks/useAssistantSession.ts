@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
 import { useCameraPermissions } from 'expo-camera';
 import type { MediaStream, RTCPeerConnection } from 'react-native-webrtc';
-import { ApiError, checkBackend, pairMobile, createSession, endSession, transcribeAudio, askVisualQuestion, type PairedDevice, type WalklinSession, type TranscriptionResponse, type VisualQuestionResponse } from '../services/walklinApi';
-import { switchCamera, captureCamera, createPublisherConnection, negotiatePublisher } from '../services/webrtcService';
+import { ApiError, checkBackend, pairMobile, createSession, endSession, transcribeAudio, askVisualQuestion, runOcr, detectObjects, askGroundedQuestion, type PairedDevice, type WalklinSession, type TranscriptionResponse, type VisualQuestionResponse, type OCRResponse, type ObjectsResponse, type GroundedQuestionResponse } from '../services/walklinApi';
+import { switchCamera, captureCamera, createPublisherConnection, installPublisherDiagnostics, negotiatePublisher } from '../services/webrtcService';
 import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../services/speechService';
 import { errorFeedback } from '../services/errorFeedback';
 import copy from '../constants/copy';
@@ -30,6 +30,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  const publisherDiagnosticsRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
   const operationRef = useRef(false);
   const generationRef = useRef(0);
@@ -106,6 +107,8 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const cleanupWebRTC = useCallback(() => {
     if (connectionTimerRef.current) clearTimeout(connectionTimerRef.current);
     connectionTimerRef.current = null;
+    publisherDiagnosticsRef.current?.();
+    publisherDiagnosticsRef.current = null;
     // Stop every camera or microphone track.
     if (cameraStreamRef.current) {
       cameraStreamRef.current.getTracks().forEach((track) => {
@@ -145,7 +148,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     setAuthenticationNotice(cleanupUnconfirmed ? 'cleanup-unconfirmed' : 'expired');
   }, [audioPlayer, cancelRecording, cleanupWebRTC]);
 
-  const transcribeCurrentRecording = useCallback(async (uri: string) => {
+  const transcribeCurrentRecording = useCallback(async (uri: string, requestSignal?: AbortSignal) => {
     const currentSession = sessionRef.current;
     if (!currentSession || currentSession.session.status !== 'active') {
       throw new Error('Start an active assistant session before transcribing.');
@@ -156,7 +159,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     aiAbortRef.current = controller;
     setTranscribing(true); setTranscriptionError(null);
     try {
-      const result = await transcribeAudio(currentSession.session.session_id, currentSession.token, uri, controller.signal);
+      const result = await transcribeAudio(currentSession.session.session_id, currentSession.token, uri, requestSignal ?? controller.signal);
       if (requestId !== aiRequestRef.current || sessionRef.current !== currentSession || !mountedRef.current) return null;
       setTranscriptionText(result.text); setTranscriptionLanguage(result.language); setTranscriptionMeta(result);
       return result;
@@ -172,17 +175,16 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     }
   }, []);
 
-  const submitVisualQuestion = useCallback(async (question: string, cloudConsent: boolean) => {
+  const submitVisualQuestion = useCallback(async (question: string, cloudConsent: boolean, requestSignal?: AbortSignal) => {
     const currentSession = sessionRef.current;
     if (!currentSession || currentSession.session.status !== 'active') throw new Error('Start an active assistant session first.');
-    if (!cloudConsent) throw new Error('Cloud consent is required before sending the camera image to Gemini.');
     const requestId = ++aiRequestRef.current;
     aiAbortRef.current?.abort();
     const controller = new AbortController();
     aiAbortRef.current = controller;
     setAskingVisualQuestion(true); setVisualError(null); setVisualAnswer(null);
     try {
-      const result = await askVisualQuestion(currentSession.session.session_id, currentSession.token, question, cloudConsent, controller.signal);
+      const result = await askVisualQuestion(currentSession.session.session_id, currentSession.token, question, cloudConsent, requestSignal ?? controller.signal);
       if (requestId !== aiRequestRef.current || sessionRef.current !== currentSession || !mountedRef.current) return null;
       setVisualAnswer(result); return result;
     } catch (error) {
@@ -196,6 +198,19 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       if (aiAbortRef.current === controller) aiAbortRef.current = null;
     }
   }, []);
+
+  // Development-only AI probes reuse the already authenticated mobile session.
+  // They never create a publisher, session, or alternate authentication path.
+  const devSessionRequest = useCallback(async <T,>(request: (sessionId: string, token: string, signal?: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> => {
+    const currentSession = sessionRef.current;
+    if (!currentSession || currentSession.session.status !== 'active') {
+      throw new Error('Start an active assistant session before running a development AI test.');
+    }
+    return request(currentSession.session.session_id, currentSession.token, signal);
+  }, []);
+  const runDevOcr = useCallback((signal?: AbortSignal): Promise<OCRResponse> => devSessionRequest(runOcr, signal), [devSessionRequest]);
+  const runDevObjects = useCallback((signal?: AbortSignal): Promise<ObjectsResponse> => devSessionRequest(detectObjects, signal), [devSessionRequest]);
+  const runDevQuestion = useCallback((question: string, signal?: AbortSignal): Promise<GroundedQuestionResponse> => devSessionRequest((sessionId, token, requestSignal) => askGroundedQuestion(sessionId, token, question, requestSignal), signal), [devSessionRequest]);
 
   const cancelAiRequests = useCallback(() => {
     aiRequestRef.current += 1;
@@ -272,6 +287,9 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       const peer = await createPublisherConnection(stream);
       if (!current()) { peer.close(); return; }
       peerConnectionRef.current = peer;
+      // Keep test doubles and older development builds compatible when the
+      // optional diagnostics export is not present.
+      publisherDiagnosticsRef.current = installPublisherDiagnostics?.(peer, stream) ?? null;
       let announced = false;
       const fail = () => {
         if (!current() || peerConnectionRef.current !== peer) return;
@@ -358,7 +376,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       subscription.remove();
       stopLocal();
     };
-  }, [audioPlayer, audioRecorder, cancelRecording, cleanupWebRTC, invalidateAuthentication]);
+  }, [audioPlayer, cancelRecording, cleanupWebRTC, invalidateAuthentication]);
 
   const [sessionClock, setSessionClock] = useState(() => Date.now());
   useEffect(() => {
@@ -381,6 +399,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     permission, requestPermission, handleMainPress, invalidateAuthentication, audio,
     transcriptionText, setTranscriptionText, transcriptionLanguage, transcriptionMeta, transcribing, transcriptionError, transcribeCurrentRecording,
     visualAnswer, askingVisualQuestion, visualError, submitVisualQuestion, cancelAiRequests,
+    runDevOcr, runDevObjects, runDevQuestion,
     cameraStream, isStarting: state === 'starting' || state === 'stopping',
     isActive: state === 'active' || (state === 'error' && activeSession !== null) };
 }

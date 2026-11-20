@@ -164,14 +164,40 @@ function Resolve-PhoneLanIp([string]$Requested) {
         }
         return $parsed.IPAddressToString
     }
-    $candidates = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue |
-        Where-Object { $_.IPv4DefaultGateway -and $_.IPv4Address } |
-        ForEach-Object { $_.IPv4Address.IPAddress } |
-        Where-Object { $_ -and $_ -notlike "127.*" -and $_ -notlike "169.254.*" } |
-        Select-Object -Unique)
-    if ($candidates.Count -eq 0) { Fail "Phone mode could not find an active LAN IPv4 address. Pass -LanIp <address> explicitly." }
-    if ($candidates.Count -gt 1) { Fail "Phone mode found multiple active LAN IPv4 addresses: $($candidates -join ', '). Pass -LanIp <address> explicitly." }
-    $candidates[0]
+    $virtualPattern = '(?i)(vmware|virtualbox|vbox|wsl|hyper-v|hyperv|docker|loopback|tailscale|zerotier|parallels|wireguard)'
+    $records = @(
+        Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPv4DefaultGateway -and $_.IPv4Address } |
+            ForEach-Object {
+                $alias = [string]$_.InterfaceAlias
+                $addresses = @($_.IPv4Address | ForEach-Object { $_.IPAddress })
+                $isVirtual = $alias -match $virtualPattern
+                $isPreferred = $alias -match '(?i)(wi-?fi|wireless|ethernet)'
+                foreach ($address in $addresses) {
+                    if ($address -and $address -notlike '127.*' -and $address -notlike '169.254.*') {
+                        [pscustomobject]@{
+                            Address = [string]$address
+                            Alias = $alias
+                            Score = if ($isVirtual) { 0 } elseif ($isPreferred) { 2 } else { 1 }
+                        }
+                    }
+                }
+            } |
+            Group-Object Address |
+            ForEach-Object {
+                $best = $_.Group | Sort-Object Score -Descending | Select-Object -First 1
+                $best
+            }
+    )
+    if ($records.Count -eq 0) { Fail "Phone mode could not find an active physical LAN IPv4 address. Pass -LanIp <address> explicitly." }
+    $physical = @($records | Where-Object { $_.Score -gt 0 })
+    if ($physical.Count -eq 0) { Fail "Phone mode found only virtual or tunneled adapters ($($records.Alias -join ', ')). Pass -LanIp <address> explicitly." }
+    $bestScore = ($physical | Measure-Object Score -Maximum).Maximum
+    $best = @($physical | Where-Object { $_.Score -eq $bestScore })
+    if ($best.Count -gt 1) {
+        Fail "Phone mode found multiple active physical LAN IPv4 addresses: $(($best | ForEach-Object { "$($_.Address) [$($_.Alias)]" }) -join ', '). Pass -LanIp <address> explicitly."
+    }
+    $best[0].Address
 }
 function Resolve-YoloPython {
     $preferred = Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe"

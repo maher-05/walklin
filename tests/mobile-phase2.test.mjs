@@ -37,8 +37,10 @@ const ui = load('components/ui.tsx', {
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' }, '../constants/theme': theme,
 });
 
-test('camera AI fences cancelled results and sends a transcript as a question only on a separate tap', async () => {
+test('camera AI fences cancelled results, sends questions on a separate tap, and distinguishes 504 from 401', async () => {
   const requests = [], spoken = [], listeners = new Set();
+  const api = load('services/walklinApi.ts', { './apiConfig': {} });
+  let authLoss = 0;
   const state = {
     preferences: { language: 'English' },
     assistant: {
@@ -46,6 +48,7 @@ test('camera AI fences cancelled results and sends a transcript as a question on
       activeSession: { session_id: 's', device_id: 'phone', language: 'en' },
       pairedDevice: { device_id: 'phone', access_token: 'owner' },
       ownsActiveCamera: () => true,
+      invalidateAuthentication: () => { authLoss++; },
       readRecognizedText: (...args) => spoken.push(args),
       audio: { recordingUri: 'file:///clip.m4a', recorderState: {}, recordingBusy: false },
     },
@@ -58,11 +61,11 @@ test('camera AI fences cancelled results and sends a transcript as a question on
     '../constants/aiCopy': load('constants/aiCopy.ts'),
     '../state/AssistantProvider': { useWalklin: () => state },
     '../services/aiApi': {
-      requestAi: (_, __, action, signal) => new Promise(resolve => requests.push({ action, signal, resolve })),
+      requestAi: (_, __, action, signal) => new Promise((resolve, reject) => requests.push({ action, signal, resolve, reject })),
       validQuestion: value => !!value.trim(),
       recordingFile: () => ({}),
     },
-    '../services/walklinApi': {},
+    '../services/walklinApi': api,
     './ui': ui,
   }, [{ openRecorder() {} }], {}, tree => {
     const session = tree.props.children[1];
@@ -111,6 +114,19 @@ test('camera AI fences cancelled results and sends a transcript as a question on
     await screen.flush();
     tap('Describe the scene with the visual model');
     assert.equal(requests[5].action.cloudConsent, false);
+    requests[5].resolve({ kind: 'visual-questions', text: 'A cup.', language: 'en' });
+    await screen.flush();
+    tap('Detect objects');
+    requests[6].reject(new api.ApiError(504));
+    await screen.flush();
+    assert.equal(authLoss, 0);
+    assert.equal(requests.length, 7);
+    assert.ok(find(screen.current, 'The request timed out. The server may still be processing.', 'text'));
+    tap('Retry request');
+    assert.equal(requests[7].action.kind, 'objects');
+    requests[7].reject(new api.ApiError(401));
+    await screen.flush();
+    assert.equal(authLoss, 1);
   } finally { screen.unmount(); }
 });
 

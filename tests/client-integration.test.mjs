@@ -57,6 +57,31 @@ test('mobile API never exposes a validation response containing credentials', as
   await assert.rejects(api.pairMobile('123456'), error => error.status === 422 && !error.message.includes('private-test-value'));
 });
 
+test('pairing exchange recognizes only allowlisted rejection details without sending a bearer token', async () => {
+  let detail;
+  const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
+    fetch: async (_, options) => {
+      assert.equal(options.headers.Authorization, undefined);
+      return new Response(JSON.stringify({ detail }), { status: 401 });
+    },
+  });
+  const feedback = loadMobile('services/errorFeedback.ts', { './walklinApi': api });
+  for (const [reply, code, message] of [
+    ['Pairing code expired. Restart the server to generate a new code.', 'pairing_code_expired', /Restart the Walklin backend/],
+    ['Invalid pairing code.', 'pairing_code_invalid', /latest six-digit code/],
+    ['Private diagnostic containing 123456', undefined, /latest six-digit code/],
+  ]) {
+    detail = reply;
+    await assert.rejects(api.pairMobile('123456'), error => {
+      assert.equal(error.status, 401);
+      assert.equal(error.code, code);
+      assert.doesNotMatch(error.message, /123456/);
+      assert.match(feedback.pairingErrorFeedback(error, 'English'), message);
+      return true;
+    });
+  }
+});
+
 function mobileAi(fetch, FormData = globalThis.FormData, timers = {}) {
   const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, { fetch, FormData, ...timers });
   const ai = loadMobile('services/aiApi.ts', { './walklinApi': api }, { FormData });
@@ -362,7 +387,7 @@ test('mobile Stop closes camera AI eligibility before waiting for native audio c
   } finally { screen.unmount(); }
 });
 
-test('mobile pairing reports expired approval safely, prevents duplicate taps, and allows retry', async () => {
+test('mobile pairing clears a rejected code, prevents duplicate taps, and accepts a fresh code', async () => {
   let rejectPair, attempts = 0;
   const screen = mobileScreen({
     pairMobile: async () => {
@@ -378,11 +403,17 @@ test('mobile pairing reports expired approval safely, prevents duplicate taps, a
     const duplicate = screen.current.handlePairDevice();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(screen.calls.paired, 1);
-    rejectPair(new ApiError(400, 'expired')); await Promise.all([first, duplicate]); screen.render();
-    assert.equal(screen.current.sessionError, 'Invalid or expired approval code.');
+    rejectPair(new ApiError(401, 'pairing_code_invalid')); await Promise.all([first, duplicate]); screen.render();
+    assert.match(screen.current.sessionError, /latest six-digit code/);
+    assert.equal(screen.current.pairingCode, '');
+    assert.equal(screen.current.authenticationNotice, null);
     assert.equal(screen.current.pairedDevice, null);
+    await screen.current.handlePairDevice();
+    assert.equal(screen.calls.paired, 1);
+    screen.current.setPairingCode('654321'); screen.render();
     await screen.current.handlePairDevice(); screen.render();
     assert.equal(screen.current.pairedDevice.device_id, 'device');
+    assert.equal(screen.current.sessionError, null);
     assert.equal(screen.calls.paired, 2);
   } finally { screen.unmount(); }
 });

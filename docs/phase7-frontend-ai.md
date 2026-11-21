@@ -10,7 +10,7 @@ transcription requires an active session but does not use a camera frame.
 | --- | --- | --- | --- |
 | `/ocr` | No body | Recognized text or empty state, with local Expo Speech in the response language when enabled | Private PaddleOCR worker, Latin OCR models and shared engine token |
 | `/objects` | No body | Accessible label and model-confidence list, or empty state | Private YOLO worker, model weights and shared engine token |
-| `/questions` | JSON `question`, 1–300 characters | Grounded answer about text or supported objects, including deterministic object descriptions | OCR or YOLO, depending on the question |
+| `/questions` | JSON `question`, 1–300 characters | Grounded answer about text or supported objects, including general English/French object-list prompts and deterministic object descriptions | OCR or YOLO, depending on the question |
 | `/visual-questions` | JSON `question` and per-request `cloud_consent` | Visual answer or scene description with image-only limitations | Configured local visual provider/model, or Gemini SDK, key, model and explicit per-request consent |
 | `/transcribe` | Multipart `audio`, native M4A sent as `audio/mp4` | Transcript or no-speech state. Copy into the question field, edit, and submit separately | Private Faster-Whisper worker, decodable audio, model and shared engine token |
 
@@ -22,6 +22,9 @@ visual inference and 60 seconds for transcription, including upload.
 Cancellation stops the client from waiting. Retries are explicit. Visual
 requests resubmit through their action buttons so Gemini consent is
 collected again. Session language is fixed when the phone starts the session.
+Faster-Whisper receives that language as its transcription input language.
+Record speech in the matching language and stop and restart the session to
+apply a preference change.
 The UI keeps English and French wording, and labels without a known French
 equivalent retain the model's label.
 Automatic OCR speech is transient and leaves the local speech replay buffer
@@ -39,14 +42,7 @@ configuration contains worker URLs or credentials.
 The [Phase 7.5 Samsung runbook](./phase75-samsung-test.md) covers LAN startup
 and the on-device smoke test.
 
-- Maher owns worker startup, tokens, models/weights, Gemini configuration
-  and quota, and worker readiness. Follow the repository README for the
-  runtime setup. The two legacy backend compatibility cases also need
-  dashboard-link approval fixtures.
-- Verify Samsung/Android WebRTC sample freshness and image quality, native
-  multipart M4A decode, actual English and French voice output, TalkBack
-  announcements, and stopping or backgrounding during requests.
-- Verify the configured real providers with representative English and
-  French images, questions and recordings. Backend tests can mock the
-  worker boundary. Optional database-backed streaming uses its separate
-  PostgreSQL integration environment.
+The runbook also records the physical results, the remaining device checks,
+and Gemini configuration. Compatibility tests exercise phone approval
+before dashboard access. Optional database-backed streaming uses its
+separate PostgreSQL integration environment.

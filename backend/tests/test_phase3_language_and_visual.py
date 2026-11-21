@@ -1,14 +1,108 @@
 from __future__ import annotations
 
 import importlib
+import io
+import json
 import types
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import cv2
 import numpy as np
 import pytest
+from fastapi.testclient import TestClient
 
-from app.ai_engine import visual_client
+from app.ai_engine import speech_client, visual_client
 from app.ai_engine.client import AIEngineAuthFailure, AIEngineInvalidModel, AIEngineRateLimited
+from app.api import questions, visual_questions
+from app.streaming.manager import stream_manager
+from tests.conftest import pair_client
+
+
+def _session(client: TestClient, language: str) -> tuple[dict[str, str], str]:
+    headers, device = pair_client(client, "mobile", "test-phone")
+    started = client.post("/api/v1/sessions", headers=headers, json={"device_id": device, "language": language})
+    assert started.status_code == 201
+    return headers, f"/api/v1/sessions/{started.json()['session_id']}"
+
+
+def _sample_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stream_manager, "get_samples", lambda _: [
+        types.SimpleNamespace(captured_at=datetime.now(timezone.utc), image_bgr=np.zeros((8, 8, 3), dtype=np.uint8))
+    ])
+
+
+@pytest.mark.parametrize(("language", "question", "answer"), [
+    ("en", "What objects do you see?", "I can detect: cup."),
+    ("en", "  WHAT   DO YOU SEE ? ", "I can detect: cup."),
+    ("en", "What can you see?", "I can detect: cup."),
+    ("fr", "Quels objets voyez-vous ?", "Je peux détecter : tasse."),
+    ("fr", "Que vois-tu ?", "Je peux détecter : tasse."),
+    ("fr", "Qu’est-ce que vous voyez ?", "Je peux détecter : tasse."),
+])
+def test_general_questions_list_only_confident_detections(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, language: str, question: str, answer: str
+) -> None:
+    headers, path = _session(client, language)
+    _sample_frame(monkeypatch)
+    detector = AsyncMock(return_value={"detections": [
+        {"label": "cup", "confidence": 0.8}, {"label": "chair", "confidence": 0.3},
+    ]})
+    monkeypatch.setattr(questions.detection_flight_gate, "run", detector)
+    response = client.post(f"{path}/questions", json={"question": question}, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["answer"] == answer
+    assert response.json()["capability"] == "object_detection"
+    detector.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("question", "intent"), [
+    ("Do you see a cup?", "presence"),
+    ("Combien de tasses vois-tu ?", "count"),
+    ("Can you read the text?", "text"),
+    ("How far away is the chair?", "unsupported"),
+])
+def test_specific_questions_keep_existing_intent(question: str, intent: str) -> None:
+    assert questions._intent(question) == intent
+
+
+def test_visual_consent_and_missing_provider(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers, path = _session(client, "en")
+    monkeypatch.setenv("WALKLIN_VLM_PROVIDER", "gemini")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    _sample_frame(monkeypatch)
+    flight = AsyncMock(wraps=visual_questions._flight.run)
+    monkeypatch.setattr(visual_questions._flight, "run", flight)
+    response = client.post(f"{path}/visual-questions", headers=headers, json={"question": "What is shown?"})
+    assert response.status_code == 403
+    flight.assert_not_awaited()
+    response = client.post(f"{path}/visual-questions", headers=headers, json={
+        "question": "What is shown?", "cloud_consent": True,
+    })
+    assert response.status_code == 503
+    flight.assert_awaited_once()
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_transcription_forwards_session_language(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    headers, path = _session(client, language)
+    monkeypatch.setenv("WALKLIN_AI_ENGINE_TOKEN", "test-only")
+
+    def worker_response(request, *, timeout):
+        assert json.loads(request.data)["language"] == language
+        assert request.get_header("X-walklin-engine-token") == "test-only"
+        return io.BytesIO(json.dumps({"text": "Sample", "language": language}).encode())
+
+    monkeypatch.setattr(speech_client.urllib.request, "urlopen", worker_response)
+    response = client.post(f"{path}/transcribe", headers=headers, files={
+        "audio": ("recording.m4a", b"test clip", "audio/mp4")
+    })
+    assert response.status_code == 200
+    assert response.json()["language"] == language
 
 
 def _fake_sdk(monkeypatch: pytest.MonkeyPatch, error: Exception | None = None) -> None:

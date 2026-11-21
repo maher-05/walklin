@@ -61,6 +61,7 @@ test('camera AI fences cancelled results, sends questions on a separate tap, and
     '../constants/aiCopy': load('constants/aiCopy.ts'),
     '../state/AssistantProvider': { useWalklin: () => state },
     '../services/aiApi': {
+      RecordingUnavailableError: class extends Error {},
       requestAi: (_, __, action, signal) => new Promise((resolve, reject) => requests.push({ action, signal, resolve, reject })),
       validQuestion: value => !!value.trim(),
       recordingFile: () => ({}),
@@ -545,7 +546,7 @@ test('voice controls announce local completion, preserve drafts, and stop or rep
   let all = nodes(screen.current);
   const text = all.filter(node => node.type === 'Text').map(node => node.props.children).flat().join(' ');
   assert.match(text, /Enregistrement sauvegardé/);
-  assert.ok(all.some(node => node.type === ui.Notice && node.props.text === t.transcribeUnavailable));
+  assert.ok(all.some(node => node.type === ui.Notice && node.props.text === t.transcriptionInstructions));
   assert.match(text, /Question locale/);
   const replay = all.find(node => node.type === ui.Button && node.props.label === t.replaySpeech);
   const stop = all.find(node => node.type === ui.Button && node.props.label === t.stopSpeech);

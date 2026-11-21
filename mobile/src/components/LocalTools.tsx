@@ -78,7 +78,7 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
               {audio.voiceState !== 'error' && <Text style={[styles.body, { flex: 1 }]}>{voiceStatus}</Text>}
             </View>
             {audio.voiceState === 'error' && <Notice text={audio.audioError ? t[audio.audioError] : t.audioError} error />}
-            {audio.voiceState === 'completed' && <Notice text={t.transcribeUnavailable} />}
+            {audio.voiceState === 'completed' && <Notice text={t.transcriptionInstructions} />}
             {audio.micPermission === false && <><Button label={t.allowMicrophone} variant="secondary" busy={audio.recordingBusy} onPress={() => { void audio.requestMicPermission(); }} /><Button label={t.openSettings} variant="secondary" onPress={() => { void Linking.openSettings().catch(() => {}); }} /></>}
             <Button label={recordingActive ? t.stopRecording : t.startRecording} variant={recordingActive ? 'danger' : 'primary'} busy={audio.recordingBusy && !recordingActive} disabled={a.isStarting} onPress={() => { void (recordingActive ? audio.stopRecording() : audio.startRecording()); }} />
             {hasActiveRecording && <Button label={t.cancelRecording} variant="secondary" onPress={() => { void audio.cancelRecording(); }} />}

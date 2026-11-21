@@ -1,6 +1,18 @@
 import { ApiError } from './walklinApi';
 import type { Language } from '../types/assistant';
 
+export function pairingErrorFeedback(error: unknown, language: Language): string {
+  if (!(error instanceof ApiError) || error.status !== 401) return errorFeedback(error, language);
+  if (language === 'French') {
+    return error.code === 'pairing_code_expired'
+      ? 'Le code d’appairage a expiré. Redémarrez le serveur Walklin pour obtenir un nouveau code.'
+      : 'Code d’appairage refusé. Saisissez le dernier code à six chiffres affiché par le serveur Walklin.';
+  }
+  return error.code === 'pairing_code_expired'
+    ? 'The pairing code expired. Restart the Walklin backend to get a new code.'
+    : 'Pairing code rejected. Enter the latest six-digit code shown by the Walklin backend.';
+}
+
 export function errorFeedback(error: unknown, language: Language): string {
   const french = language === 'French';
   const messages: Record<number, [string, string]> = {

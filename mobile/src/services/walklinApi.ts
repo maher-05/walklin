@@ -52,6 +52,11 @@ const aiDetails = new Map([
   ['Configured visual model is unavailable', 'provider_unavailable'],
 ]);
 
+const pairingDetails = new Map([
+  ['Pairing code expired. Restart the server to generate a new code.', 'pairing_code_expired'],
+  ['Invalid pairing code.', 'pairing_code_invalid'],
+]);
+
 export class RequestTimeoutError extends Error {}
 
 /** Client-side cancellation; this does not claim to cancel server processing. */
@@ -101,7 +106,8 @@ export async function apiRequest<T>(
       // Validation bodies may echo submitted credentials. Never surface them.
       const detail = (data as { detail?: unknown } | null)?.detail;
       const code = (detail as { code?: unknown } | null)?.code;
-      throw new ApiError(response.status, typeof detail === 'string' ? aiDetails.get(detail) :
+      const details = path === '/pairing/exchange' ? pairingDetails : aiDetails;
+      throw new ApiError(response.status, typeof detail === 'string' ? details.get(detail) :
         typeof code === 'string' && /^[a-z_]{1,80}$/.test(code) ? code : undefined);
     }
 

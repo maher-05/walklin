@@ -5,7 +5,7 @@ import type { MediaStream, RTCPeerConnection } from 'react-native-webrtc';
 import { ApiError, checkBackend, pairMobile, createSession, endSession, type PairedDevice, type WalklinSession } from '../services/walklinApi';
 import { switchCamera, captureCamera, createPublisherConnection, negotiatePublisher } from '../services/webrtcService';
 import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../services/speechService';
-import { errorFeedback } from '../services/errorFeedback';
+import { errorFeedback, pairingErrorFeedback } from '../services/errorFeedback';
 import copy from '../constants/copy';
 import type { AssistantState, Language } from '../types/assistant';
 import { useLocalAudio } from './useLocalAudio';
@@ -63,6 +63,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     const pairingGeneration = generationRef.current;
 
     setPairingBusy(true);
+    setSessionError(null);
 
     try {
       // Check that the backend is reachable
@@ -85,7 +86,10 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
         copy[selectedLanguage].pairSuccess
       );
     } catch (error) {
-      if (mountedRef.current && pairingGeneration === generationRef.current) setSessionError(errorFeedback(error, preferencesRef.current.selectedLanguage));
+      if (mountedRef.current && pairingGeneration === generationRef.current) {
+        if (error instanceof ApiError && error.status === 401) setPairingCode('');
+        setSessionError(pairingErrorFeedback(error, preferencesRef.current.selectedLanguage));
+      }
     } finally {
       pairingBusyRef.current = false;
       if (mountedRef.current) setPairingBusy(false);

@@ -152,6 +152,14 @@ node --test tests/mobile-phase2.test.mjs
 node --test tests/web-phase3.test.mjs
 ```
 
+Run the compatibility suite from the repository root with the backend
+environment. It starts an isolated app and uses synthetic WebRTC video.
+
+```powershell
+$env:WALKLIN_MULTIMEDIA_MODE = 'disabled'
+& .\backend\.venv\Scripts\python.exe tests/backend_compatibility.py
+```
+
 The optional PostgreSQL integration test requires local Docker and an explicit
 `WALKLIN_RUN_POSTGRES_INTEGRATION=1`. Multimedia tests are owned by Zeinab and
 should be run using `multimedia/README.md`; do not collect them through an
@@ -160,12 +168,14 @@ unconfigured root `pytest` invocation.
 ## Verification status and limitations
 
 Automated backend, client, and compatibility tests cover the contracts and
-mocked worker boundaries. Real Samsung WebRTC-to-PostgreSQL persistence has
-been demonstrated previously. Real OCR, YOLO, Faster-Whisper, Gemini, and
-browser speech require their corresponding local model, service, credentials,
-and device/runtime checks; this repository does not claim every combination
-is continuously verified. Google Colab is a benchmarking environment only,
-not a persistent Walklin inference service.
+mocked worker boundaries. The [Phase 7.5 Samsung runbook](docs/phase75-samsung-test.md)
+records physical English and French OCR, speech synthesis and transcription,
+real-object YOLO, and Samsung-to-browser streaming, fullscreen and revocation.
+Gemini inference was unavailable in that run, and TalkBack was not tested.
+Samsung WebRTC-to-PostgreSQL persistence was demonstrated in a separate
+run. Google Colab is used for benchmarking only.
 
 The optional CORS proposal at `docs/maher-cors-proposal.patch` remains
-unapplied; local Vite proxying is the supported dashboard development path.
+unapplied. Local Vite proxying is the supported dashboard development path.
+Set `WALKLIN_BACKEND_PROXY_TARGET` if the API binds to a LAN address and
+open the port Vite prints if 5173 is occupied.

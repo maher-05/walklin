@@ -3,12 +3,19 @@
 Use a trusted Wi-Fi network that allows connections between the test laptop and
 phone. Use a Walklin Android development build with the project's native
 modules. Use the existing build if its native dependencies match this checkout.
+Transcription requires Expo SDK 58 FileSystem support. Run `npm.cmd ci` in
+`mobile` before starting Metro.
 If a build is needed, the `development` profile in `mobile/eas.json` creates an
 installable Android APK. An authorized Expo project member can run
 `npx eas-cli@latest build --platform android --profile development` from
 `mobile`. [Expo development builds](https://docs.expo.dev/develop/development-builds/use-development-builds/).
 
 ## Start the laptop services
+
+Use the [Windows setup](../README.md#windows-setup) to install the backend
+and worker requirements into their own environments. For this smoke test,
+set multimedia mode to `disabled` as shown below. This exercises live
+streaming and AI with in-memory samples.
 
 The [repository setup](../README.md#windows-setup) creates the worker
 environments. PaddleOCR needs readable cached or downloadable
@@ -71,14 +78,6 @@ optional worker can be omitted to test the available features. Startup and
 health checks confirm HTTP transport. The first inference loads the model.
 If the first OCR call times out, wait for the worker to finish before retrying.
 
-For Gemini, set `WALKLIN_VLM_PROVIDER=gemini`,
-`WALKLIN_GEMINI_MODEL`, and a server-side `GEMINI_API_KEY` in the backend
-terminal before starting the backend. Install the Gemini SDK from
-`backend/requirements.txt` in the selected backend environment. Use a
-secret manager or a secure prompt. For local inference, start Ollama with an
-image-capable model and set `WALKLIN_VLM_PROVIDER=ollama`,
-`WALKLIN_VLM_MODEL`, and `WALKLIN_VLM_URL` (the local Ollama chat endpoint)
-on the backend. The frontend uses the application API URL.
 The development backend prints the current six-digit pairing code locally.
 Use the newest code because successful pairing rotates it. If the code
 expires before pairing, restart the backend job to generate a new one.
@@ -98,6 +97,82 @@ private network if needed. The workers need no phone-facing firewall rule.
 When testing is over, stop Metro with Ctrl+C and run
 `$jobs | Stop-Job; $jobs | Remove-Job` in the service terminal.
 
+## Start the web dashboard
+
+From the repository root, open a third PowerShell window. Enter the same
+laptop Wi-Fi IPv4 used for the backend.
+
+```powershell
+Set-Location web
+npm.cmd ci
+$lan = Read-Host 'Laptop Wi-Fi IPv4'
+$env:WALKLIN_BACKEND_PROXY_TARGET = "http://${lan}:8000"
+npm.cmd run dev -- --host 0.0.0.0
+```
+
+Use the URL printed by Vite. If port 5173 is occupied, Vite can choose
+another port. Leave `VITE_API_BASE_URL` unset to use the same-origin
+`/api/v1` proxy. If Vite reports `ECONNREFUSED 127.0.0.1:8000` while the
+backend is bound to Wi-Fi, set the proxy target as above and restart Vite.
+Pair the dashboard using the latest unused server pairing code, generate a
+dashboard approval code, and preview and approve that code on the phone.
+The browser should then discover the phone session. Open live video,
+check fullscreen, and revoke access from the phone while playback is active.
+Verify that playback stops and the browser can no longer reconnect.
+
+## Configure optional visual reasoning
+
+Gemini runs through the Application Backend. Install
+`backend/requirements.txt` in the same Python environment that starts
+`app.main:app`. It includes `google-genai>=1.0,<2.0`. Use a Gemini API
+key from the project in Google AI Studio and a Gemini API model that
+accepts image input and supports `generateContent` for that project.
+Walklin requires an explicit model ID. Check the provider's catalog and
+your account availability before choosing it. [API key setup](https://ai.google.dev/gemini-api/docs/api-key) · [Model catalog](https://ai.google.dev/gemini-api/docs/models) · [Image input](https://ai.google.dev/gemini-api/docs/image-understanding)
+
+Set these variables in the service PowerShell **before** starting the
+backend job. Inject the key with a secret manager or use this masked prompt.
+
+```powershell
+$env:WALKLIN_VLM_PROVIDER = 'gemini'
+$env:WALKLIN_GEMINI_MODEL = Read-Host 'Image-capable Gemini API model ID'
+$secret = Read-Host 'Gemini API key' -AsSecureString
+$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', $secret).Password
+Remove-Variable secret
+```
+
+Gemini needs no local worker process. The backend needs outbound HTTPS to
+Google and a key with quota for the configured model. Keep the key out of
+client environment variables, shell history, screenshots, and logs. Clear
+the shell copy with `Remove-Item Env:GEMINI_API_KEY` when testing ends.
+For Ollama, start its local service, install the chosen image-capable model,
+and set `WALKLIN_VLM_PROVIDER=ollama`, `WALKLIN_VLM_MODEL`, and
+`WALKLIN_VLM_URL=http://127.0.0.1:11434/api/chat` in the backend shell.
+
+`GET /api/v1/health` checks the Application Backend only. The private AI
+workers have no inference-readiness health routes. For Gemini, check model
+access without sending camera data from the service shell using the same
+backend interpreter.
+
+```powershell
+$backendPython = '.\backend\.venv\Scripts\python.exe'
+& $backendPython -c "import os; from google import genai; client = genai.Client(api_key=os.environ['GEMINI_API_KEY']); print(client.models.get(model=os.environ['WALKLIN_GEMINI_MODEL']).name)"
+```
+
+Use the LAN smoke test's consent-off and consent-on device steps to verify
+actual inference. For each submitted Gemini request Walklin sends one
+recent JPEG, the question, and a prompt requesting the session language.
+Use a non-sensitive scene. No frame is sent without consent for that
+specific request. Grounded object questions and OCR use the private workers.
+
+| Visual response | What to check |
+| --- | --- |
+| 403 consent required | Enable consent for this request only and submit explicitly. |
+| 503 unavailable | Check the selected provider, SDK installation, and whether the key is present in the backend process. For Ollama, check its process and URL. |
+| 502 provider authentication or model error | Check key permissions and the model ID. See the backend's sanitized diagnostic class. |
+| 429 busy or rate limited | Let the current request finish or check provider quota before resubmitting with consent. |
+| 504 timeout | Wait before submitting again. The backend gives visual inference 45 seconds, and a timed-out operation may still be running. |
+
 ## On the Samsung phone
 
 1. Join the same Wi-Fi as the laptop. In the phone browser open
@@ -113,7 +188,9 @@ When testing is over, stop Metro with Ctrl+C and run
    and English reading. Point at a blank wall and check the no-text state.
 4. Put a cup or laptop in view. Tap **Detect objects** and check the label
    and confidence are reachable. Tap **Describe detected objects**.
-   Type `What objects do you see?` and tap **Ask about objects or text**.
+   Submit `What objects do you see?` and `What do you see?` separately via
+   **Ask about objects or text**. Expect labels from the latest YOLO sample
+   at confidence 0.5 or above, or an empty or low-confidence result.
 5. If Gemini was set up, type `Describe this scene` and submit once with
    **Allow Gemini for this request** off. Verify the app asks for consent.
    Turn it on, tap **Ask the visual model**, and confirm the answer and
@@ -131,7 +208,9 @@ When testing is over, stop Metro with Ctrl+C and run
    `ÉCOLE OUVERTE` and record “Décris les objets devant moi.” Verify French
    reading, transcript, and feedback. Pause or stop local audio playback
    before checking automatic speech. Disable voice feedback and verify the
-   recognized text still appears silently.
+   recognized text still appears silently. Submit `Quels objets voyez-vous ?`
+   and `Que vois-tu ?` through the grounded question action. Verify detected
+   labels and French wording. Unknown label translations retain the model's label.
 8. In Samsung **Settings → Accessibility → TalkBack**, enable TalkBack.
    Return to Walklin, swipe through the AI controls, and double-tap the
    focused control to activate it. Check focus labels, the Gemini switch,
@@ -140,3 +219,62 @@ When testing is over, stop Metro with Ctrl+C and run
    Verify no late result or speech. Repeat while stopping the assistant or
    sending it to the background. Start a new session and check that the old
    result does not appear.
+
+## Physical Samsung results reported for Phase 7.5
+
+These are observations from the physical run. The grounded-question change
+in this review has automated coverage and awaits a Samsung retest.
+
+| Status | Physical coverage |
+| --- | --- |
+| Passed | API connectivity; camera and microphone permissions; English and French PaddleOCR and text-to-speech; YOLO cup, dining table, TV, and chair detection; detected-object descriptions. |
+| Passed | Local audio recording; English and French Faster-Whisper transcription; using a transcript as a question; French UI. |
+| Passed | Browser authentication; phone approval and session discovery; Samsung-to-browser WebRTC with smooth playback and acceptable latency; fullscreen; dashboard access revocation from the phone. |
+| Limited during the run | General object prompts returned the count/presence limitation. The updated deterministic route supports common English and French listing prompts. It has a bounded vocabulary and uses confidence-filtered YOLO detections. |
+| Consent gate passed; inference unavailable | Visual requests returned 403 without consent and 503 after consent. The backend reported `AIEngineUnavailable`. No working visual provider was confirmed. |
+| **NOT TESTED** | TalkBack was intentionally skipped. |
+
+## Troubleshooting and remaining checks
+
+- **Transcription language.** The session language is captured at Start,
+  forwarded as `en` or `fr`, and supplied to Faster-Whisper with
+  `task="transcribe"`. It is a forced input language. Speech in the other
+  language can produce an unreliable or translation-like result. Stop and
+  start a session after changing the preference. Use matching spoken
+  language for each test.
+- **YOLO first-request timeout.** The API gives detection and its worker
+  transport 20 seconds. The client waits up to 25 seconds for object and
+  grounded-question requests. YOLO lazily loads the model on the first
+  request. A previous local benchmark measured 4.71 seconds cold and
+  0.12–0.16 seconds warm, so the original 504's exact cause is unconfirmed.
+  Detection later passed on the phone. A timed-out inference can keep the
+  worker busy. Wait for it to finish before retrying once. Capture matching
+  API and worker logs if 504 or 429 recurs.
+- **Transcription stopped before HTTP.** The earlier Expo SDK 58 multipart
+  failure was reproducible and fixed with a file-backed upload. Check for
+  `POST /api/v1/sessions/{session_id}/transcribe` in the backend logs and
+  the `[Walklin transcription]` stage in React Native DevTools. The client
+  allows 60 seconds including upload. The backend worker call has a
+  45-second transport timeout. Faster-Whisper loads the model on first use,
+  so cache the checkpoint before testing. Retry manually once if the worker
+  has finished and the session is still active.
+- **Pairing.** Use the newest unused pairing code within 10 minutes. Phone
+  and browser pairing rotate the code. If the current code has expired,
+  restart the development API with the team's agreement. This clears
+  in-memory tokens, sessions, and links. Pair and approve the dashboard
+  again. A detection 504 is handled as a timeout and preserves pairing.
+
+Before merging, retest the new English and French grounded prompts on the
+Samsung and record the results. If Gemini or TalkBack is required for
+release sign-off, run those checks with a configured provider and TalkBack
+enabled. Keep their status explicit until verified.
+
+## Automated regression review
+
+| Check | Result |
+| --- | --- |
+| Frontend and cross-client tests | 97 passed |
+| Backend pytest | 76 passed, 1 skipped (opt-in Docker PostgreSQL integration) |
+| Backend compatibility | 6 passed after updating two legacy tests to obtain phone approval. Both verify dashboard access is denied before approval. |
+| Mobile and web lint, mobile and web TypeScript | Passed |
+| Production dashboard and Android JavaScript export | Passed. Android export produced a Hermes bundle, which still requires a development APK for device testing. |

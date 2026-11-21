@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { AppState, Switch, Text, TextInput, View } from 'react-native';
 import aiCopy from '../constants/aiCopy';
-import { requestAi, recordingFile, validQuestion, type AiAction, type AiResult } from '../services/aiApi';
+import { requestAi, recordingFile, RecordingUnavailableError, validQuestion, type AiAction, type AiResult } from '../services/aiApi';
 import { ApiError, RequestTimeoutError } from '../services/walklinApi';
 import { useWalklin } from '../state/AssistantProvider';
 import { Button, Card, Notice, styles } from './ui';
@@ -10,6 +10,7 @@ const frenchLabels: Record<string, string> = { cup: 'tasse', laptop: 'ordinateur
 type Copy = typeof aiCopy.English;
 
 function requestError(error: unknown): keyof Copy {
+  if (error instanceof RecordingUnavailableError) return 'recordingUnavailable';
   if (error instanceof RequestTimeoutError) return 'timeout';
   if (!(error instanceof ApiError)) return 'failed';
   switch (error.code) {

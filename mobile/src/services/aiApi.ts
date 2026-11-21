@@ -1,4 +1,6 @@
-import { apiRequest } from './walklinApi';
+import { fetch as expoFetch } from 'expo/fetch';
+import { File } from 'expo-file-system';
+import { ApiError, apiRequest, RequestCancelledError, RequestTimeoutError } from './walklinApi';
 
 export type AiAction =
   | { kind: 'ocr' | 'objects' }
@@ -21,6 +23,60 @@ export function recordingFile(uri: string) {
   return { uri, name: 'recording.m4a', type: 'audio/mp4' };
 }
 
+function transcriptionDiagnostic(stage: string, status?: number) {
+  if (typeof __DEV__ !== 'undefined' && __DEV__) {
+    console.info('[Walklin transcription]', stage, ...(status === undefined ? [] : [status]));
+  }
+}
+
+export class RecordingUnavailableError extends Error {}
+
+function openRecording(uri: string): File {
+  try {
+    const file = new File(uri);
+    if (file.exists && file.size > 0) return file;
+  } catch {
+    // Native errors can contain the private recording path.
+  }
+  transcriptionDiagnostic('recording-missing-or-empty');
+  throw new RecordingUnavailableError();
+}
+
+function transcriptionBody(uri: string): FormData {
+  const descriptor = recordingFile(uri);
+  if (!descriptor) throw new RecordingUnavailableError();
+  const file = openRecording(descriptor.uri);
+  if (file.size > 25 * 1024 * 1024) {
+    transcriptionDiagnostic('recording-too-large');
+    throw new ApiError(413);
+  }
+  const form = new FormData();
+  // Expo fetch serializes file-backed parts through bytes().
+  form.append('audio', {
+    name: descriptor.name,
+    type: descriptor.type,
+    async bytes() {
+      try {
+        const bytes = await file.bytes();
+        if (!bytes.length) throw new RecordingUnavailableError();
+        transcriptionDiagnostic('recording-read');
+        return bytes;
+      } catch {
+        transcriptionDiagnostic('recording-read-failed');
+        throw new RecordingUnavailableError();
+      }
+    },
+  } as unknown as Blob);
+  return form;
+}
+
+async function sendTranscription(url: string, options: RequestInit) {
+  transcriptionDiagnostic('preparing-upload');
+  const response = await expoFetch(url, options);
+  transcriptionDiagnostic('http-response', response.status);
+  return response;
+}
+
 export async function requestAi(sessionId: string, token: string, action: AiAction, signal: AbortSignal): Promise<AiResult> {
   let body: RequestInit['body'];
   let timeout = 25000;
@@ -33,18 +89,20 @@ export async function requestAi(sessionId: string, token: string, action: AiActi
     if (action.kind === 'visual-questions') timeout = 50000;
   }
   if (action.kind === 'transcribe') {
-    const file = recordingFile(action.uri);
-    if (!file) throw new Error('Unsupported recording format.');
-    const form = new FormData();
-    // React Native FormData accepts a native file descriptor and streams the file.
-    form.append('audio', file as unknown as Blob);
-    body = form;
+    body = transcriptionBody(action.uri);
     timeout = 60000;
   }
   const data = await apiRequest<Record<string, unknown>>(
     `/sessions/${encodeURIComponent(sessionId)}/${action.kind}`,
     { method: 'POST', body, signal }, token, timeout,
-  );
+    action.kind === 'transcribe' ? sendTranscription : undefined,
+  ).catch(error => {
+    if (action.kind === 'transcribe' && !(error instanceof ApiError || error instanceof RecordingUnavailableError)) {
+      transcriptionDiagnostic(error instanceof RequestTimeoutError ? 'upload-timeout' :
+        error instanceof RequestCancelledError ? 'upload-cancelled' : 'upload-or-response-read-failed');
+    }
+    throw error;
+  });
   if (data?.session_id !== sessionId || typeof data.request_id !== 'string') throw new Error('Invalid AI response.');
   if (action.kind === 'objects') {
     if (!Array.isArray(data.detections) || !data.detections.every(isDetection)) throw new Error('Invalid detections.');

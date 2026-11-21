@@ -82,9 +82,11 @@ test('pairing exchange recognizes only allowlisted rejection details without sen
   }
 });
 
-function mobileAi(fetch, FormData = globalThis.FormData, timers = {}) {
+function mobileAi(fetch, FormData = globalThis.FormData, timers = {}, File = class {}, diagnostics) {
   const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, { fetch, FormData, ...timers });
-  const ai = loadMobile('services/aiApi.ts', { './walklinApi': api }, { FormData });
+  const ai = loadMobile('services/aiApi.ts', {
+    './walklinApi': api, 'expo/fetch': { fetch }, 'expo-file-system': { File },
+  }, { FormData, ...(diagnostics && { __DEV__: true, console: { info: (...args) => diagnostics.push(args) } }) });
   return { ...api, ...ai };
 }
 
@@ -113,23 +115,54 @@ test('mobile AI submits owner-authenticated OCR, objects and both question contr
   assert.equal(calls.length, 4);
 });
 
-test('mobile transcription uploads the explicit native M4A clip as multipart audio', async () => {
+test('mobile transcription serializes M4A with the Expo SDK 58 multipart encoder', async () => {
+  const { convertFormDataAsync } = loadMobile('../node_modules/expo/src/winter/fetch/convertFormData.ts', {
+    '../../utils/blobUtils': {},
+  }, { Blob, TextEncoder });
   class NativeFormData {
-    append(key, value) { this.field = key; this.file = value; }
+    parts = [];
+    append(key, value) { this.parts.push([key, value]); }
+    entries() { return this.parts.values(); }
   }
-  const calls = [];
-  const client = mobileAi(async (_, options) => {
-    calls.push(options);
+  const oldForm = new NativeFormData();
+  oldForm.append('audio', { uri: 'file:///local/test.m4a', name: 'recording.m4a', type: 'audio/mp4' });
+  await assert.rejects(convertFormDataAsync(oldForm, 'test-boundary'), /Unsupported FormDataPart implementation/);
+
+  const calls = [], diagnostics = [];
+  let exists = true, readFails = false;
+  const client = mobileAi(async (url, options) => {
+    const { body, boundary } = await convertFormDataAsync(options.body, 'test-boundary');
+    calls.push({ url, options, body, boundary });
     return new Response(JSON.stringify({ session_id: 's', request_id: 'r', text: '', language: 'en', status: 'no_speech' }));
-  }, NativeFormData);
+  }, NativeFormData, {}, class {
+    constructor(uri) { assert.equal(uri, 'file:///local/test.m4a'); }
+    get exists() { return exists; }
+    size = 3;
+    async bytes() {
+      if (readFails) throw new Error('file:///local/test.m4a');
+      return new Uint8Array([0, 1, 2]);
+    }
+  }, diagnostics);
   const send = uri => client.requestAi('s', 'owner', { kind: 'transcribe', uri }, new AbortController().signal);
   assert.equal((await send('file:///local/test.m4a')).text, '');
-  assert.equal(calls[0].body.field, 'audio');
-  assert.equal(calls[0].body.file.type, 'audio/mp4');
-  assert.equal(calls[0].body.file.uri, 'file:///local/test.m4a');
-  assert.equal(calls[0].headers['Content-Type'], undefined);
-  await assert.rejects(send('https://example.test/remote.m4a'), /Unsupported recording/);
+  const [call] = calls;
+  assert.equal(call.url, 'http://backend.test/api/v1/sessions/s/transcribe');
+  assert.equal(call.options.method, 'POST');
+  assert.equal(call.options.headers.Authorization, 'Bearer owner');
+  assert.equal(call.options.headers['Content-Type'], undefined);
+  assert.equal(Buffer.from(call.body).toString('latin1'),
+    `--${call.boundary}\r\ncontent-disposition: form-data; name="audio"; filename="recording.m4a"\r\ncontent-type: audio/mp4\r\n\r\n\x00\x01\x02\r\n--${call.boundary}--\r\n`);
+  await assert.rejects(send('https://example.test/remote.m4a'), client.RecordingUnavailableError);
+  readFails = true;
+  await assert.rejects(send('file:///local/test.m4a'), client.RecordingUnavailableError);
+  exists = false;
+  await assert.rejects(send('file:///local/test.m4a'), client.RecordingUnavailableError);
   assert.equal(calls.length, 1);
+  assert.deepEqual(diagnostics.map(([, stage]) => stage), [
+    'preparing-upload', 'recording-read', 'http-response',
+    'preparing-upload', 'recording-read-failed', 'recording-missing-or-empty',
+  ]);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /owner|test\.m4a/);
 });
 
 test('mobile AI rejects stale session results and maps only known safe backend details', async () => {

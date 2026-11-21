@@ -68,7 +68,8 @@ export async function apiRequest<T>(
   path: string,
   options: RequestInit & { expectedStatus?: number } = {},
   token?: string,
-  timeoutMs = REQUEST_TIMEOUT_MS
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  send: (url: string, options: RequestInit) => Promise<Pick<Response, 'ok' | 'status' | 'text'>> = fetch,
 ): Promise<T> {
   const controller = new AbortController();
   const { expectedStatus, ...fetchOptions } = options;
@@ -80,7 +81,7 @@ export async function apiRequest<T>(
 
   try {
     if (callerSignal?.aborted) throw new RequestCancelledError();
-    const response = await fetch(`${getApiBaseUrl()}${path}`, {
+    const response = await send(`${getApiBaseUrl()}${path}`, {
       ...fetchOptions,
       signal: controller.signal,
       headers: {

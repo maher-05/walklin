@@ -1,75 +1,38 @@
-# React + TypeScript + Vite
+# Walklin dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The web directory contains Mario's React/Vite dashboard. It communicates with
+the FastAPI Application Backend through the Vite development proxy; it does
+not call OCR, YOLO, STT, PostgreSQL, or Gemini directly.
 
-Currently, two official plugins are available:
+## Development
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+The recommended startup is from the repository root:
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```powershell
+.\scripts\start-hybrid.ps1
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+Then open `http://localhost:5173`. The Docker web service proxies API traffic
+to `http://host.docker.internal:8000`. For an all-Windows run, use the
+repository's `start-walklin.ps1` manager and open the backend development page
+when appropriate.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+Manual web commands:
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```powershell
+cd web
+npm.cmd ci
+npm.cmd run dev
+npm.cmd run lint
+npm.cmd run build
 ```
+
+Dashboard authentication and active-session discovery use the existing paired
+dashboard token and phone-approved link. Tokens remain in runtime memory. A
+dashboard may view only sessions authorized by an active link; do not put
+tokens or approval codes in URLs, source files, or logs.
+
+For pairing, automatic discovery, proxy troubleshooting, and physical Samsung
+validation, use the central [documentation index](../docs/README.md),
+[installation guide](../docs/getting-started/installation.md), and
+[testing guide](../docs/development/testing.md).

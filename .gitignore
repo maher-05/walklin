@@ -231,6 +231,7 @@ __marimo__/
 .env
 .env.*
 !.env.example
+!docker/.env.docker.example
 *.pt
 *.pth
 *.onnx

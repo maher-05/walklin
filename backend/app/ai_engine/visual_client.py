@@ -61,6 +61,10 @@ def _ask_gemini(image_bgr: np.ndarray, question: str, language: str) -> dict:
             raise AIEngineInvalidModel("Configured Gemini model is unavailable") from exc
         if status == 429:
             raise AIEngineRateLimited("Gemini quota or rate limit reached") from exc
+        if status == 503:
+            raise AIEngineUnavailable("Gemini service is temporarily unavailable") from exc
+        if status == 504:
+            raise AIEngineTimeout("Gemini request timed out") from exc
         raise AIEngineFailure("Gemini inference failed") from exc
     answer = str(getattr(response, "text", "") or "").strip()
     if not answer:

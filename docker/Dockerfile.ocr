@@ -1,0 +1,27 @@
+FROM python:3.11-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=False
+WORKDIR /app
+COPY ai_engine/requirements.txt /tmp/requirements.txt
+# OpenCV runtime libraries required by PaddleOCR
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        libgl1 \
+        libgomp1 && \
+    rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+# GLib runtime required by OpenCV / PaddleOCR.
+# Install after Python packages to preserve the expensive pip build cache.
+RUN set -eux; \
+    apt-get update; \
+    . /etc/os-release; \
+    if [ "$VERSION_CODENAME" = "trixie" ]; then \
+        GLIB_PACKAGE=libglib2.0-0t64; \
+    else \
+        GLIB_PACKAGE=libglib2.0-0; \
+    fi; \
+    apt-get install -y --no-install-recommends "$GLIB_PACKAGE"; \
+    rm -rf /var/lib/apt/lists/*; \
+    python -c 'import cv2; print("OpenCV import OK:", cv2.__version__)'
+COPY ai_engine/app.py /app/app.py
+EXPOSE 8090
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8090"]

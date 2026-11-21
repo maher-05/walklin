@@ -1,189 +1,218 @@
 # Walklin
 
-Walklin is a university prototype that gives a paired phone and dashboard a
-camera-based accessibility assistant. It is not a navigation, collision-
-avoidance, or safety-guarantee system. Camera detections, OCR, transcription,
-and visual answers can be wrong and must be treated as advisory.
+Walklin is a university accessibility prototype. A paired phone and dashboard stream camera frames to a FastAPI backend for OCR, object detection, speech transcription, grounded questions, multimedia storage, and optional consent-gated Gemini visual questions. Results are advisory; Walklin is not a navigation, collision-avoidance, safety, or identity-guarantee system.
 
 ## Team ownership
 
-| Owner | Scope |
+| Owner | Responsibility |
 | --- | --- |
-| Maher | FastAPI Application Backend, authentication, sessions, WebRTC, AI Engine clients/workers, integration |
-| Mario | React Native mobile app, React/Vite dashboard, accessibility, local speech output |
-| Zeinab | PostgreSQL multimedia schema, frame quality, JPEG storage, retrieval and retention |
+| Maher | FastAPI, authentication, sessions, WebRTC, AI services, integration, deployment |
+| Mario | React Native mobile, React/Vite dashboard, accessibility, client speech |
+| Zeinab | Multimedia processing, PostgreSQL/pgvector, JPEG storage, retrieval, novelty, retention |
 
-## Current architecture
+## Features and architecture
+
+- Authenticated pairing, dashboard linking, sessions, WebRTC signaling, and sampled frames.
+- PaddleOCR, YOLO26n, Faster-Whisper, grounded local questions, PostgreSQL/pgvector retrieval.
+- Optional Gemini image questions; every cloud upload requires explicit per-request consent.
+
+```mermaid
+flowchart LR
+  Phone[React Native phone] -->|REST + WebRTC| API[FastAPI backend]
+  Dashboard[React dashboard] -->|REST + WebRTC| API
+  API --> OCR[PaddleOCR :8090]
+  API --> YOLO[YOLO26n :8091]
+  API --> STT[Faster-Whisper :8092]
+  API --> DB[(PostgreSQL + pgvector)]
+  API -->|consent only| Gemini[Gemini VLM]
+```
+
+Recommended development is hybrid: PostgreSQL, OCR, STT, and the dashboard run in Docker; YOLO, FastAPI, and Expo Metro run on Windows. Fully containerized WebRTC is experimental.
+
+## Structure
 
 ```text
-Phone/dashboard --authenticated WebRTC and REST--> Application Backend :8000
-                                                    |
-                                                    +--> sampled frames
-                                                    +--> PaddleOCR worker :8090
-                                                    +--> YOLO worker :8091
-                                                    +--> Faster-Whisper worker :8092
-                                                    +--> optional PostgreSQL multimedia adapter
-                                                    +--> optional consent-gated Gemini VLM
+backend/       FastAPI routes, clients, and tests
+ai_engine/     OCR, YOLO, and speech workers
+mobile/        React Native Expo development client
+web/           React/Vite dashboard
+multimedia/    PostgreSQL schema, storage, retrieval, novelty, retention
+docker/        Dockerfiles and environment template
+scripts/       Service managers
+docs/          Current guides and historical records
 ```
 
-The Application Backend owns public APIs, authentication, session ownership,
-WebRTC signaling, fresh-frame checks, consent, and worker coordination. Heavy
-model inference runs in isolated Python environments. Mobile and dashboard
-clients communicate with the Application Backend only.
+## Prerequisites
 
-Implemented public operations include pairing, sessions, dashboard linking,
-WebRTC signaling/statistics, OCR, object detection, deterministic grounded
-questions, transcription, and consent-gated visual questions. See the
-[dashboard-linking guide](backend/docs/dashboard-linking.md),
-[multimedia adapter guide](docs/multimedia-integration-adapter.md), and
-[documentation index](docs/README.md).
+- Windows, PowerShell, Git, Python 3.11, Node/npm, and Docker Desktop.
+- A native Expo development build for `react-native-webrtc`; Expo Go is not supported.
+- `ai_engine/models/yolo26n.pt`, disk space for model caches, and Gemini access only if cloud questions are needed.
 
-## Service ports
+For first installation, follow [docs/getting-started/installation.md](docs/getting-started/installation.md). See [docs/getting-started/environment-configuration.md](docs/getting-started/environment-configuration.md) for variables and secrets.
 
-| Service | Port | Environment |
-| --- | ---: | --- |
-| Application Backend | 8000 | `backend/.venv` |
-| PaddleOCR | 8090 | `ai_engine/.venv` |
-| YOLO26n | 8091 | `ai_engine/.venv_detection` |
-| Faster-Whisper | 8092 | `ai_engine/.venv_stt` |
+## Fresh installation (Windows PowerShell)
 
-Gemini is the configured cloud VLM provider when explicitly enabled. Local
-Ollama remains optional. The launcher does not require either provider to run
-the core backend, OCR, or detection services.
-
-## Windows setup
-
-Use Python 3.11. Create each environment once; do not merge them because
-Paddle, Torch/Ultralytics, and Faster-Whisper have different native/runtime
-requirements.
+The following is the complete first-run path. Run it from a clean clone; it
+does not assume local environments, Docker images, database data, model
+weights, or a Samsung APK already exist.
 
 ```powershell
-py -3.11 -m venv backend\.venv
-backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
-
-py -3.11 -m venv ai_engine\.venv
-ai_engine\.venv\Scripts\python.exe -m pip install -r ai_engine\requirements.txt
-
-py -3.11 -m venv ai_engine\.venv_detection
-ai_engine\.venv_detection\Scripts\python.exe -m pip install -r ai_engine\requirements-detection.txt
-
-py -3.11 -m venv ai_engine\.venv_stt
-ai_engine\.venv_stt\Scripts\python.exe -m pip install -r ai_engine\requirements-stt.txt
+git clone <repository-url> walklin
+cd walklin
+py -3.11 --version
+node --version
+npm --version
+docker version
+docker compose version
+Copy-Item docker/.env.docker.example docker/.env.docker
+Copy-Item multimedia/.env.example multimedia/.env
+Copy-Item mobile/.env.example mobile/.env
 ```
 
-Model weights are local runtime artifacts and are not committed. Faster-
-Whisper downloads its configured checkpoint on first use. A YOLO model must be
-available at the path configured by `WALKLIN_DETECTION_MODEL_PATH` (or the
-worker's documented default).
-
-## Configuration
-
-Never commit or print secrets. The service manager creates one temporary
-per-run worker token and passes it through inherited environment variables.
-
-Common variables are:
-
-```text
-WALKLIN_AI_ENGINE_URL=http://127.0.0.1:8090/v1/ocr
-WALKLIN_DETECTION_ENGINE_URL=http://127.0.0.1:8091/v1/detect
-WALKLIN_STT_ENGINE_URL=http://127.0.0.1:8092/v1/transcribe
-WALKLIN_VLM_PROVIDER=gemini
-WALKLIN_GEMINI_MODEL=<image-capable model available to your account>
-GEMINI_API_KEY=<server-side secret, never committed>
-WALKLIN_MULTIMEDIA_MODE=disabled|mock|real
-PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=False
-```
-
-Real multimedia mode additionally reads database settings from
-`multimedia/.env`; use `multimedia/.env.example` as the safe template. Cloud
-visual questions require `cloud_consent=true` for each request. No camera
-frame is sent to Gemini automatically.
-
-## One-command startup
-
-From any PowerShell directory:
+Run the idempotent setup helper. It creates one cryptographically secure
+worker token and writes the same value to
+`WALKLIN_AI_ENGINE_TOKEN`, `WALKLIN_DETECTION_ENGINE_TOKEN`, and
+`WALKLIN_STT_ENGINE_TOKEN`. Matching tokens are required because the backend
+authenticates each private worker with its corresponding shared secret. The
+helper prompts without echoing for `DB_PASSWORD` only when the template still
+contains a placeholder; it never rotates an existing password or generates a
+Gemini key.
 
 ```powershell
-.\start-walklin.ps1 -Mode Start
-.\start-walklin.ps1 -Mode Status
-.\start-walklin.ps1 -Mode Restart
-.\start-walklin.ps1 -Mode Stop
+.\scripts\setup-local.ps1
+# Optional: set the mobile fallback URL for a known laptop LAN address.
+# .\scripts\setup-local.ps1 -LanIp 192.168.1.25
 ```
 
-The launcher opens separate service windows, checks required ports, preserves
-unknown processes, and skips Faster-Whisper with a warning if its environment
-is unavailable. The YOLO benchmark-environment fallback is retained
-temporarily. Open the development assistant at:
-
-`http://localhost:8000/dev/webrtc-test`
-
-The assistant supports authenticated WebRTC, OCR, detection, English/French
-transcription, explicit visual-question submission, and browser speech output.
-
-For Samsung testing, opt into LAN exposure and Expo Metro with an explicit
-address when the laptop has more than one network adapter:
+Use `-InstallDependencies` only when you explicitly want the helper to create
+the Windows backend/YOLO environments and run the declared pip/npm installs:
 
 ```powershell
-.\start-walklin.ps1 -Mode Start -Phone
-.\start-walklin.ps1 -Mode Status -Phone
-.\start-walklin.ps1 -Mode Restart -Phone
-.\start-walklin.ps1 -Mode Stop -Phone
-.\start-walklin.ps1 -Mode Start -Phone -LanIp 192.168.1.25
+.\scripts\setup-local.ps1 -InstallDependencies
 ```
 
-Phone mode binds only FastAPI to `0.0.0.0`; the OCR, YOLO and speech workers
-remain on `127.0.0.1`. It launches Metro from `mobile/` with the existing
-native development-client workflow and passes its public API URL directly to
-that process. Expo Go is not supported because the app uses native WebRTC.
-Windows Firewall access, if requested, should be limited to the private Wi-Fi
-network. The launcher never creates a firewall rule automatically.
-
-## Manual backend startup
+Without that switch, install the Windows environments explicitly:
 
 ```powershell
-cd backend
-.\.venv\Scripts\Activate.ps1
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+py -3.11 -m venv backend/.venv
+backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
+py -3.11 -m venv ai_engine/.venv_detection
+ai_engine/.venv_detection/Scripts/python.exe -m pip install -r ai_engine/requirements-detection.txt
+cd mobile; npm.cmd ci; cd ..
+cd web; npm.cmd ci; cd ..
 ```
 
-Useful endpoints are `/api/v1/health`, `/docs`, and the development page above.
-Pairing and session state are in memory and are lost when the backend restarts.
-The current WebRTC configuration is intended for local/same-LAN development;
-production identity, durable sessions, TURN, and deployment hardening remain
-unfinished.
+Place the approved `ai_engine/models/yolo26n.pt` checkpoint at that exact
+path. Obtain it from the project's trusted model handoff; weights are not
+downloaded or committed automatically.
+
+For a new database only, start PostgreSQL and apply the schema and migrations
+once, in order. This is intentionally separate from normal startup:
+
+```powershell
+docker compose --env-file docker/.env.docker -f multimedia/docker-compose.yml up -d postgres
+docker inspect walklin-postgres --format '{{.State.Health.Status}}'
+Get-Content multimedia/database/schema.sql -Raw | docker exec -i walklin-postgres psql -v ON_ERROR_STOP=1 -U walklin_user -d walklin
+Get-ChildItem multimedia/database/migrations/*.sql | Sort-Object Name | ForEach-Object {
+  Get-Content $_.FullName -Raw | docker exec -i walklin-postgres psql -v ON_ERROR_STOP=1 -U walklin_user -d walklin
+}
+```
+
+This applies migrations 001--005: frame timestamp, OCR, object, embedding,
+and retention-queue constraints. Inspect an existing database first; never
+reapply blindly and never use `docker compose down -v`.
+
+Prepare the native Expo development client (Expo Go is not supported):
+
+```powershell
+cd mobile
+# With Android SDK and USB debugging:
+npx.cmd expo run:android
+# Or, with an Expo/EAS account, build/install the APK first:
+# npx.cmd eas-cli build --profile development --platform android
+npx.cmd expo start --dev-client --port 8081
+cd ..
+```
+
+Then start the recommended hybrid deployment:
+
+```powershell
+.\scripts\start-hybrid.ps1
+.\scripts\start-hybrid.ps1 -Mode Status
+```
+
+If the laptop has multiple adapters, use
+`.\scripts\start-hybrid.ps1 -LanIp <LAN-IP>`. The script prints the Samsung
+API URL, starts the Docker services, Windows YOLO/FastAPI, and Metro, and
+refuses unknown port owners.
+
+## Quick start: hybrid Docker
+
+```powershell
+Copy-Item docker/.env.docker.example docker/.env.docker
+# Edit docker/.env.docker with local credentials and private tokens.
+.\scripts\start-hybrid.ps1
+.\scripts\start-hybrid.ps1 -Mode Status
+```
+
+For Samsung testing, pass the laptop address when necessary:
+
+```powershell
+.\scripts\start-hybrid.ps1 -LanIp 192.168.1.25
+```
+
+The manager starts/reuses PostgreSQL, OCR, STT, and the dashboard in Docker, then starts Windows YOLO, FastAPI, and Metro. It refuses unknown port owners and never creates firewall rules. Stop with `-Mode Stop`; never use `docker compose down -v`.
+
+## Samsung and dashboard
+
+Use the printed `http://<LAN-IP>:8000/api/v1` URL in the native Expo development client. Allow private-network TCP 8000 in Windows Firewall if prompted. Pair the phone and dashboard, start a session, and confirm dashboard video before testing AI. Open the dashboard at `http://localhost:5173`; the development assistant is `http://localhost:8000/dev/webrtc-test`.
+
+## First-run validation
+
+```powershell
+Invoke-WebRequest http://127.0.0.1:8000/api/v1/health
+Invoke-WebRequest http://127.0.0.1:8090/docs
+Invoke-WebRequest http://127.0.0.1:8091/docs
+Invoke-WebRequest http://127.0.0.1:8092/docs
+Invoke-WebRequest http://127.0.0.1:5173
+.\scripts\start-hybrid.ps1 -Mode Status
+```
+
+Expect healthy containers for PostgreSQL, OCR, STT, and the dashboard, plus
+transport-ready Windows YOLO, FastAPI, and Metro. These checks do not prove
+inference or WebRTC media. With an authenticated Samsung session, verify
+moving dashboard video, increasing backend frame statistics, OCR text, YOLO
+detections, English/French Whisper transcription, and a PostgreSQL frame row.
+Ask a Gemini visual question only after explicitly enabling cloud consent; a
+successful cloud response reports `provider=gemini` and `cloud_used=true`.
+
+Stop safely when finished:
+
+```powershell
+.\scripts\start-hybrid.ps1 -Mode Stop
+```
 
 ## Tests
 
-Run backend tests from the backend directory so `app` is on the import path:
-
 ```powershell
-cd backend
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-Run cross-client tests from the repository root:
-
-```powershell
+cd backend; .\.venv\Scripts\python.exe -m pytest -q; cd ..
 node --test tests/client-integration.test.mjs
-node --test tests/frontend-v2.test.mjs
-node --test tests/mobile-phase2.test.mjs
-node --test tests/web-phase3.test.mjs
+cd mobile; npm.cmd run typecheck; npm.cmd run lint; cd ..
+cd web; npm.cmd run lint; npm.cmd run build; cd ..
 ```
 
-The optional PostgreSQL integration test requires local Docker and an explicit
-`WALKLIN_RUN_POSTGRES_INTEGRATION=1`. Multimedia tests are owned by Zeinab and
-should be run using `multimedia/README.md`; do not collect them through an
-unconfigured root `pytest` invocation.
+See [docs/development/testing.md](docs/development/testing.md) for Docker, PostgreSQL, and physical-device validation.
 
-## Verification status and limitations
+## Startup modes
 
-Automated backend, client, and compatibility tests cover the contracts and
-mocked worker boundaries. Real Samsung WebRTC-to-PostgreSQL persistence has
-been demonstrated previously. Real OCR, YOLO, Faster-Whisper, Gemini, and
-browser speech require their corresponding local model, service, credentials,
-and device/runtime checks; this repository does not claim every combination
-is continuously verified. Google Colab is a benchmarking environment only,
-not a persistent Walklin inference service.
+- `scripts/start-hybrid.ps1`: recommended hybrid Docker/Windows workflow.
+- `start-walklin.ps1`: legacy all-Windows fallback.
+- Compose `full` profile: experimental containerized FastAPI/WebRTC.
 
-The optional CORS proposal at `docs/maher-cors-proposal.patch` remains
-unapplied; local Vite proxying is the supported dashboard development path.
+## Security and limitations
+
+Never commit `.env`, `docker/.env.docker`, tokens, Gemini keys, recordings, JPEGs, weights, caches, logs, or database dumps. Private workers bind to localhost in hybrid mode. Gemini is server-side, optional, and consent-gated. Google Colab is for Qwen3-VL benchmarking only, not a persistent inference endpoint. Sessions are in memory and reset when FastAPI restarts; TURN and production hardening are unfinished.
+
+## Documentation
+
+[Getting started](docs/getting-started/installation.md) · [Environment configuration](docs/getting-started/environment-configuration.md) · [Architecture](docs/architecture/system-overview.md) · [Hybrid Docker](docs/getting-started/docker-compose.md) · [Testing](docs/development/testing.md) · [Troubleshooting](docs/development/troubleshooting.md) · [Documentation index](docs/README.md) · [Dashboard linking](backend/docs/dashboard-linking.md) · [Multimedia guide](multimedia/README.md)

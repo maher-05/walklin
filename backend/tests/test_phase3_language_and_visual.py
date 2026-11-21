@@ -9,7 +9,7 @@ import pytest
 import asyncio
 
 from app.ai_engine import visual_client
-from app.ai_engine.client import AIEngineAuthFailure, AIEngineInvalidModel, AIEngineInvalidRequest, AIEngineRateLimited
+from app.ai_engine.client import AIEngineAuthFailure, AIEngineInvalidModel, AIEngineInvalidRequest, AIEngineRateLimited, AIEngineTimeout, AIEngineUnavailable
 
 
 def _fake_sdk(monkeypatch: pytest.MonkeyPatch, error: Exception | None = None) -> None:
@@ -53,7 +53,7 @@ def test_gemini_sends_image_and_returns_provider_metadata(monkeypatch: pytest.Mo
 
 @pytest.mark.parametrize(
     ("status", "expected"),
-    [(400, AIEngineInvalidRequest), (401, AIEngineAuthFailure), (404, AIEngineInvalidModel), (429, AIEngineRateLimited)],
+    [(400, AIEngineInvalidRequest), (401, AIEngineAuthFailure), (404, AIEngineInvalidModel), (429, AIEngineRateLimited), (503, AIEngineUnavailable), (504, AIEngineTimeout)],
 )
 def test_gemini_provider_errors_are_classified(monkeypatch: pytest.MonkeyPatch, status: int, expected: type[Exception]) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "test-only-key")
@@ -154,3 +154,38 @@ def test_gemini_failure_uses_one_local_fallback() -> None:
     assert fallback is True
     assert reason == "AIEngineInvalidRequest"
     assert calls == ["cloud", "local"]
+
+
+def test_gemini_success_preserves_cloud_metadata_without_fallback() -> None:
+    from app.perception.orchestrator import run_gemini_first
+
+    async def cloud() -> dict[str, object]:
+        return {"answer": "cloud answer", "provider": "gemini", "cloud_used": True}
+
+    async def local() -> dict[str, object]:
+        raise AssertionError("local fallback must not run after Gemini success")
+
+    result, fallback, reason = asyncio.run(
+        run_gemini_first(provider="gemini", cloud_consent=True, cloud_runner=cloud, local_runner=local)
+    )
+    assert result["provider"] == "gemini"
+    assert result["cloud_used"] is True
+    assert fallback is False
+    assert reason is None
+
+
+def test_gemini_consent_denial_skips_cloud() -> None:
+    from app.perception.orchestrator import run_gemini_first
+
+    async def cloud() -> dict[str, object]:
+        raise AssertionError("cloud runner must not run without consent")
+
+    async def local() -> dict[str, object]:
+        return {"answer": "local answer", "provider": "local_yolo", "cloud_used": False}
+
+    result, fallback, reason = asyncio.run(
+        run_gemini_first(provider="gemini", cloud_consent=False, cloud_runner=cloud, local_runner=local)
+    )
+    assert result["cloud_used"] is False
+    assert fallback is True
+    assert reason == "consent_not_granted"

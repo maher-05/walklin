@@ -222,17 +222,49 @@ specific request. Grounded object questions and OCR use the private workers.
 
 ## Physical Samsung results reported for Phase 7.5
 
-These are observations from the physical run. The grounded-question change
-in this review has automated coverage and awaits a Samsung retest.
+These are observations from the physical run and the follow-up Samsung
+regression on local commit `2902c93` (published as `b1cf41f`). The
+Application Backend was restarted from that implementation before the
+follow-up.
 
 | Status | Physical coverage |
 | --- | --- |
 | Passed | API connectivity; camera and microphone permissions; English and French PaddleOCR and text-to-speech; YOLO cup, dining table, TV, and chair detection; detected-object descriptions. |
 | Passed | Local audio recording; English and French Faster-Whisper transcription; using a transcript as a question; French UI. |
 | Passed | Browser authentication; phone approval and session discovery; Samsung-to-browser WebRTC with smooth playback and acceptable latency; fullscreen; dashboard access revocation from the phone. |
-| Limited during the run | General object prompts returned the count/presence limitation. The updated deterministic route supports common English and French listing prompts. It has a bounded vocabulary and uses confidence-filtered YOLO detections. |
-| Consent gate passed; inference unavailable | Visual requests returned 403 without consent and 503 after consent. The backend reported `AIEngineUnavailable`. No working visual provider was confirmed. |
+| Passed on follow-up | All five grounded object regression checks below. |
+| Consent and unavailable-service handling passed | Visual requests returned 403 without consent and 503 after consent. Gemini live inference remains unavailable because the provider is unconfigured. |
 | **NOT TESTED** | TalkBack was intentionally skipped. |
+
+| Follow-up Samsung check | Result |
+| --- | --- |
+| `What objects do you see?` | Passed |
+| `What do you see?` | Passed |
+| `Quels objets voyez-vous ?` | Passed on retest. The first response appeared in English. A subsequent response in the same reported French session was French. |
+| `Que vois-tu ?` | Passed |
+| Blank wall after laptop detection | Passed. The result was « Je ne détecte aucun objet. » The earlier laptop detection was not reused. |
+
+Both French prompts ultimately returned « Je peux détecter : ordinateur
+portable. »
+
+### Initial English response in the French session
+
+The phone loads its saved language asynchronously and captures the
+selected language when Start is tapped. The backend stores it on the
+session and uses that value to format every grounded answer. Starting
+with a stale English preference, or changing only the interface language
+while an English session is open, could explain an English response.
+Either condition would keep responses English for that backend session.
+The request code targets the active session, clears the last result on
+submission, and ignores late results for a superseded session. A stale
+camera frame can affect detections, but the response language comes from
+the session. No correlated request or session metadata was captured for
+the anomalous response, so its cause remains unconfirmed.
+
+If it recurs, note the time and selected language at Start. Compare the
+session creation response and each question response for session ID and
+`language`, and note the question response's `request_id`. Keep tokens,
+recordings and camera content out of the diagnostic record.
 
 ## Troubleshooting and remaining checks
 
@@ -264,10 +296,10 @@ in this review has automated coverage and awaits a Samsung retest.
   in-memory tokens, sessions, and links. Pair and approve the dashboard
   again. A detection 504 is handled as a timeout and preserves pairing.
 
-Before merging, retest the new English and French grounded prompts on the
-Samsung and record the results. If Gemini or TalkBack is required for
-release sign-off, run those checks with a configured provider and TalkBack
-enabled. Keep their status explicit until verified.
+All five required Samsung regression checks passed. The one-off French
+language observation remains open for follow-up if it recurs. Gemini live
+inference and TalkBack are documented non-blocking limitations for the
+current Phase 7.5 test scope. Merge requires project approval.
 
 ## Automated regression review
 
@@ -278,3 +310,30 @@ enabled. Keep their status explicit until verified.
 | Backend compatibility | 6 passed after updating two legacy tests to obtain phone approval. Both verify dashboard access is denied before approval. |
 | Mobile and web lint, mobile and web TypeScript | Passed |
 | Production dashboard and Android JavaScript export | Passed. Android export produced a Hermes bundle, which still requires a development APK for device testing. |
+
+On the Windows review machine, pytest could not enumerate its default
+`%TEMP%\pytest-of-user` directory, and using the existing repository
+`.pytest_cache` as the parent for a new base directory also returned access
+denied. This affected `tmp_path` fixture setup. Run with a new workspace
+path to avoid touching shared or previously created test directories.
+
+```powershell
+Set-Location backend
+$testTemp = Join-Path $PWD ('pytest-samsung-' + [guid]::NewGuid())
+& .\.venv312\Scripts\python.exe -m pytest -q --basetemp $testTemp -rs
+```
+
+Use the backend interpreter installed in your checkout. Each invocation
+gets a fresh path because pytest clears a supplied `--basetemp` directory
+if it already exists.
+
+## Local and published Git history
+
+The direct Git client could not authenticate to the private repository.
+The GitHub connector published equivalent commits with different commit
+metadata. The tested local `2902c93` and published `b1cf41f` have the
+same tree, `cec33271c63c83b2cc23e4d39ee3c84e23b8eda9`. Use the published
+`mario/phase7-ai-frontend` branch for review and merge. Once Git access
+is restored, fetch and use a fresh checkout or worktree of the published
+branch if you need local history to match. The existing local branch can
+be retained as a record of the Samsung run.

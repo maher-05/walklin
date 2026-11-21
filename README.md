@@ -165,6 +165,10 @@ The manager starts/reuses PostgreSQL, OCR, STT, and the dashboard in Docker, the
 
 ## Samsung and dashboard
 
+See the [Phase 7.5 Samsung runbook](docs/phase75-samsung-test.md) for the
+physical-device results, the Windows LAN test setup, and the final
+regression checklist. Live Gemini inference and TalkBack remain unverified.
+
 Use the printed `http://<LAN-IP>:8000/api/v1` URL in the native Expo development client. Allow private-network TCP 8000 in Windows Firewall if prompted. Pair the phone and dashboard, start a session, and confirm dashboard video before testing AI. Open the dashboard at `http://localhost:5173`; the development assistant is `http://localhost:8000/dev/webrtc-test`.
 
 ## First-run validation

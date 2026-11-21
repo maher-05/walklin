@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import datetime, timezone
 from typing import Annotated
@@ -21,6 +22,12 @@ from app.streaming.manager import stream_manager
 
 router = APIRouter(prefix="/sessions", tags=["Grounded questions"])
 MAX_FRAME_AGE_SECONDS = 5.0
+GENERAL_OBJECT_QUESTION = re.compile(
+    r"what (?:objects )?(?:do|can) you see"
+    r"|(?:que|quels objets) (?:vois-tu|voyez-vous|tu vois|vous voyez)"
+    r"|qu'est-ce que (?:tu vois|vous voyez)"
+    r"|quels objets est-ce que (?:tu vois|vous voyez)"
+)
 
 
 class QuestionRequest(BaseModel):
@@ -41,7 +48,9 @@ class QuestionResponse(BaseModel):
 
 
 def _intent(question: str) -> str:
-    text = question.casefold()
+    text = " ".join(question.casefold().replace("’", "'").split())
+    if GENERAL_OBJECT_QUESTION.fullmatch(text.rstrip(" ?.!")):
+        return "objects"
     if any(term in text for term in ("text", "read", "texte", "lire")):
         return "text"
     if any(term in text for term in ("how many", "combien")):

@@ -19,11 +19,13 @@ from starlette.middleware.cors import CORSMiddleware
 from app.main import app
 from app.api.sessions import sessions
 from app.core.auth import pairing_service
+from app.core.dashboard_links import dashboard_link_service
 
 
 class BackendCompatibility(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         sessions.clear()
+        dashboard_link_service.reset()
         self.output = io.StringIO()
         self.capture = contextlib.redirect_stdout(self.output)
         self.capture.__enter__()
@@ -57,6 +59,15 @@ class BackendCompatibility(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 201)
         return response.json()["session_id"], headers
 
+    async def authorize_dashboard(self, owner, dashboard):
+        request = await self.client.post("/api/v1/dashboard/link-requests", headers=dashboard)
+        self.assertEqual(request.status_code, 201)
+        payload = {"approval_code": request.json()["approval_code"]}
+        preview = await self.client.post("/api/v1/mobile/dashboard-links/preview", headers=owner, json=payload)
+        self.assertEqual(preview.status_code, 200)
+        approval = await self.client.post("/api/v1/mobile/dashboard-links/approve", headers=owner, json=payload)
+        self.assertEqual(approval.status_code, 201)
+
     async def test_health_and_public_schema(self):
         health = await self.client.get("/api/v1/health")
         self.assertEqual(health.status_code, 200)
@@ -72,6 +83,8 @@ class BackendCompatibility(unittest.IsolatedAsyncioTestCase):
         _, other = await self.pair("mobile")
         _, dashboard = await self.pair("dashboard")
         self.assertEqual((await self.client.get(f"/api/v1/sessions/{sid}", headers=other)).status_code, 403)
+        self.assertEqual((await self.client.get(f"/api/v1/sessions/{sid}", headers=dashboard)).status_code, 404)
+        await self.authorize_dashboard(owner, dashboard)
         self.assertEqual((await self.client.get(f"/api/v1/sessions/{sid}", headers=dashboard)).status_code, 200)
         self.assertEqual((await self.client.post(f"/api/v1/sessions/{sid}/end", headers=dashboard)).status_code, 403)
         for _ in range(2):
@@ -130,12 +143,15 @@ class BackendCompatibility(unittest.IsolatedAsyncioTestCase):
         def on_track(track):
             if not received.done(): received.set_result(track)
 
-        async def negotiate(peer, role, headers):
-            await peer.setLocalDescription(await peer.createOffer())
+        async def negotiate(peer, role, headers, expected_status=200):
+            if peer.localDescription is None:
+                await peer.setLocalDescription(await peer.createOffer())
             response = await self.client.post("/api/v1/webrtc/offer", headers=headers, json={
                 "session_id": sid, "role": role, "type": "offer", "sdp": peer.localDescription.sdp,
             })
-            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.status_code, expected_status)
+            if expected_status != 200:
+                return None
             answer = response.json()
             self.assertEqual(answer["type"], "answer")
             await peer.setRemoteDescription(RTCSessionDescription(sdp=answer["sdp"], type="answer"))
@@ -143,6 +159,8 @@ class BackendCompatibility(unittest.IsolatedAsyncioTestCase):
 
         await negotiate(publisher, "publisher", owner)
         viewer.addTransceiver("video", direction="recvonly")
+        await negotiate(viewer, "viewer", dashboard, expected_status=404)
+        await self.authorize_dashboard(owner, dashboard)
         answer = await negotiate(viewer, "viewer", dashboard)
         track = await asyncio.wait_for(received, 15)
         first = await asyncio.wait_for(track.recv(), 15)

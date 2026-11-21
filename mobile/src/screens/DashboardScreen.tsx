@@ -5,6 +5,7 @@ import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Heading, Notice, Screen, styles } from '../components/ui';
 import AssistantOrb from '../components/AssistantOrb';
 import CameraPreview from '../components/CameraPreview';
+import CameraAi from '../components/CameraAi';
 import LocalTools from '../components/LocalTools';
 import DevAiTestPanel from '../components/DevAiTestPanel';
 import copy from '../constants/copy';
@@ -40,6 +41,7 @@ export default function DashboardScreen() {
     {a.sessionError && <Notice error text={a.sessionError} />}
     <CameraPreview />
     {__DEV__ && <DevAiTestPanel />}
+    <CameraAi openRecorder={() => setToolsOpen(true)} />
     <View style={styles.row}>
       <View style={s.permission}><Text style={styles.body}>{t.camera}</Text><Badge label={a.permission === null ? t.checking : a.permission.granted ? t.allowed : t.required} tone={a.permission?.granted ? 'success' : 'warning'} /></View>
       <View style={s.permission}><Text style={styles.body}>{t.microphone}</Text><Badge label={a.audio.micPermission === null ? t.checking : a.audio.micPermission ? t.allowed : t.required} tone={a.audio.micPermission ? 'success' : 'warning'} /></View>

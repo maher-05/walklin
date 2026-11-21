@@ -5,7 +5,7 @@ import type { MediaStream, RTCPeerConnection } from 'react-native-webrtc';
 import { ApiError, checkBackend, pairMobile, createSession, endSession, transcribeAudio, askVisualQuestion, runOcr, detectObjects, askGroundedQuestion, type PairedDevice, type WalklinSession, type TranscriptionResponse, type VisualQuestionResponse, type OCRResponse, type ObjectsResponse, type GroundedQuestionResponse } from '../services/walklinApi';
 import { switchCamera, captureCamera, createPublisherConnection, installPublisherDiagnostics, negotiatePublisher } from '../services/webrtcService';
 import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../services/speechService';
-import { errorFeedback } from '../services/errorFeedback';
+import { errorFeedback, pairingErrorFeedback } from '../services/errorFeedback';
 import copy from '../constants/copy';
 import type { AssistantState, Language } from '../types/assistant';
 import { useLocalAudio } from './useLocalAudio';
@@ -74,6 +74,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     const pairingGeneration = generationRef.current;
 
     setPairingBusy(true);
+    setSessionError(null);
 
     try {
       // Check that the backend is reachable
@@ -96,7 +97,10 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
         copy[selectedLanguage].pairSuccess
       );
     } catch (error) {
-      if (mountedRef.current && pairingGeneration === generationRef.current) setSessionError(errorFeedback(error, preferencesRef.current.selectedLanguage));
+      if (mountedRef.current && pairingGeneration === generationRef.current) {
+        if (error instanceof ApiError && error.status === 401) setPairingCode('');
+        setSessionError(pairingErrorFeedback(error, preferencesRef.current.selectedLanguage));
+      }
     } finally {
       pairingBusyRef.current = false;
       if (mountedRef.current) setPairingBusy(false);
@@ -221,12 +225,41 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       setAskingVisualQuestion(false);
     }
   }, []);
+  function ownsActiveCamera(sessionId: string, token: string) {
+    const owner = sessionRef.current;
+    return mountedRef.current && !operationRef.current && peerConnectionRef.current?.connectionState === 'connected' &&
+      owner?.session.session_id === sessionId && owner.token === token;
+  }
+
+  function acknowledgeEndedSession(sessionId: string, token: string, message: string) {
+    if (!ownsActiveCamera(sessionId, token)) return;
+    generationRef.current += 1;
+    sessionRef.current = null;
+    cleanupWebRTC();
+    void stopSpeaking();
+    audioPlayer.pause();
+    void cancelRecording();
+    setActiveSession(null);
+    setSessionError(message);
+    setState('stopped');
+  }
+
+  function readRecognizedText(text: string, language: string) {
+    if (!preferencesRef.current.voiceFeedbackEnabled || audioRecorder.isRecording ||
+        recordingBusyRef.current || audioPlayer.playing) return;
+    if (language === 'en' || language === 'fr') void speak(text, language === 'fr' ? 'french' : 'english', { remember: false });
+  }
 
   // A ref lock prevents duplicate taps before React renders the disabled state.
   async function handleMainPress() {
     if (operationRef.current || recordingBusyRef.current) return;
     operationRef.current = true;
     setSessionError(null);
+    if (sessionRef.current) {
+      cancelAiRequests();
+      setState('stopping');
+      cleanupWebRTC();
+    }
     const generation = generationRef.current;
     const current = () => mountedRef.current && generationRef.current === generation;
     const french = selectedLanguage === 'French';
@@ -234,16 +267,10 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     try {
       await stopSpeaking();
       audioPlayer.pause();
-      if (sessionRef.current) cleanupWebRTC();
       await cancelRecording();
       if (!current()) return;
       // Retain a failed-to-end session so Stop retries rather than creating another.
       if (sessionRef.current) {
-        aiRequestRef.current += 1;
-        aiAbortRef.current?.abort();
-        aiAbortRef.current = null;
-        setState('stopping');
-        cleanupWebRTC();
         const pending = sessionRef.current;
         await endSession(pending.session.session_id, pending.token);
         if (!current()) return;
@@ -400,6 +427,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     transcriptionText, setTranscriptionText, transcriptionLanguage, transcriptionMeta, transcribing, transcriptionError, transcribeCurrentRecording,
     visualAnswer, askingVisualQuestion, visualError, submitVisualQuestion, cancelAiRequests,
     runDevOcr, runDevObjects, runDevQuestion,
+    ownsActiveCamera, acknowledgeEndedSession, readRecognizedText,
     cameraStream, isStarting: state === 'starting' || state === 'stopping',
     isActive: state === 'active' || (state === 'error' && activeSession !== null) };
 }

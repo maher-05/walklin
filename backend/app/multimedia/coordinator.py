@@ -5,7 +5,7 @@ import logging
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Callable
+from typing import Callable, TypeVar
 
 import numpy as np
 
@@ -22,6 +22,7 @@ from app.multimedia.contracts import (
 )
 
 logger = logging.getLogger("walklin.multimedia")
+_WriteResult = TypeVar("_WriteResult")
 
 
 @dataclass
@@ -70,6 +71,7 @@ class MultimediaCoordinator:
         # Serializes the storage commit with session closure. Evaluation remains
         # parallelizable; only the potentially durable operation is fenced.
         self._commit_lock = asyncio.Lock()
+        self._metadata_writes: set[asyncio.Task[object]] = set()
         self._closed_sessions: OrderedDict[str, None] = OrderedDict()
         self._seen_keys: OrderedDict[str, None] = OrderedDict()
         self._session_stats: OrderedDict[str, MultimediaStats] = OrderedDict()
@@ -232,6 +234,37 @@ class MultimediaCoordinator:
             self._last_stored_images.pop(session_id, None)
             self._log_session_summary(session_id)
 
+    async def run_metadata_write(
+        self,
+        source: SourceFrameReference,
+        operation: Callable[[], _WriteResult],
+    ) -> _WriteResult | None:
+        """Run one exact-frame metadata write behind the session commit fence.
+
+        The synchronous operation is tracked until its worker thread completes.
+        If the awaiting task is cancelled, cancellation is delayed until that
+        thread finishes so session closure and application shutdown cannot claim
+        completion while a database write may still commit.
+        """
+        async with self._commit_lock:
+            if not self.source_is_current(source):
+                return None
+            task = asyncio.create_task(asyncio.to_thread(operation))
+            self._metadata_writes.add(task)
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await asyncio.shield(task)
+                raise
+            finally:
+                if task.done():
+                    self._metadata_writes.discard(task)
+
+    async def wait_for_metadata_writes(self) -> None:
+        """Wait for all tracked synchronous metadata writes to finish."""
+        while self._metadata_writes:
+            await asyncio.gather(*tuple(self._metadata_writes), return_exceptions=True)
+
     async def shutdown(self) -> None:
         self._accepting = False
         # asyncio cancellation cannot stop a call already running in a Python
@@ -254,6 +287,7 @@ class MultimediaCoordinator:
         if self._workers:
             await asyncio.gather(*self._workers, return_exceptions=True)
         self._workers.clear()
+        await self.wait_for_metadata_writes()
         self._last_stored_images.clear()
 
     def statistics(self) -> dict[str, int]:

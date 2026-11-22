@@ -59,6 +59,9 @@ class OCRFlightGate:
 
 
 _flight_gate = OCRFlightGate()
+# Shared with the optional automatic analyzer.  Keeping one gate ensures a
+# timed-out manual request and a background request cannot overlap CPU OCR.
+ocr_flight_gate = _flight_gate
 
 class OCRResponse(BaseModel):
     request_id: str; session_id: str; source_frame_captured_at: datetime

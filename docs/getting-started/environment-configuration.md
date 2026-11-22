@@ -43,6 +43,12 @@ WALKLIN_DETECTION_ENGINE_URL=http://127.0.0.1:8091/v1/detect
 WALKLIN_STT_ENGINE_URL=http://127.0.0.1:8092/v1/transcribe
 WALKLIN_MULTIMEDIA_MODE=real
 WALKLIN_MULTIMEDIA_EMBEDDINGS=0
+WALKLIN_AUTO_ANALYSIS_ENABLED=0
+WALKLIN_AUTO_ANALYSIS_QUEUE_CAPACITY=4
+WALKLIN_AUTO_ANALYSIS_WORKERS=1
+WALKLIN_AUTO_ANALYSIS_MAX_CONCURRENT=1
+WALKLIN_AUTO_ANALYSIS_COOLDOWN_SECONDS=1.0
+WALKLIN_AUTO_ANALYSIS_TIMEOUT_SECONDS=20
 WALKLIN_WHISPER_MODEL=base
 WALKLIN_BACKEND_PROXY_TARGET=http://host.docker.internal:8000
 PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=False
@@ -79,3 +85,11 @@ Metro so the selected LAN address takes precedence.
 PostgreSQL credentials must match the actual role and database. Editing an
 environment file does not change an existing PostgreSQL user's password or
 volume; inspect the running container before changing credentials.
+
+Automatic OCR/YOLO analysis is opt-in. Leave `WALKLIN_AUTO_ANALYSIS_ENABLED=0`
+until Zeinab's face-redaction boundary is validated: `WALKLIN_MULTIMEDIA_MODE=real`
+already persists selected JPEGs independently of this flag. When explicitly
+enabled, stored frames are processed through bounded background queues and the
+results are written against the exact stored `frame_id`; Gemini is never called
+automatically. Queue capacity, worker count, cooldown and timeout values bound
+CPU work, and full/closed-session jobs are dropped rather than accumulated.

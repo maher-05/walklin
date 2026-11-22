@@ -176,8 +176,22 @@ volume.
 
 The V1 package owns frame quality, JPEG writes, and PostgreSQL persistence.
 The Application Backend owns WebRTC sampling, queueing, session authorization,
-and lifecycle calls. Retention/deletion, embeddings, OCR, object detection, and
-public historical retrieval are deliberately outside this milestone.
+and lifecycle calls. Optional OpenCLIP indexing and automatic OCR/YOLO analysis
+consume the existing stored-frame callback and exact `frame_id`; they never
+create a second storage pipeline. Automatic analysis is disabled by default
+until Zeinab's face-redaction boundary is validated. Retention/deletion and
+public historical retrieval remain separately controlled features.
+
+## Automatic OCR/YOLO analysis (opt-in)
+
+When `WALKLIN_AUTO_ANALYSIS_ENABLED=1`, the runtime submits each accepted,
+persisted `StoredFrame` to a bounded queue. Workers read that exact frame by
+ID, use the same OCR and YOLO flight gates as manual endpoints, and re-check
+session generation before every `store_ocr` or `store_object` write. Empty OCR
+and zero detections are valid; failures, timeouts, busy workers, queue drops,
+and closed sessions are counted without interrupting WebRTC. The cooldown and
+queue/worker limits in the environment template prevent unbounded CPU work.
+No automatic Gemini request is made.
 
 ## Validation status
 

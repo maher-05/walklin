@@ -145,6 +145,7 @@ if (-not $dockerValues["DB_NAME"]) { Set-EnvValue $dockerEnv "DB_NAME" "walklin"
 elseif ($dockerValues["DB_NAME"] -ne "walklin") { Write-Warn "DB_NAME=$($dockerValues['DB_NAME']) preserved, but hybrid startup requires DB_NAME=walklin." }
 if (-not $dockerValues["WALKLIN_MULTIMEDIA_MODE"]) { Set-EnvValue $dockerEnv "WALKLIN_MULTIMEDIA_MODE" "real" }
 if (-not $dockerValues["WALKLIN_MULTIMEDIA_EMBEDDINGS"]) { Set-EnvValue $dockerEnv "WALKLIN_MULTIMEDIA_EMBEDDINGS" "0" }
+if (-not $dockerValues["WALKLIN_AUTO_ANALYSIS_ENABLED"]) { Set-EnvValue $dockerEnv "WALKLIN_AUTO_ANALYSIS_ENABLED" "0" }
 
 $checkpoint = Join-Path $repoRoot "ai_engine\models\yolo26n.pt"
 if (Test-Path -LiteralPath $checkpoint -PathType Leaf) {

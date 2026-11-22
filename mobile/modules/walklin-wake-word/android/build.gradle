@@ -1,0 +1,24 @@
+apply plugin: 'com.android.library'
+apply plugin: 'expo-module-gradle-plugin'
+
+def prepared = file('generated/prepared').isFile()
+
+android {
+  namespace 'expo.modules.walklinwakeword'
+  sourceSets {
+    debug {
+      java.srcDir(prepared ? 'src/sherpa/java' : 'src/stub/java')
+      if (prepared) {
+        assets.srcDir 'generated/assets'
+        jniLibs.srcDir 'generated/jni'
+      }
+    }
+    release.java.srcDir 'src/stub/java'
+  }
+}
+
+if (prepared) {
+  dependencies {
+    debugImplementation files('generated/classes.jar')
+  }
+}

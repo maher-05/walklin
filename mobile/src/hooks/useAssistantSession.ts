@@ -8,6 +8,7 @@ import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../serv
 import { errorFeedback, pairingErrorFeedback } from '../services/errorFeedback';
 import copy from '../constants/copy';
 import type { AssistantState, Language } from '../types/assistant';
+import { releaseWakeAudio } from '../services/wakeAudioGuard';
 import { useLocalAudio } from './useLocalAudio';
 
 /** Mounted once above routes; owns the existing publisher and its operation fence. */
@@ -48,7 +49,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const connectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const audio = useLocalAudio({ mountedRef, operationRef, generationRef }, selectedLanguage, speechStatus);
   const { audioPlayer, audioRecorder, recordingBusyRef } = audio;
-  const { cancelRecording } = audio;
+  const { cancelRecording, pausePlayback } = audio;
   const [permission, requestPermission, getPermission] = useCameraPermissions();
   useEffect(() => {
     const subscription = AppState.addEventListener('change', next => {
@@ -135,6 +136,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   }, []);
 
   const invalidateAuthentication = useCallback(() => {
+    void releaseWakeAudio();
     const cleanupUnconfirmed = sessionRef.current !== null;
     generationRef.current += 1;
     aiRequestRef.current += 1;
@@ -142,7 +144,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     aiAbortRef.current = null;
     cleanupWebRTC();
     void stopSpeaking();
-    audioPlayer.pause();
+    pausePlayback();
     void cancelRecording();
     sessionRef.current = null;
     setActiveSession(null);
@@ -150,7 +152,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     setPairedDevice(null);
 
     setAuthenticationNotice(cleanupUnconfirmed ? 'cleanup-unconfirmed' : 'expired');
-  }, [audioPlayer, cancelRecording, cleanupWebRTC]);
+  }, [cancelRecording, cleanupWebRTC, pausePlayback]);
 
   const transcribeCurrentRecording = useCallback(async (uri: string, requestSignal?: AbortSignal) => {
     const currentSession = sessionRef.current;
@@ -237,7 +239,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     sessionRef.current = null;
     cleanupWebRTC();
     void stopSpeaking();
-    audioPlayer.pause();
+    pausePlayback();
     void cancelRecording();
     setActiveSession(null);
     setSessionError(message);
@@ -256,6 +258,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     operationRef.current = true;
     setSessionError(null);
     if (sessionRef.current) {
+      void releaseWakeAudio();
       cancelAiRequests();
       setState('stopping');
       cleanupWebRTC();
@@ -266,7 +269,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     let session: WalklinSession | null = null;
     try {
       await stopSpeaking();
-      audioPlayer.pause();
+      pausePlayback();
       await cancelRecording();
       if (!current()) return;
       // Retain a failed-to-end session so Stop retries rather than creating another.
@@ -381,7 +384,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       aiAbortRef.current = null;
       cleanupWebRTC();
       void stopSpeaking();
-      audioPlayer.pause();
+      pausePlayback();
       void cancelRecording();
       const pending = sessionRef.current;
       if (pending) void endSession(pending.session.session_id, pending.token).then(() => {
@@ -403,7 +406,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       subscription.remove();
       stopLocal();
     };
-  }, [audioPlayer, cancelRecording, cleanupWebRTC, invalidateAuthentication]);
+  }, [cancelRecording, cleanupWebRTC, pausePlayback, invalidateAuthentication]);
 
   const [sessionClock, setSessionClock] = useState(() => Date.now());
   useEffect(() => {

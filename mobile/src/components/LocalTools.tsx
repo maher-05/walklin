@@ -39,12 +39,12 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
   const cancelAiRequests = a.cancelAiRequests;
   const [cloudConsent, setCloudConsent] = useState(false);
   const [questionText, setQuestionText] = useState('');
-  const { audioPlayer, cancelRecording } = audio;
+  const { pausePlayback, cancelRecording } = audio;
   const close = () => {
     void cancelRecording();
     cancelAiRequests?.();
     void stopSpeaking();
-    audioPlayer.pause();
+    pausePlayback();
     setCloudConsent(false);
     setQuestionText('');
     onClose();
@@ -53,8 +53,8 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
     void cancelRecording();
     cancelAiRequests?.();
     void stopSpeaking();
-    audioPlayer.pause();
-  }, [cancelAiRequests, audioPlayer, cancelRecording]);
+    pausePlayback();
+  }, [cancelAiRequests, pausePlayback, cancelRecording]);
   useEffect(() => {
     if (!visualAnswer || !p.voiceFeedbackEnabled) return;
     void speak(visualAnswer.answer, visualAnswer.language.toLowerCase().startsWith('fr') ? 'french' : 'english');
@@ -126,7 +126,7 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
             <Text style={styles.sectionTitle}>{t.voicePlayback}</Text>
             <Text style={styles.body}>{t.speechPlaybackHint}</Text>
             <View accessibilityLiveRegion="polite"><Badge label={a.speechStatus === 'speaking' ? t.speaking : t.speechIdle} tone={a.speechStatus === 'speaking' ? 'success' : 'muted'} /></View>
-            <Button label={t.replaySpeech} variant="secondary" disabled={audio.recorderState.isRecording || audio.recordingBusy || audio.playerStatus.playing} onPress={() => { audio.audioPlayer.pause(); void replayLastSpeech(); }} />
+            <Button label={t.replaySpeech} variant="secondary" disabled={audio.recorderState.isRecording || audio.recordingBusy || audio.playerStatus.playing} onPress={() => { audio.pausePlayback(); void replayLastSpeech(); }} />
             <Button label={t.stopSpeech} variant="secondary" disabled={a.speechStatus !== 'speaking'} onPress={() => { void stopSpeaking(); }} />
             {(a.speechStatus === 'error' || a.speechStatus === 'unavailable') && <Notice text={t.voiceUnavailable} error={a.speechStatus === 'error'} />}
           </Card>

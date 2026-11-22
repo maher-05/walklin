@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { AudioModule, useAudioRecorder, useAudioRecorderState, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
+import { releaseWakeAudio } from '../services/wakeAudioGuard';
 import { stopSpeaking, type SpeechStatus } from '../services/speechService';
 import type { Language, VoiceAssistantState } from '../types/assistant';
 type Runtime = { mountedRef: { current: boolean }; operationRef: { current: boolean }; generationRef: { current: number } };
@@ -24,6 +25,19 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
   const [recordingUri, setRecordingUri] = useState<string | null>(null);
   const audioPlayer = useAudioPlayer(null);
   const playerStatus = useAudioPlayerStatus(audioPlayer);
+  const playbackStarting = useRef(false);
+  const playbackAttempt = useRef(0);
+  const pausePlayback = useCallback(() => {
+    playbackAttempt.current++;
+    playbackStarting.current = false;
+    audioPlayer.pause();
+  }, [audioPlayer]);
+  useEffect(() => {
+    if (playerStatus.playing || playerStatus.didJustFinish) playbackStarting.current = false;
+  }, [playerStatus.playing, playerStatus.didJustFinish]);
+
+  const hasActiveAudio = () => recordingBusyRef.current || audioRecorder.isRecording ||
+    playbackStarting.current || audioPlayer.playing || playerStatus.playing;
 
   useEffect(() => {
     let alive = true;
@@ -84,44 +98,54 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
     }
   }, [mountedRef, operationRef, setRecordingState]);
 
-  const startRecording = useCallback(async () => {
-    if (recordingBusyRef.current || operationRef.current || audioRecorder.isRecording) return;
+  const startRecording = useCallback(async (beforeRecording = releaseWakeAudio, allowed: () => boolean = () => true): Promise<boolean> => {
+    if (recordingBusyRef.current || operationRef.current || audioRecorder.isRecording) return false;
     const attempt = ++recordingAttemptRef.current;
     const generation = generationRef.current;
-    const current = () => mountedRef.current && recordingAttemptRef.current === attempt && generationRef.current === generation;
+    const current = () => mountedRef.current && !operationRef.current &&
+      recordingAttemptRef.current === attempt && generationRef.current === generation && allowed();
     recordingBusyRef.current = true;
     setRecordingBusy(true);
     setRecordingState('requestingPermission');
     setAudioError(null);
+    let prepared = false;
     try {
+      if (!await beforeRecording() || !current()) {
+        if (current()) { setRecordingState('error'); setAudioError('recordingStartError'); }
+        return false;
+      }
       if (!micPermission) {
         const status = await AudioModule.requestRecordingPermissionsAsync();
-        if (!current()) return;
+        if (!current()) return false;
         setMicPermission(status.granted);
         if (!status.granted) {
           setRecordingState('error');
           setAudioError('permissionDenied');
-          return;
+          return false;
         }
       }
-      if (!current()) return;
+      if (!current()) return false;
       await stopSpeaking();
-      audioPlayer.pause();
+      if (!current()) return false;
+      pausePlayback();
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await audioRecorder.prepareToRecordAsync();
+      prepared = true;
       if (!current()) {
-        if (audioRecorder.isRecording) await audioRecorder.stop();
+        await audioRecorder.stop();
         await setMode(attempt);
-        return;
+        return false;
       }
       audioRecorder.record();
+      if (!audioRecorder.isRecording) throw new Error('Recording did not start.');
       if (current()) setRecordingState('listening');
+      return current();
     } catch {
       if (current()) {
         setRecordingState('error');
         setAudioError('recordingStartError');
       }
-      if (audioRecorder.isRecording) {
+      if (prepared || audioRecorder.isRecording) {
         try { await audioRecorder.stop(); } catch {
           if (mountedRef.current && recordingAttemptRef.current === attempt) {
             setRecordingState('error');
@@ -130,11 +154,12 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
         }
       }
       await setMode(attempt);
+      return false;
     } finally {
       recordingBusyRef.current = false;
       if (mountedRef.current) setRecordingBusy(false);
     }
-  }, [audioPlayer, audioRecorder, generationRef, micPermission, mountedRef, operationRef, setMode, setRecordingState]);
+  }, [audioRecorder, generationRef, micPermission, mountedRef, operationRef, pausePlayback, setMode, setRecordingState]);
 
   const stopRecording = useCallback(async () => {
     if (recordingBusyRef.current || !audioRecorder.isRecording) return;
@@ -200,26 +225,36 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
   }, [audioRecorder, mountedRef, setMode, setRecordingState]);
 
   const togglePlayback = useCallback(async () => {
+    if (audioRecorder.isRecording || recordingBusyRef.current || operationRef.current || !recordingUri) return;
+    if (playerStatus.playing || audioPlayer.playing || playbackStarting.current) {
+      pausePlayback();
+      return;
+    }
+    playbackStarting.current = true;
+    const attempt = ++playbackAttempt.current;
+    const generation = generationRef.current;
+    let started = false;
     try {
-      if (audioRecorder.isRecording || recordingBusyRef.current || operationRef.current) return;
-      if (!recordingUri) return;
-      if (playerStatus.playing) {
-        audioPlayer.pause();
-      } else {
-        await stopSpeaking();
-        if (mountedRef.current && !audioRecorder.isRecording && !recordingBusyRef.current && !operationRef.current) audioPlayer.play();
+      if (!await releaseWakeAudio()) throw new Error('Microphone release pending.');
+      await stopSpeaking();
+      if (playbackAttempt.current === attempt && mountedRef.current && generationRef.current === generation &&
+          !audioRecorder.isRecording && !recordingBusyRef.current && !operationRef.current) {
+        audioPlayer.play();
+        started = true;
       }
     } catch {
       if (mountedRef.current) {
         setRecordingState('error');
         setAudioError('playbackError');
       }
+    } finally {
+      if (!started && playbackAttempt.current === attempt) playbackStarting.current = false;
     }
-  }, [audioPlayer, audioRecorder, mountedRef, operationRef, playerStatus.playing, recordingUri, setRecordingState]);
+  }, [audioPlayer, audioRecorder, generationRef, mountedRef, operationRef, pausePlayback, playerStatus.playing, recordingUri, setRecordingState]);
 
   const stopPlayback = useCallback(() => {
     try {
-      audioPlayer.pause();
+      pausePlayback();
       void audioPlayer.seekTo(0).catch(() => {
         if (mountedRef.current) {
           setRecordingState('error');
@@ -232,7 +267,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
         setAudioError('playbackError');
       }
     }
-  }, [audioPlayer, mountedRef, setRecordingState]);
+  }, [audioPlayer, mountedRef, pausePlayback, setRecordingState]);
 
   useEffect(() => {
     if (!recorderState.isRecording) return;
@@ -243,6 +278,6 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
   const voiceState: VoiceAssistantState = speechStatus === 'speaking' ? 'speaking' : recordingState;
   return {
     audioRecorder, audioPlayer, recorderState, playerStatus, recordingUri, recordingBusy, recordingBusyRef,
-    micPermission, voiceState, audioError, startRecording, stopRecording, cancelRecording, togglePlayback, stopPlayback, requestMicPermission,
+    micPermission, voiceState, audioError, hasActiveAudio, startRecording, stopRecording, cancelRecording, togglePlayback, pausePlayback, stopPlayback, requestMicPermission,
   };
 }

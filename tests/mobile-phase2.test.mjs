@@ -8,6 +8,8 @@ function load(file, imports = {}, globals = {}) {
   const source = readFileSync(new URL(`../mobile/src/${file}`, import.meta.url), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
+  const wakeGuard = { releaseWakeAudio: async () => true };
+  imports = { './wakeAudioGuard': wakeGuard, '../services/wakeAudioGuard': wakeGuard, ...imports };
   vm.runInNewContext(code, { exports, require: key => { assert.ok(key in imports, key); return imports[key]; }, setTimeout, clearTimeout, AbortController, ...globals });
   return exports;
 }
@@ -329,7 +331,7 @@ test('assistant controls localize Start/Stop and paired navigation never re-pair
     'react-native': { ...natives, StyleSheet: { create: value => value } },
     '../state/AssistantProvider': { useWalklin: () => context }, '../constants/copy': copy, '../constants/colors': colors,
     '../components/ui': { ...Object.fromEntries(['Badge', 'Button', 'Card', 'Heading', 'Notice', 'Screen'].map(name => [name, name])), styles: ui.styles },
-    ...Object.fromEntries(['AssistantOrb', 'CameraPreview', 'CameraAi', 'DevAiTestPanel', 'LocalTools'].map(name => [`../components/${name}`, { __esModule: true, default: name }])),
+    ...Object.fromEntries(['AssistantOrb', 'CameraPreview', 'CameraAi', 'DevAiTestPanel', 'LocalTools', 'WakeWordControls'].map(name => [`../components/${name}`, { __esModule: true, default: name }])),
   };
   const screen = mount('screens/DashboardScreen.tsx', 'default', imports, [], { __DEV__: false });
   const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
@@ -521,7 +523,7 @@ test('voice controls announce local completion, preserve drafts, and stop or rep
       audio: {
         voiceState: 'completed', audioError: null, recorderState: { isRecording: false, durationMillis: 4200 },
         playerStatus: { playing: false }, recordingUri: 'file://local-only', recordingBusy: false, micPermission: true,
-        audioPlayer: { pause() { actions.push('pauseClip'); } },
+        pausePlayback() { actions.push('pauseClip'); },
         cancelRecording: async () => actions.push('cancel'),
         requestMicPermission: async () => true, startRecording: async () => {}, stopRecording: async () => {},
         togglePlayback: async () => {}, stopPlayback: () => actions.push('stopClip'),

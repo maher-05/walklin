@@ -1,4 +1,5 @@
 import * as Speech from 'expo-speech';
+import { releaseWakeAudio } from './wakeAudioGuard';
 
 export type SpeechLanguage = 'english' | 'french';
 export type SpeechSpeed = 'slow' | 'normal' | 'fast';
@@ -6,6 +7,8 @@ export type SpeechStatus = 'idle' | 'speaking' | 'unavailable' | 'error';
 export const SPEECH_RATES: Record<SpeechSpeed, number> = { slow: 0.7, normal: 0.9, fast: 1.2 };
 let speed: SpeechSpeed = 'normal';
 let generation = 0;
+let speechActive = false;
+export function isSpeechActive() { return speechActive; }
 let lastSpeech: { message: string; language: SpeechLanguage } | null = null;
 export async function replayLastSpeech(): Promise<void> { if (lastSpeech) await speak(lastSpeech.message, lastSpeech.language); }
 const listeners = new Set<(status: SpeechStatus) => void>();
@@ -34,14 +37,23 @@ export function speechChunks(message: string, limit: number): string[] {
 export async function speak(message: string, language: SpeechLanguage = 'english', { remember = true } = {}): Promise<void> {
   if (!message.trim()) return;
   const attempt = ++generation;
+  speechActive = true;
+  const finish = (status: SpeechStatus) => {
+    if (attempt !== generation) return;
+    ++generation;
+    speechActive = false;
+    publish(status);
+  };
   try {
+    if (!await releaseWakeAudio()) { finish('error'); return; }
+    if (attempt !== generation) return;
     await Speech.stop();
     if (attempt !== generation) return;
     const code = language === 'french' ? 'fr' : 'en';
     const voices = await Speech.getAvailableVoicesAsync();
     if (attempt !== generation) return;
     const voice = voices.find(item => item.language.toLowerCase().startsWith(code));
-    if (!voice) { publish('unavailable'); return; }
+    if (!voice) { finish('unavailable'); return; }
     if (remember) lastSpeech = { message, language };
     const nativeLimit = Speech.maxSpeechInputLength;
     const chunks = speechChunks(message, Number.isFinite(nativeLimit) && nativeLimit >= 2 ? Math.min(4000, nativeLimit) : 4000);
@@ -55,17 +67,17 @@ export async function speak(message: string, language: SpeechLanguage = 'english
           onDone: () => {
             if (attempt !== generation) return;
             if (index + 1 < chunks.length) say(index + 1);
-            else publish('idle');
+            else finish('idle');
           },
-          onStopped: () => { if (attempt === generation) { ++generation; publish('idle'); } },
-          onError: () => { if (attempt === generation) { ++generation; publish('error'); } },
+          onStopped: () => finish('idle'),
+          onError: () => finish('error'),
         });
-      } catch { if (attempt === generation) publish('error'); }
+      } catch { finish('error'); }
     };
     say(0);
-  } catch { if (attempt === generation) publish('error'); }
+  } catch { finish('error'); }
 }
 export async function stopSpeaking(): Promise<void> {
   const attempt = ++generation;
-  try { await Speech.stop(); if (attempt === generation) publish('idle'); } catch { if (attempt === generation) publish('error'); }
+  try { await Speech.stop(); if (attempt === generation) { speechActive = false; publish('idle'); } } catch { if (attempt === generation) publish('error'); }
 }

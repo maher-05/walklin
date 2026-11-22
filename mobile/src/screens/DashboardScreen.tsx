@@ -8,6 +8,7 @@ import CameraPreview from '../components/CameraPreview';
 import CameraAi from '../components/CameraAi';
 import LocalTools from '../components/LocalTools';
 import DevAiTestPanel from '../components/DevAiTestPanel';
+import WakeWordControls from '../components/WakeWordControls';
 import copy from '../constants/copy';
 import colors from '../constants/colors';
 
@@ -39,6 +40,7 @@ export default function DashboardScreen() {
     </Card>
     {a.authenticationNotice && <Notice error text={`${t.pairExpired}${a.authenticationNotice === 'cleanup-unconfirmed' ? ` ${t.cleanupUnknown}` : ''}`} />}
     {a.sessionError && <Notice error text={a.sessionError} />}
+    <WakeWordControls />
     <CameraPreview />
     {__DEV__ && <DevAiTestPanel />}
     <CameraAi openRecorder={() => setToolsOpen(true)} />

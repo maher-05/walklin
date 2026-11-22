@@ -12,6 +12,8 @@ function loadMobile(name, imports = {}, globals = {}) {
   const source = readFileSync(new URL(`../mobile/src/${name}`, import.meta.url), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
+  const wakeGuard = { releaseWakeAudio: async () => true };
+  imports = { './wakeAudioGuard': wakeGuard, '../services/wakeAudioGuard': wakeGuard, ...imports };
   const resolvedImports = { ...imports };
   if (!('expo-file-system' in resolvedImports)) {
     resolvedImports['expo-file-system'] = { File: class { constructor(uri) { this.uri = uri; this.name = uri.split('/').at(-1); this.exists = true; this.size = 1; } } };
@@ -338,6 +340,28 @@ test('TTS selects available French voices and cancellation prevents queued speec
   await new Promise(resolve => setImmediate(resolve));
   await speech.stopSpeaking(); resolveVoices([{ language: 'fr-FR', identifier: 'late' }]);
   await pending; assert.equal(utterances.length, 1);
+});
+
+test('existing TTS waits for wake microphone release before starting native playback', async () => {
+  const release = Promise.withResolvers();
+  const spoken = [];
+  const speech = loadMobile('services/speechService.ts', {
+    './wakeAudioGuard': { releaseWakeAudio: () => release.promise },
+    'expo-speech': {
+      stop: async () => {},
+      getAvailableVoicesAsync: async () => [{ language: 'en-US', identifier: 'en' }],
+      speak: (_, options) => spoken.push(options),
+    },
+  });
+  const pending = speech.speak('Test answer');
+  assert.equal(speech.isSpeechActive(), true);
+  assert.deepEqual(spoken, []);
+  release.resolve(true);
+  await pending;
+  assert.equal(spoken.length, 1);
+  assert.equal(speech.isSpeechActive(), true);
+  spoken[0].onDone();
+  assert.equal(speech.isSpeechActive(), false);
 });
 
 test('transient OCR speech does not leave recognized text in local replay', async () => {

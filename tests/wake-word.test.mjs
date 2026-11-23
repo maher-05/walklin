@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from '../mobile/node_modules/typescript/lib/typescript.js';
 import * as wakeWord from '../mobile/src/services/wakeWord.ts';
+import * as conversation from '../mobile/src/services/conversation.ts';
 import assert from 'node:assert/strict';
 import { createWakeController } from '../mobile/src/services/wakeWord.ts';
 import { registerWakeAudioGuard, releaseWakeAudio } from '../mobile/src/services/wakeAudioGuard.ts';
@@ -263,11 +264,13 @@ test('wake panel reveals live recording, then offers the saved clip or allows ca
     '../services/speechService': { isSpeechActive: () => false },
     '../services/wakeAudioGuard': { registerWakeAudioGuard: () => () => {} },
     '../services/wakeWord': wakeWord,
+    '../services/conversation': conversation,
+    '../services/walklinApi': {},
     '../constants/copy': { English: { duration: 'Duration', cancelRecording: 'Cancel recording' } },
     './ui': { Button: 'Button', Notice: 'Notice', Card: 'Card', styles: {} },
   };
   const exports = {};
-  vm.runInNewContext(js, { exports, require: key => imports[key], __DEV__: true });
+  vm.runInNewContext(js, { exports, require: key => imports[key], __DEV__: true, setInterval() {}, clearInterval() {} });
   const props = { openRecorder: () => calls.push('tools'), revealRecording: () => { revealCount++; } };
   function find(value, predicate) {
     if (predicate(value)) return value;
@@ -286,6 +289,7 @@ test('wake panel reveals live recording, then offers the saved clip or allows ca
     return tree;
   }
   const button = (tree, label) => find(tree, node => node?.props?.label === label);
+  button(render(), 'Pause hands-free').props.onPress();
   for (const finish of [true, false]) {
     const arm = button(render(), 'Start wake listener');
     assert.equal(arm.props.disabled, false);

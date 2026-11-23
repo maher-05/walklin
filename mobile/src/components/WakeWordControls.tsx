@@ -3,7 +3,9 @@ import { AppState, Platform, Text } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 import { useFocusEffect } from 'expo-router';
 import { useWalklin } from '../state/AssistantProvider';
-import { isSpeechActive } from '../services/speechService';
+import { isSpeechActive, speakToCompletion } from '../services/speechService';
+import { ApiError, RequestTimeoutError, askGroundedQuestion, transcribeAudio } from '../services/walklinApi';
+import { createConversation, initialConversation } from '../services/conversation';
 import { registerWakeAudioGuard } from '../services/wakeAudioGuard';
 import { createWakeController, initialWakeState, type WakeEngine } from '../services/wakeWord';
 import copy from '../constants/copy';
@@ -18,7 +20,17 @@ const text = {
     ask: 'Ask a question', finish: 'Finish recording', panel: 'Wake-word testing',
     recordingQuestion: 'Listening to your question...', finishing: 'Finishing recording...',
     next: 'Recording saved on this phone. Open the recording tools, tap Transcribe recording, then review the text and submit your question.',
-    openTools: 'Open recording tools',
+    openTools: 'Open recording tools', pauseAuto: 'Pause hands-free', resumeAuto: 'Resume hands-free',
+    transcribing: 'Transcribing your question...', asking: 'Checking the camera...', speaking: 'Reading the answer...',
+    silence: 'No speech detected. Say Hey Walklin to try again.',
+    recordingError: 'Could not finish recording. Try the manual recorder.',
+    transcriptionError: 'Transcription failed. Try again or open recording tools.',
+    frame: 'Keep the camera active and pointed at the subject, then ask again.',
+    questionError: 'Could not answer this question. Try a short question about visible objects or text.',
+    playback: 'The answer is displayed. Voice playback did not finish.',
+    timeout: 'The request timed out. Try again.',
+    authentication: 'Pair this phone again to ask questions.',
+    service: 'The local AI service is unavailable. Try again when it is running.',
     available: 'Wake engine available', unavailable: 'Wake engine unavailable. Use Ask a question.',
     allowed: 'Microphone permission granted', denied: 'Microphone permission denied',
     checking: 'Checking microphone permission', permission: 'Allow microphone',
@@ -34,7 +46,17 @@ const text = {
     ask: 'Poser une question', finish: 'Terminer l’enregistrement', panel: 'Test du mot d’activation',
     recordingQuestion: 'À l’écoute de votre question...', finishing: 'Finalisation de l’enregistrement…',
     next: 'Enregistrement sauvegardé sur ce téléphone. Ouvrez les outils, transcrivez l’enregistrement, puis relisez le texte et envoyez votre question.',
-    openTools: 'Ouvrir les outils d’enregistrement',
+    openTools: 'Ouvrir les outils d’enregistrement', pauseAuto: 'Suspendre le mode mains libres', resumeAuto: 'Reprendre le mode mains libres',
+    transcribing: 'Transcription de votre question...', asking: 'Analyse de la caméra...', speaking: 'Lecture de la réponse...',
+    silence: 'Aucune parole détectée. Dites Hey Walklin pour réessayer.',
+    recordingError: 'Impossible de terminer l’enregistrement. Essayez le mode manuel.',
+    transcriptionError: 'La transcription a échoué. Réessayez ou ouvrez les outils.',
+    frame: 'Gardez la caméra active et orientée vers le sujet, puis réessayez.',
+    questionError: 'Posez une question courte sur un objet visible ou un texte.',
+    playback: 'La réponse est affichée. La lecture audio a été interrompue.',
+    timeout: 'Le délai a expiré. Réessayez.',
+    authentication: 'Associez de nouveau ce téléphone pour poser des questions.',
+    service: 'Le service local est indisponible. Réessayez lorsqu’il sera actif.',
     available: 'Détecteur disponible', unavailable: 'Détecteur indisponible. Utilisez Poser une question.',
     allowed: 'Autorisation du microphone accordée', denied: 'Autorisation du microphone refusée',
     checking: 'Vérification de l’autorisation du microphone', permission: 'Autoriser le microphone',
@@ -54,35 +76,116 @@ export default function WakeWordControls({ openRecorder, revealRecording }: { op
   const shared = copy[preferences.language];
   const [snapshot, setStatus] = useState(initialWakeState);
   const controller = useRef<ReturnType<typeof createWakeController> | null>(null);
+  const conversation = useRef<ReturnType<typeof createConversation> | null>(null);
+  const [turn, setTurn] = useState(initialConversation);
+  const [auto, setAuto] = useState(true);
+  const autoEnabled = useRef(true);
+  const voiceEnabled = useRef(preferences.voiceFeedbackEnabled);
   const latest = useRef(assistant);
   const focused = useRef(false);
-  useLayoutEffect(() => { latest.current = assistant; }, [assistant]);
+  useLayoutEffect(() => {
+    latest.current = assistant;
+    voiceEnabled.current = preferences.voiceFeedbackEnabled;
+  }, [assistant, preferences.voiceFeedbackEnabled]);
 
   useLayoutEffect(() => {
+    let windowFocused = true;
+    let wasReady = false;
     const ready = () => {
       const a = latest.current;
-      return focused.current && AppState.currentState === 'active' && a.state === 'active' &&
+      return focused.current && windowFocused && AppState.currentState === 'active' && a.state === 'active' &&
         !!a.activeSession && !!a.pairedDevice &&
         a.ownsActiveCamera(a.activeSession.session_id, a.pairedDevice.access_token);
     };
     const instance = createWakeController({
       engine,
-      canRecord: () => ready() && !latest.current.audio.recordingBusyRef.current &&
+      canRecord: () => ready() && !session.active() && !latest.current.audio.recordingBusyRef.current &&
         !latest.current.audio.audioRecorder.isRecording,
       eligibility: () => {
         const { audio } = latest.current;
         if (!ready() || audio.hasActiveAudio() || isSpeechActive()) return 'busy';
         return audio.micPermission === true ? 'ready' : 'permission';
       },
-      record: (release, current) => latest.current.audio.startRecording(release, current),
+      record: async (release, current, triggeredByWake) => {
+        const { audio, activeSession, pairedDevice } = latest.current;
+        const automatic = triggeredByWake && autoEnabled.current;
+        const started = await audio.startRecording(release, () => current() && ready());
+        if (started && automatic && activeSession && pairedDevice) {
+          const id = activeSession.session_id;
+          const token = pairedDevice.access_token;
+          if (!current() || !latest.current.ownsActiveCamera(id, token)) {
+            await audio.cancelRecording();
+            return false;
+          }
+          const began = session.begin({
+            status: () => {
+              const sample = latest.current.audio.recorderState;
+              return {
+                isRecording: audio.audioRecorder.isRecording,
+                durationMillis: sample.isRecording ? sample.durationMillis : -1,
+                metering: sample.isRecording ? sample.metering : undefined,
+              };
+            },
+            finish: audio.stopRecording,
+            cancel: audio.cancelRecording,
+          }, {
+            transcribe: (uri, signal) => transcribeAudio(id, token, uri, signal),
+            ask: (question, signal) => askGroundedQuestion(id, token, question, signal),
+            speak: (answer, signal) => {
+              if (!voiceEnabled.current) return Promise.resolve(true);
+              if (latest.current.audio.hasActiveAudio() || isSpeechActive()) return Promise.resolve(false);
+              return speakToCompletion(answer.answer, answer.language.toLowerCase().startsWith('fr') ? 'french' : 'english', signal);
+            },
+          });
+          if (!began) { await audio.cancelRecording(); return false; }
+        }
+        return started;
+      },
       publish: value => { if (controller.current === instance) setStatus(value); },
     });
+    const session = createConversation({
+      ready: () => ready() && latest.current.audio.micPermission === true,
+      canArm: () => {
+        const state = instance.snapshot();
+        return autoEnabled.current && !!engine?.isAvailable() && state.phase === 'idle' && state.released &&
+          state.error !== 'runtime' && state.error !== 'permission' &&
+          !latest.current.audio.hasActiveAudio() && !isSpeechActive();
+      },
+      arm: () => { void instance.start(); },
+      publish: value => { if (conversation.current === session) setTurn(value); },
+      classify: (error, phase) => {
+        if (error instanceof RequestTimeoutError || (error instanceof ApiError && error.status === 504)) return 'timeout';
+        if (error instanceof ApiError) {
+          if (error.status === 401) return 'authentication';
+          if (error.code === 'stale_frame' || error.code === 'no_frame') return 'frame';
+          if (error.status >= 500 || error.status === 429) return 'service';
+        }
+        if (phase === 'transcribing') return 'transcription';
+        if (phase === 'finishing') return 'recording';
+        return phase === 'speaking' ? 'playback' : 'question';
+      },
+    });
     controller.current = instance;
+    conversation.current = session;
+    const tick = () => {
+      const eligible = ready() && latest.current.audio.micPermission === true;
+      if (!eligible && wasReady) void instance.stop();
+      wasReady = eligible;
+      session.tick();
+    };
+    const timer = setInterval(tick, 200);
     const event = engine?.addListener('onWakeState', instance.onEvent);
     const appState = AppState.addEventListener('change', next => {
-      if (next !== 'active') void instance.stop();
+      if (next !== 'active') { session.cancel(); void instance.stop(); }
     });
-    const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => { void instance.stop(); }) : null;
+    const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', () => {
+      windowFocused = false;
+      session.cancel();
+      void instance.stop();
+    }) : null;
+    const focus = Platform.OS === 'android' ? AppState.addEventListener('focus', () => {
+      windowFocused = true;
+    }) : null;
     const stop = async () => {
       const released = await instance.stop();
       if (released && controller.current !== instance) unregister();
@@ -90,23 +193,28 @@ export default function WakeWordControls({ openRecorder, revealRecording }: { op
     };
     const unregister = registerWakeAudioGuard(stop);
     return () => {
+      clearInterval(timer);
       controller.current = null;
+      conversation.current = null;
+      session.cancel();
       event?.remove();
       appState.remove();
       blur?.remove();
+      focus?.remove();
       void stop();
     };
   }, []);
 
   useFocusEffect(useCallback(() => {
     focused.current = true;
-    return () => { focused.current = false; void controller.current?.stop(); };
+    return () => { focused.current = false; conversation.current?.cancel(); void controller.current?.stop(); };
   }, []));
 
   const sessionId = assistant.activeSession?.session_id;
   useLayoutEffect(() => {
     const current = controller.current;
-    return () => { void current?.stop(); };
+    const activeConversation = conversation.current;
+    return () => { activeConversation?.reset(); void current?.stop(); };
   }, [sessionId]);
   useLayoutEffect(() => {
     if (assistant.state !== 'active' || assistant.audio.micPermission === false) void controller.current?.stop();
@@ -119,7 +227,13 @@ export default function WakeWordControls({ openRecorder, revealRecording }: { op
   const processing = audio.voiceState === 'processing';
   const seconds = audio.recorderState.isRecording ? Math.floor(audio.recorderState.durationMillis / 1000) : 0;
   const elapsed = `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;
-  const saved = audio.voiceState === 'completed' && !!audio.recordingUri;
+  const conversational = turn.phase !== 'idle';
+  const saved = !conversational && audio.voiceState === 'completed' && !!audio.recordingUri;
+  const turnNotice = turn.issue && ({
+    silence: t.silence, recording: t.recordingError, transcription: t.transcriptionError,
+    frame: t.frame, question: t.questionError, playback: t.playback, timeout: t.timeout,
+    authentication: t.authentication, service: t.service,
+  })[turn.issue];
   const shownWake = useRef(0);
   useLayoutEffect(() => {
     if (recording && snapshot.acquired && snapshot.count > shownWake.current) {
@@ -138,15 +252,25 @@ export default function WakeWordControls({ openRecorder, revealRecording }: { op
       : recording ? <>
         <Text accessibilityLiveRegion="polite" style={styles.sectionTitle}>{t.recordingQuestion}</Text>
         <Text accessibilityLabel={`${shared.duration}: ${elapsed}`} style={styles.label}>{elapsed} / 02:00</Text>
-        <Button label={t.finish} disabled={audio.recordingBusy} onPress={() => { void audio.stopRecording(); }} />
+        <Button label={t.finish} disabled={audio.recordingBusy} onPress={() => {
+          if (conversation.current?.active()) conversation.current.finish();
+          else void audio.stopRecording();
+        }} />
       </> : handingOff ? <Text accessibilityLiveRegion="polite" style={styles.sectionTitle}>{t.acquiring}</Text>
       : <Button label={t.ask} variant={__DEV__ ? 'secondary' : 'primary'}
-        disabled={audio.recordingBusy || !ready} onPress={() => { void controller.current?.activate(); }} />}
+        disabled={conversational || audio.recordingBusy || !ready} onPress={() => { void controller.current?.activate(); }} />}
     {(!processing && (recording || handingOff)) && <Button label={shared.cancelRecording} variant="secondary" onPress={() => {
       void controller.current?.stop();
-      void audio.cancelRecording();
+      if (conversation.current?.active()) conversation.current.cancel();
+      else void audio.cancelRecording();
     }} />}
     {notice && <Notice text={notice} error />}
+    {turn.phase === 'transcribing' && <Notice text={t.transcribing} />}
+    {turn.phase === 'asking' && <Notice text={t.asking} />}
+    {turn.phase === 'speaking' && <Notice text={t.speaking} />}
+    {turn.question !== '' && <Text selectable style={styles.body}>{turn.question}</Text>}
+    {turn.answer && <Text selectable accessibilityLiveRegion="polite" style={styles.sectionTitle}>{turn.answer.answer}</Text>}
+    {turnNotice && <Notice text={turnNotice} error={turn.issue !== 'silence'} />}
     {saved && <>
       <Text accessibilityLiveRegion="polite" style={styles.body}>{t.next}</Text>
       <Button label={t.openTools} variant="secondary" onPress={openRecorder} />
@@ -158,7 +282,7 @@ export default function WakeWordControls({ openRecorder, revealRecording }: { op
     {__DEV__ && <>
       <Text accessibilityRole="header" style={styles.sectionTitle}>{t.panel}</Text>
       {!recording && !processing && !handingOff &&
-        <Button label={t.start} variant="secondary" disabled={!ready || !engine?.isAvailable() ||
+        <Button label={t.start} variant="secondary" disabled={conversational || !ready || !engine?.isAvailable() ||
           audio.micPermission !== true || audio.recordingBusy ||
           audio.playerStatus.playing || assistant.speechStatus === 'speaking' || !snapshot.released || snapshot.phase !== 'idle'}
           onPress={() => { void controller.current?.start(); }} />}
@@ -172,7 +296,21 @@ export default function WakeWordControls({ openRecorder, revealRecording }: { op
       <Text accessibilityLiveRegion="polite" style={styles.body}>{t.detections} {snapshot.count}</Text>
       <Text style={styles.body}>{snapshot.released ? t.released : t.owned}</Text>
       <Button label={t.stop} variant="secondary" disabled={snapshot.released && snapshot.phase === 'idle'}
-        onPress={() => { void controller.current?.stop(); }} />
+        onPress={() => {
+          autoEnabled.current = false;
+          setAuto(false);
+          void controller.current?.stop();
+        }} />
+      {engine?.isAvailable() && <Button label={auto ? t.pauseAuto : t.resumeAuto} variant="secondary" onPress={() => {
+        autoEnabled.current = !autoEnabled.current;
+        setAuto(autoEnabled.current);
+        if (!autoEnabled.current) {
+          conversation.current?.cancel();
+          void controller.current?.stop();
+        } else if (!conversation.current?.active()) {
+          void controller.current?.start();
+        }
+      }} />}
     </>}
   </Card>;
 }

@@ -8,6 +8,7 @@ export const SPEECH_RATES: Record<SpeechSpeed, number> = { slow: 0.7, normal: 0.
 let speed: SpeechSpeed = 'normal';
 let generation = 0;
 let speechActive = false;
+let completePlayback: ((played: boolean) => void) | undefined;
 export function isSpeechActive() { return speechActive; }
 let lastSpeech: { message: string; language: SpeechLanguage } | null = null;
 export async function replayLastSpeech(): Promise<void> { if (lastSpeech) await speak(lastSpeech.message, lastSpeech.language); }
@@ -34,15 +35,28 @@ export function speechChunks(message: string, limit: number): string[] {
   if (remaining) chunks.push(remaining);
   return chunks;
 }
-export async function speak(message: string, language: SpeechLanguage = 'english', { remember = true } = {}): Promise<void> {
-  if (!message.trim()) return;
+type SpeechOptions = { remember?: boolean; signal?: AbortSignal; onComplete?: (played: boolean) => void };
+
+export async function speak(message: string, language: SpeechLanguage = 'english',
+  { remember = true, signal, onComplete }: SpeechOptions = {}): Promise<void> {
+  if (!message.trim() || signal?.aborted) { onComplete?.(false); return; }
   const attempt = ++generation;
   speechActive = true;
-  const finish = (status: SpeechStatus) => {
+  completePlayback?.(false);
+  const abort = () => { if (attempt === generation) void stopSpeaking(); };
+  completePlayback = played => {
+    signal?.removeEventListener('abort', abort);
+    onComplete?.(played);
+  };
+  signal?.addEventListener('abort', abort, { once: true });
+  const finish = (status: SpeechStatus, played = false) => {
     if (attempt !== generation) return;
     ++generation;
     speechActive = false;
+    const complete = completePlayback;
+    completePlayback = undefined;
     publish(status);
+    complete?.(played);
   };
   try {
     if (!await releaseWakeAudio()) { finish('error'); return; }
@@ -67,7 +81,7 @@ export async function speak(message: string, language: SpeechLanguage = 'english
           onDone: () => {
             if (attempt !== generation) return;
             if (index + 1 < chunks.length) say(index + 1);
-            else finish('idle');
+            else finish('idle', true);
           },
           onStopped: () => finish('idle'),
           onError: () => finish('error'),
@@ -79,5 +93,40 @@ export async function speak(message: string, language: SpeechLanguage = 'english
 }
 export async function stopSpeaking(): Promise<void> {
   const attempt = ++generation;
-  try { await Speech.stop(); if (attempt === generation) { speechActive = false; publish('idle'); } } catch { if (attempt === generation) publish('error'); }
+  try {
+    await Speech.stop();
+    if (attempt === generation) {
+      speechActive = false;
+      publish('idle');
+    }
+  } catch {
+    if (attempt === generation) publish('error');
+  } finally {
+    if (attempt === generation) {
+      const complete = completePlayback;
+      completePlayback = undefined;
+      complete?.(false);
+    }
+  }
+}
+
+export function speakToCompletion(message: string, language: SpeechLanguage, signal: AbortSignal): Promise<boolean> {
+  return new Promise(resolve => {
+    if (signal.aborted) { resolve(false); return; }
+    const playback = new AbortController();
+    const abort = () => playback.abort();
+    const complete = (played: boolean) => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      resolve(played);
+    };
+    const timer = setTimeout(() => {
+      abort();
+      // The coordinator can report the timeout, but speechActive still blocks
+      // rearming until native playback stops.
+      complete(false);
+    }, 60000);
+    signal.addEventListener('abort', abort, { once: true });
+    void speak(message, language, { signal: playback.signal, onComplete: complete });
+  });
 }

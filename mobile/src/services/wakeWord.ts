@@ -23,7 +23,7 @@ type Options = {
   engine: WakeEngine | null;
   eligibility: () => 'ready' | 'permission' | 'busy';
   canRecord: () => boolean;
-  record: (release: () => Promise<boolean>, current: () => boolean) => Promise<boolean>;
+  record: (release: () => Promise<boolean>, current: () => boolean, triggeredByWake: boolean) => Promise<boolean>;
   publish: (state: WakeState) => void;
 };
 
@@ -91,7 +91,7 @@ export function createWakeController({ engine, eligibility, canRecord, record, p
     }
   }
 
-  async function activate() {
+  async function activate(triggeredByWake = false) {
     if (handoff || !canRecord()) return;
     handoff = true;
     const attempt = generation;
@@ -100,7 +100,7 @@ export function createWakeController({ engine, eligibility, canRecord, record, p
       if (!await release() || generation !== attempt) return;
       if (!canRecord()) { update({ error: 'busy' }); return; }
       update({ phase: 'acquiring' });
-      const acquired = await record(release, () => generation === attempt);
+      const acquired = await record(release, () => generation === attempt, triggeredByWake);
       if (generation === attempt) update({ phase: 'idle', acquired, error: acquired ? null : 'recorder' });
     } catch {
       if (generation === attempt) update({ phase: 'idle', acquired: false, error: 'recorder' });
@@ -121,7 +121,7 @@ export function createWakeController({ engine, eligibility, canRecord, record, p
       });
     } else {
       update({ count: state.count + 1 });
-      if (canRecord() && !handoff) void activate();
+      if (canRecord() && !handoff) void activate(true);
       else {
         const attempt = generation;
         void release().then(released => {

@@ -643,3 +643,34 @@ test('native speech interruption and error prevent late completion from advancin
   await speech.speak('First second third'); spoken[1].onError(); spoken[1].onDone();
   assert.equal(spoken.length, 2); assert.equal(statuses.at(-1), 'error');
 });
+
+test('conversation speech waits for the final native callback and cancellation waits for native stop', async () => {
+  const played = [];
+  let stopping;
+  const speech = load('services/speechService.ts', { 'expo-speech': {
+    maxSpeechInputLength: 9,
+    stop: () => stopping?.promise ?? Promise.resolve(),
+    getAvailableVoicesAsync: async () => [{ language: 'en-US', identifier: 'test' }],
+    speak: (_, options) => played.push(options),
+  } });
+  const signal = new AbortController();
+  let result;
+  const complete = speech.speakToCompletion('walklin test', 'english', signal.signal).then(value => { result = value; });
+  await new Promise(resolve => setImmediate(resolve));
+  played[0].onDone();
+  assert.equal(result, undefined);
+  assert.equal(speech.isSpeechActive(), true);
+  played[1].onDone();
+  await complete;
+  assert.equal(result, true);
+  assert.equal(speech.isSpeechActive(), false);
+
+  const cancelled = speech.speakToCompletion('hello', 'english', signal.signal);
+  await new Promise(resolve => setImmediate(resolve));
+  stopping = Promise.withResolvers();
+  signal.abort();
+  assert.equal(speech.isSpeechActive(), true);
+  stopping.resolve();
+  assert.equal(await cancelled, false);
+  assert.equal(speech.isSpeechActive(), false);
+});

@@ -1,0 +1,40 @@
+WALKLIN STAGE 10 — FACE REDACTION HANDOFF TO MAHER
+
+Files:
+  multimedia/processing/face_redaction.py
+  multimedia/tests/test_face_redaction.py
+
+Reusable interface:
+  from processing.face_redaction import blur_faces, FaceRedactionError
+  redacted_bgr = blur_faces(original_bgr)
+
+Input: OpenCV uint8 BGR HxWx3 NumPy ndarray
+Output: a NEW ndarray with identical dimensions, dtype, and channel order
+Exception: FaceRedactionError (MUST skip storage/cloud send; do not fall back to input)
+Dependencies: opencv-python (cv2), numpy (existing dependencies); bundled Haar cascade XML in cv2.data
+No recognition, identification, writes, or network access.
+
+Integration locations (Maher owns):
+  1. AFTER quality & novelty selection, BEFORE persisting JPEG.
+  2. BEFORE EVERY Gemini frame upload, including live-session frames.
+  Keep explicit Gemini consent; blur alone does not authorize upload.
+  Do not retain unblurred temporary files, thumbnails, or embeddings unexpectedly.
+
+Example:
+  try:
+      safe_frame = blur_faces(frame_bgr)
+  except FaceRedactionError as exc:
+      # Log without exposing frame content; skip save or cloud transmission
+      raise PrivacyProcessingError("Face redaction failed") from exc
+  # Only the returned safe_frame is allowed into the storage or cloud path.
+
+IMPORTANT LIMITATION: OpenCV's baseline frontal-face Haar detector can miss
+faces, including profile, occluded, dark, tiny, or rotated faces. A zero-face
+result IS NOT proof that a frame is anonymous. Before deployment, validate on
+real phone frames; consider a stronger detector and an explicit privacy policy
+for uncertain frames. Never claim guaranteed anonymity.
+
+Testing:
+  python -m unittest discover -s multimedia/tests -p "test_face_redaction.py" -v
+
+Do not extract this ZIP over Maher's backend; it adds two multimedia files only.

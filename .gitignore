@@ -274,3 +274,8 @@ backend/.venv312/
 
 # Local retention cleanup test images
 /multimedia/tests/retention_test_files/
+
+# Local Stage 10 testing
+.venv-face-test/
+face_test/
+walklin_stage10_face_redaction.zip

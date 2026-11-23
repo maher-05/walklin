@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState, type ComponentRef } from 'react';
 import { router } from 'expo-router';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, type ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Heading, Notice, Screen, styles } from '../components/ui';
 import AssistantOrb from '../components/AssistantOrb';
@@ -16,12 +16,17 @@ export default function DashboardScreen() {
   const { preferences, assistant: a, health } = useWalklin();
   const t = copy[preferences.language];
   const [toolsOpen, setToolsOpen] = useState(false);
+  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
+  const wakeTop = useRef(0);
+  const revealRecording = useCallback(() => {
+    scroll.current?.scrollTo({ y: wakeTop.current, animated: true });
+  }, []);
   const speaking = a.speechStatus === 'speaking';
   const recording = a.audio.recorderState.isRecording;
   const label = recording ? t.micOn : speaking ? t.speaking : ({ inactive: t.idle, starting: t.starting, active: t.active, stopping: t.stopping, stopped: t.stopped, error: t.error })[a.state];
   const message = recording ? t.recordingHint : ({ inactive: t.idleHint, starting: t.startingHint, active: t.activeHint, stopping: t.stoppingHint, stopped: t.stoppedHint, error: t.errorHint })[a.state];
   const duration = `${Math.floor(a.sessionSeconds / 60).toString().padStart(2, '0')}:${String(a.sessionSeconds % 60).padStart(2, '0')}`;
-  return <Screen>
+  return <Screen scrollRef={scroll}>
     <View style={styles.row}>
       <View style={s.brand}><View style={s.monogram}><Text accessible={false} allowFontScaling={false} style={s.mark}>W</Text></View><Text style={s.brandName}>walklin<Text style={{ color: colors.primary }}>.</Text></Text></View>
       <Pressable accessibilityRole="button" accessibilityLabel={a.pairedDevice ? t.paired : t.pairPhone} onPress={() => a.pairedDevice ? router.push('/settings') : a.setPairingModalVisible(true)} style={{ minHeight: 48, justifyContent: 'center' }}>
@@ -40,7 +45,9 @@ export default function DashboardScreen() {
     </Card>
     {a.authenticationNotice && <Notice error text={`${t.pairExpired}${a.authenticationNotice === 'cleanup-unconfirmed' ? ` ${t.cleanupUnknown}` : ''}`} />}
     {a.sessionError && <Notice error text={a.sessionError} />}
-    <WakeWordControls />
+    <View onLayout={event => { wakeTop.current = event.nativeEvent.layout.y; }}>
+      <WakeWordControls openRecorder={() => setToolsOpen(true)} revealRecording={revealRecording} />
+    </View>
     <CameraPreview />
     {__DEV__ && <DevAiTestPanel />}
     <CameraAi openRecorder={() => setToolsOpen(true)} />

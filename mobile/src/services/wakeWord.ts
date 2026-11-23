@@ -58,7 +58,7 @@ export function createWakeController({ engine, eligibility, canRecord, record, p
     releaseTask = target.start.catch(() => {}).then(() => engine.stop(target.id)).then(
       () => {
         releaseTarget = null;
-        update({ released: true, phase: 'idle', error: state.error === 'release' ? null : state.error });
+        update({ released: true, phase: handoff ? 'acquiring' : 'idle', error: state.error === 'release' ? null : state.error });
         return true;
       },
       () => {
@@ -97,7 +97,8 @@ export function createWakeController({ engine, eligibility, canRecord, record, p
     const attempt = generation;
     update({ acquired: null, error: null });
     try {
-      if (!await release() || generation !== attempt || !canRecord()) return;
+      if (!await release() || generation !== attempt) return;
+      if (!canRecord()) { update({ error: 'busy' }); return; }
       update({ phase: 'acquiring' });
       const acquired = await record(release, () => generation === attempt);
       if (generation === attempt) update({ phase: 'idle', acquired, error: acquired ? null : 'recorder' });
@@ -121,7 +122,12 @@ export function createWakeController({ engine, eligibility, canRecord, record, p
     } else {
       update({ count: state.count + 1 });
       if (canRecord() && !handoff) void activate();
-      else void stop();
+      else {
+        const attempt = generation;
+        void release().then(released => {
+          if (released && generation === attempt) update({ error: 'busy' });
+        });
+      }
     }
   }
 

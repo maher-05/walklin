@@ -479,7 +479,7 @@ test('recording start and stop failures restore audio mode and expose retryable 
     isRecording: false,
     async prepareToRecordAsync() { if (failPrepare) throw new Error('device unavailable'); },
     record() { this.isRecording = true; },
-    async stop() { if (failStop) throw new Error('stop failed'); this.isRecording = false; },
+    async stop() { this.isRecording = false; if (failStop) throw new Error('stop failed'); },
   };
   const modes = [];
   const screen = mount('hooks/useLocalAudio.ts', 'useLocalAudio', {
@@ -509,6 +509,11 @@ test('recording start and stop failures restore audio mode and expose retryable 
   assert.equal(screen.current.audioError, 'recordingStopError');
   assert.equal(screen.current.recordingBusy, false);
   assert.equal(modes.at(-1).allowsRecording, false);
+  assert.equal(screen.current.hasActiveAudio(), true);
+  assert.equal(await screen.current.startRecording(), false);
+  failStop = false;
+  await screen.current.cancelRecording();
+  assert.equal(screen.current.hasActiveAudio(), false);
   screen.unmount();
 });
 
@@ -534,6 +539,13 @@ test('voice controls announce local completion, preserve drafts, and stop or rep
       busy: false, text: '', setText() {}, save() {}, clear() {}, editingId: null, edit() {}, cancelEdit() {}, remove: async () => {},
     },
   };
+  const submissions = [];
+  Object.assign(context.assistant, {
+    activeSession: { session_id: 'current' },
+    askingVisualQuestion: false,
+    transcriptionText: 'Quel texte vois-tu ?',
+    submitVisualQuestion: async (...args) => submissions.push(args),
+  });
   let closed = 0, replayed = 0, spokenStopped = 0;
   const screen = mount('components/LocalTools.tsx', 'default', {
     'react-native': {
@@ -552,6 +564,11 @@ test('voice controls announce local completion, preserve drafts, and stop or rep
   assert.match(text, /Enregistrement sauvegardé/);
   assert.ok(all.some(node => node.type === ui.Notice && node.props.text === t.recordingReady));
   assert.match(text, /Question locale/);
+  const ask = all.find(node => node.type === ui.Button && node.props.label === t.askVisualQuestion);
+  assert.equal(ask.props.disabled, false);
+  ask.props.onPress();
+  await screen.flush();
+  assert.deepEqual(submissions, [['Quel texte vois-tu ?', false]]);
   const replay = all.find(node => node.type === ui.Button && node.props.label === t.replaySpeech);
   const stop = all.find(node => node.type === ui.Button && node.props.label === t.stopSpeech);
   assert.ok(replay && stop);
@@ -665,6 +682,8 @@ test('conversation speech waits for the final native callback and cancellation w
   assert.equal(result, true);
   assert.equal(speech.isSpeechActive(), false);
 
+  await speech.replayLastSpeech();
+  assert.equal(played.length, 2);
   const cancelled = speech.speakToCompletion('hello', 'english', signal.signal);
   await new Promise(resolve => setImmediate(resolve));
   stopping = Promise.withResolvers();

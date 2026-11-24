@@ -127,6 +127,6 @@ export function speakToCompletion(message: string, language: SpeechLanguage, sig
       complete(false);
     }, 60000);
     signal.addEventListener('abort', abort, { once: true });
-    void speak(message, language, { signal: playback.signal, onComplete: complete });
+    void speak(message, language, { remember: false, signal: playback.signal, onComplete: complete });
   });
 }

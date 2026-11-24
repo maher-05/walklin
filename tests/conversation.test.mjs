@@ -5,7 +5,7 @@ import { createWakeController } from '../mobile/src/services/wakeWord.ts';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function setup(overrides = {}) {
+function setup(overrides = {}, reportTiming) {
   let time = 0;
   let level = -15;
   let sessionReady = true;
@@ -33,6 +33,7 @@ function setup(overrides = {}) {
     publish: value => { state = value; phases.push(value.phase); },
     classify: error => error.message,
     now: () => time,
+    reportTiming,
   });
   wake = createWakeController({
     engine: {
@@ -183,4 +184,47 @@ test('missing metering discards the clip and sustained speech still reaches the 
   await flush();
   assert.equal(long.state.phase, 'idle');
   assert.equal(long.calls.filter(call => call === 'finish').length, 1);
+});
+
+test('separated noise spikes do not confirm the start of a question', async () => {
+  const h = setup();
+  await h.detect();
+  h.advance(200, -22);
+  h.advance(200, -70);
+  h.advance(200, -22);
+  h.advance(5000, -70);
+  await flush();
+  assert.equal(h.state.issue, 'silence');
+  assert.equal(h.calls.at(-1), 'discard');
+});
+
+test('reports elapsed stages without recording the transcript or answer', async () => {
+  const metrics = [];
+  const h = setup({
+    async transcribe() {
+      h.advance(5000, -70);
+      return { text: 'example question' };
+    },
+  }, value => metrics.push(value));
+  await h.detect();
+  await h.speakAndPause();
+  h.advance(500, -70);
+  await flush();
+  assert.deepEqual(metrics.map(metric => metric.stage),
+    ['recording', 'finishing', 'transcribing', 'asking', 'speaking', 'rearm']);
+  assert.deepEqual(metrics[2], { stage: 'transcribing', elapsedMs: 5000, firstTurn: true });
+  assert.equal(metrics.at(-1).elapsedMs, 500);
+  assert.ok(!JSON.stringify(metrics).includes('example question'));
+});
+
+test('reset before recording cleanup keeps the old turn out of the replacement session', async () => {
+  const h = setup();
+  await h.detect();
+  const resetAt = h.phases.length;
+  h.flow.reset();
+  await flush();
+  assert.equal(h.state.phase, 'idle');
+  assert.equal(h.state.question, '');
+  assert.equal(h.state.answer, null);
+  assert.ok(!h.phases.slice(resetAt).includes('finishing'));
 });

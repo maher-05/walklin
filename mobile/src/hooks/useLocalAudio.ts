@@ -12,6 +12,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
   const [recordingBusy, setRecordingBusy] = useState(false);
   const recordingBusyRef = useRef(false);
   const recordingModeNeedsReset = useRef(false);
+  const recorderStopUnconfirmed = useRef(false);
   const recordingAttemptRef = useRef(0);
   const [recordingState, setRecordingStateValue] = useState<RecordingState>('idle');
   const recordingStateRef = useRef<RecordingState>('idle');
@@ -37,7 +38,8 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
     if (playerStatus.playing || playerStatus.didJustFinish) playbackStarting.current = false;
   }, [playerStatus.playing, playerStatus.didJustFinish]);
 
-  const hasActiveAudio = () => recordingBusyRef.current || recordingModeNeedsReset.current || audioRecorder.isRecording ||
+  const needsRecordingCleanup = () => recordingModeNeedsReset.current || recorderStopUnconfirmed.current;
+  const hasActiveAudio = () => recordingBusyRef.current || needsRecordingCleanup() || audioRecorder.isRecording ||
     playbackStarting.current || audioPlayer.playing || playerStatus.playing;
 
   useEffect(() => {
@@ -60,6 +62,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
       recordingModeNeedsReset.current = false;
       return true;
     } catch {
+      recordingModeNeedsReset.current = true;
       if (mountedRef.current && recordingAttemptRef.current === attempt) {
         setRecordingState('error');
         setAudioError('audioModeError');
@@ -100,8 +103,14 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
     }
   }, [mountedRef, operationRef, setRecordingState]);
 
+  const releaseRecorder = useCallback(async () => {
+    recorderStopUnconfirmed.current = true;
+    await audioRecorder.stop();
+    recorderStopUnconfirmed.current = false;
+  }, [audioRecorder]);
+
   const startRecording = useCallback(async (beforeRecording = releaseWakeAudio, allowed: () => boolean = () => true): Promise<boolean> => {
-    if (recordingBusyRef.current || operationRef.current || audioRecorder.isRecording) return false;
+    if (recordingBusyRef.current || operationRef.current || audioRecorder.isRecording || recorderStopUnconfirmed.current || recordingModeNeedsReset.current) return false;
     const attempt = ++recordingAttemptRef.current;
     const generation = generationRef.current;
     const current = () => mountedRef.current && !operationRef.current &&
@@ -135,7 +144,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
       await audioRecorder.prepareToRecordAsync();
       prepared = true;
       if (!current()) {
-        await audioRecorder.stop();
+        await releaseRecorder();
         await setMode(attempt);
         return false;
       }
@@ -149,7 +158,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
         setAudioError('recordingStartError');
       }
       if (prepared || audioRecorder.isRecording) {
-        try { await audioRecorder.stop(); } catch {
+        try { await releaseRecorder(); } catch {
           if (mountedRef.current && recordingAttemptRef.current === attempt) {
             setRecordingState('error');
             setAudioError('recordingStopError');
@@ -162,7 +171,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
       recordingBusyRef.current = false;
       if (mountedRef.current) setRecordingBusy(false);
     }
-  }, [audioRecorder, generationRef, micPermission, mountedRef, operationRef, pausePlayback, setMode, setRecordingState]);
+  }, [audioRecorder, generationRef, micPermission, mountedRef, operationRef, pausePlayback, releaseRecorder, setMode, setRecordingState]);
 
   const stopRecording = useCallback(async () => {
     if (recordingBusyRef.current || !audioRecorder.isRecording) return;
@@ -173,7 +182,7 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
     setAudioError(null);
     let completedUri: string | null = null;
     try {
-      await audioRecorder.stop();
+      await releaseRecorder();
       if (mountedRef.current && recordingAttemptRef.current === attempt) {
         const uri = audioRecorder.uri;
         setRecordingUri(uri ?? null);
@@ -197,10 +206,10 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
       if (mountedRef.current) setRecordingBusy(false);
     }
     return mountedRef.current && recordingAttemptRef.current === attempt ? completedUri : null;
-  }, [audioPlayer, audioRecorder, mountedRef, setMode, setRecordingState]);
+  }, [audioPlayer, audioRecorder, mountedRef, releaseRecorder, setMode, setRecordingState]);
 
   const cancelRecording = useCallback(async () => {
-    const active = audioRecorder.isRecording || recordingStateRef.current === 'requestingPermission' || recordingStateRef.current === 'listening' || recordingStateRef.current === 'processing';
+    const active = recorderStopUnconfirmed.current || recordingModeNeedsReset.current || audioRecorder.isRecording || recordingStateRef.current === 'requestingPermission' || recordingStateRef.current === 'listening' || recordingStateRef.current === 'processing';
     if (!active) return;
     const attempt = ++recordingAttemptRef.current;
     if (mountedRef.current) {
@@ -208,14 +217,11 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
       setAudioError(null);
       setRecordingUri(null);
     }
-    const wasBusy = recordingBusyRef.current;
-    const ownsLock = !wasBusy;
-    if (ownsLock) {
-      recordingBusyRef.current = true;
-      if (mountedRef.current) setRecordingBusy(true);
-    }
+    if (recordingBusyRef.current) return;
+    recordingBusyRef.current = true;
+    if (mountedRef.current) setRecordingBusy(true);
     try {
-      if (audioRecorder.isRecording && !wasBusy) await audioRecorder.stop();
+      if (audioRecorder.isRecording || recorderStopUnconfirmed.current) await releaseRecorder();
     } catch {
       if (mountedRef.current && recordingAttemptRef.current === attempt) {
         setRecordingState('error');
@@ -223,15 +229,13 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
       }
     } finally {
       await setMode(attempt);
-      if (ownsLock) {
-        recordingBusyRef.current = false;
-        if (mountedRef.current) setRecordingBusy(false);
-      }
+      recordingBusyRef.current = false;
+      if (mountedRef.current) setRecordingBusy(false);
     }
-  }, [audioRecorder, mountedRef, setMode, setRecordingState]);
+  }, [audioRecorder, mountedRef, releaseRecorder, setMode, setRecordingState]);
 
   const togglePlayback = useCallback(async () => {
-    if (audioRecorder.isRecording || recordingBusyRef.current || operationRef.current || !recordingUri) return;
+    if (audioRecorder.isRecording || recordingBusyRef.current || recorderStopUnconfirmed.current || recordingModeNeedsReset.current || operationRef.current || !recordingUri) return;
     if (playerStatus.playing || audioPlayer.playing || playbackStarting.current) {
       pausePlayback();
       return;
@@ -284,6 +288,6 @@ export function useLocalAudio({ mountedRef, operationRef, generationRef }: Runti
   const voiceState: VoiceAssistantState = speechStatus === 'speaking' ? 'speaking' : recordingState;
   return {
     audioRecorder, audioPlayer, recorderState, playerStatus, recordingUri, recordingBusy, recordingBusyRef,
-    micPermission, voiceState, audioError, hasActiveAudio, startRecording, stopRecording, cancelRecording, togglePlayback, pausePlayback, stopPlayback, requestMicPermission,
+    micPermission, voiceState, audioError, hasActiveAudio, needsRecordingCleanup, startRecording, stopRecording, cancelRecording, togglePlayback, pausePlayback, stopPlayback, requestMicPermission,
   };
 }

@@ -2,6 +2,9 @@ import os
 import uuid
 from pathlib import Path
 import cv2
+import numpy as np
+
+from processing.face_redaction import blur_faces
 
 
 # Get the multimedia folder location
@@ -9,6 +12,23 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Folder where images will be stored
 FRAMES_DIR = BASE_DIR / "storage" / "frames"
+
+
+def _validate_redacted_image(original, redacted) -> np.ndarray:
+    """Reject malformed redaction output before any storage side effect."""
+    if not isinstance(original, np.ndarray) or original.ndim != 3 or original.shape[2] != 3:
+        raise ValueError("Image must be a three-channel array.")
+    if (
+        not isinstance(redacted, np.ndarray)
+        or redacted.dtype != np.uint8
+        or redacted.ndim != 3
+        or redacted.shape != original.shape
+        or redacted.shape[2] != 3
+        or redacted.shape[0] == 0
+        or redacted.shape[1] == 0
+    ):
+        raise ValueError("Face redaction returned an invalid image.")
+    return np.array(redacted, dtype=np.uint8, copy=True, order="C")
 
 def save_image(image, filename):
 
@@ -22,6 +42,10 @@ def save_image(image, filename):
     if not filename.lower().endswith(".jpg"):
         raise ValueError("Only JPG filenames are allowed.")
 
+    # Redaction is the final storage boundary: every JPEG-writing caller,
+    # including process_and_save_frame(), receives only the safe copy.
+    safe_image = _validate_redacted_image(image, blur_faces(image))
+
     FRAMES_DIR.mkdir(parents=True, exist_ok=True)
 
     image_path = FRAMES_DIR / filename
@@ -29,7 +53,7 @@ def save_image(image, filename):
 
     try:
         # Encode the JPEG in memory
-        success, encoded_image = cv2.imencode(".jpg", image)
+        success, encoded_image = cv2.imencode(".jpg", safe_image)
 
         if not success:
             raise ValueError("Could not encode the image.")

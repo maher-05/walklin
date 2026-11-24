@@ -182,6 +182,20 @@ create a second storage pipeline. Automatic analysis is disabled by default
 until Zeinab's face-redaction boundary is validated. Retention/deletion and
 public historical retrieval remain separately controlled features.
 
+## Privacy boundary (post-Phase 10)
+
+The storage boundary calls Zeinab's `multimedia.processing.face_redaction`
+implementation before JPEG encoding. The Gemini client applies the same
+redaction boundary before constructing a cloud request. Both paths fail closed:
+if the redaction processor is unavailable or returns an invalid image, the
+operation is rejected and no unredacted fallback is written or uploaded.
+
+This is a lightweight Haar-cascade blur, not an anonymity guarantee. Profiles,
+occlusion, low light, small faces, and detector failures still require review.
+No raw frames are logged. The live WebRTC viewer is intentionally unchanged, and
+automatic OCR/YOLO remains opt-in until the team approves redaction quality and
+retention policy.
+
 ## Automatic OCR/YOLO analysis (opt-in)
 
 When `WALKLIN_AUTO_ANALYSIS_ENABLED=1`, the runtime submits each accepted,

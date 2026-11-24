@@ -1,6 +1,6 @@
 
-opencv-python
-numpy
+opencv-python-headless==4.10.0.84
+numpy>=1.26,<2.0
 psycopg[binary]
 open-clip-torch==4.2.2
 torch==2.15.0

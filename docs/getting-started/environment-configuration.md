@@ -54,6 +54,35 @@ WALKLIN_BACKEND_PROXY_TARGET=http://host.docker.internal:8000
 PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=False
 ```
 
+The backend uses one OpenCV distribution (`opencv-python-headless`) and NumPy
+1.26.x for the face-redaction cascade compatibility validated by the
+multimedia package. Do not install `opencv-python` alongside the headless
+package in this environment. PaddleOCR and YOLO remain isolated in their own
+environments.
+
+For a local real-multimedia backend, create or update the backend environment
+from the repository root (PowerShell):
+
+```powershell
+py -3.11 -m venv backend/.venv
+backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt
+backend/.venv/Scripts/python.exe -m pip check
+```
+
+The direct multimedia package has a separate environment. Use it only when
+running the package or its optional OpenCLIP indexing tools directly; do not
+install its requirements into `backend/.venv`:
+
+```powershell
+py -3.11 -m venv multimedia/.venv
+multimedia/.venv/Scripts/python.exe -m pip install -r multimedia/requirements.txt
+multimedia/.venv/Scripts/python.exe -m pip check
+```
+
+The two environments intentionally use the same headless OpenCV 4.10.0.84 and
+NumPy 1.26-compatible line. PaddleOCR, YOLO/Torch and Faster-Whisper remain in
+their own worker environments.
+
 The hybrid script supplies `DB_HOST=127.0.0.1`, `DB_PORT=5433`, the YOLO
 checkpoint path, and worker URLs for the Windows backend. In the full Compose
 profile, service names and PostgreSQL port 5432 are used instead.

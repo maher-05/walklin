@@ -1,4 +1,4 @@
-"""Provision the pinned Sherpa-ONNX files for a local debug APK."""
+"""Provision the pinned Sherpa-ONNX files for local Android builds."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -82,7 +82,7 @@ def provision(cache):
             write(assets / f"{part}.onnx", asset(f"{part}-epoch-12-avg-2-chunk-16-left-64.onnx"))
 
     marker.write_text("Sherpa-ONNX 1.12.34\n", encoding="utf-8")
-    print("Prepared Sherpa-ONNX 1.12.34 and Hey Walklin assets for the local debug APK.")
+    print("Prepared Sherpa-ONNX 1.12.34 and Hey Walklin assets for local Android builds.")
 
 
 if __name__ == "__main__":

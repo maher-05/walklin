@@ -28,7 +28,7 @@ export default function App() {
   const [dashboardToken, setDashboardToken] = useState('');
   const [authorizationExpired, setAuthorizationExpired] = useState(false);
   const changeDashboardToken = useCallback((next: string) => { setAuthorizationExpired(!next); setDashboardToken(next); }, []);
-  const [overview, setOverview] = useState<Overview>({ token: '', phones: 0, sessions: 0, online: false });
+  const [overview, setOverview] = useState<Overview>({ token: '', phones: [], sessions: 0, streams: 0, online: false });
   // Track the currently selected page
   const [activePage, setActivePage] = useState<Page>(() => pageFromHash(location.hash));
   const [reducedMotion, setReducedMotion] = useState(() => { try { return localStorage.getItem('walklin-reduced-motion') === 'true'; } catch { return false; } });
@@ -63,6 +63,7 @@ export default function App() {
 
   // Get the translations for the selected language
   const t = translations[language];
+  const authorizedOverview = overview.token === dashboardToken && overview.online ? overview : undefined;
 
   return (
     <div className="app-layout" data-reduced-motion={reducedMotion}>
@@ -92,7 +93,7 @@ export default function App() {
             language={language}
             paired={!!dashboardToken}
             backendStatus={backendStatus}
-            overview={overview.token === dashboardToken ? overview : undefined}
+            overview={authorizedOverview}
             onPaired={changeDashboardToken}
             onOpenLiveSession={() => navigate('Live Session')}
             onOpenLinking={() => navigate('Device Linking')}
@@ -104,16 +105,29 @@ export default function App() {
   hidden={activePage !== 'Live Session'}
   className="live-session-container"
 >
-  <LiveSessionPage onOpenLinking={() => navigate('Device Linking')} t={t} language={language} dashboardToken={dashboardToken} onTokenChange={changeDashboardToken} onOverview={setOverview} />
+  <LiveSessionPage onOpenLinking={() => navigate('Device Linking')} language={language} dashboardToken={dashboardToken} onTokenChange={changeDashboardToken} onOverview={setOverview} />
 </div>
 
-        {activePage === 'Device Linking' && (dashboardToken ? <DeviceLinking key={dashboardToken} token={dashboardToken} french={language === 'fr'} onAuthLost={() => changeDashboardToken('')} /> : <section className="content-card"><h3>{language === 'fr' ? 'Appairez ce navigateur' : 'Pair this browser first'}</h3><button className="primary-button" onClick={() => navigate('Dashboard')}>{t.dashboard}</button></section>)}
+        {activePage === 'Device Linking' && (dashboardToken ? <div className="page-stack">
+          <DeviceLinking key={dashboardToken} token={dashboardToken} french={language === 'fr'} onAuthLost={() => changeDashboardToken('')} />
+          <section className="content-card">
+            <h3>{language === 'fr' ? 'Téléphones autorisés' : 'Authorized phones'}</h3>
+            {!authorizedOverview
+              ? <p role="status">{language === 'fr' ? 'Autorisations indisponibles' : 'Authorization data unavailable'}</p>
+              : authorizedOverview.phones.length === 0
+                ? <p>{language === 'fr' ? 'Aucun téléphone autorisé' : 'No authorized phones'}</p>
+                : <ul className="phone-list">{authorizedOverview.phones.map(phone => <li key={phone.link_id}>
+                  <div><strong>{phone.phone_name}</strong><small>{new Date(phone.approved_at).toLocaleString(language)}</small></div>
+                </li>)}</ul>}
+          </section>
+        </div> : <section className="content-card"><h3>{language === 'fr' ? 'Appairez ce navigateur' : 'Pair this browser first'}</h3><button className="primary-button" onClick={() => navigate('Dashboard')}>{t.dashboard}</button></section>)}
         {/* Application settings */}
         {activePage === 'Settings' && (
           <SettingsPage
             language={language}
             onLanguageChange={changeLanguage}
             reducedMotion={reducedMotion} onMotionChange={changeMotion}
+            onSignOut={dashboardToken ? () => { setDashboardToken(''); setAuthorizationExpired(false); navigate('Dashboard'); } : undefined}
             t={t}
           />
         )}

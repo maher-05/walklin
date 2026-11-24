@@ -20,14 +20,9 @@ export default function Topbar({ activePage, t, paired }: TopbarProps) {
 
   return (
     <header className="topbar">
-      <div>
-        <p className="eyebrow">
-          WALKLIN / {title.toUpperCase()}
-        </p>
-        <h2>{title}</h2>
-      </div>
+      <h2>{title}</h2>
 
-      <span className="connection-status">{paired ? t.paired : t.disconnected}</span>
+      <span className="connection-status">{paired ? t.paired : t.dashboard === 'Dashboard' ? 'Browser pairing required' : 'Appairage du navigateur requis'}</span>
     </header>
   );
 }

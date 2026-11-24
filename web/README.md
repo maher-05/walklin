@@ -1,38 +1,20 @@
-# Walklin dashboard
+# Walklin web dashboard
 
-The web directory contains Mario's React/Vite dashboard. It communicates with
-the FastAPI Application Backend through the Vite development proxy; it does
-not call OCR, YOLO, STT, PostgreSQL, or Gemini directly.
-
-## Development
-
-The recommended startup is from the repository root:
+Run the dashboard with the locked Node dependencies.
 
 ```powershell
-.\scripts\start-hybrid.ps1
-```
-
-Then open `http://localhost:5173`. The Docker web service proxies API traffic
-to `http://host.docker.internal:8000`. For an all-Windows run, use the
-repository's `start-walklin.ps1` manager and open the backend development page
-when appropriate.
-
-Manual web commands:
-
-```powershell
-cd web
+Set-Location web
 npm.cmd ci
 npm.cmd run dev
+```
+
+Vite proxies `/api/v1` to `http://127.0.0.1:8000` by default. For a different development backend set `WALKLIN_BACKEND_PROXY_TARGET` in the shell before starting Vite. A deployment can proxy `/api/v1` on the dashboard’s HTTPS origin or use an explicit HTTPS `VITE_API_BASE_URL` ending in `/api/v1`. For a separate origin, configure the Application Backend to authorize the dashboard origin. Keep tokens and provider keys out of Vite environment configuration.
+
+Pair the browser with the six-digit backend code. Open Device Linking and generate the temporary eight-digit approval code. The phone owner previews and approves it, then starts a session on the phone. Open Live Session to view an authorized publisher. Choose a session when multiple streams are available, use the viewer controls to disconnect or reconnect, and open diagnostics for video statistics. Ending the session or revoking the browser on the phone closes access.
+
+Browser authentication is held in memory. Reloading or signing out requires pairing again. Language and reduced motion settings are stored locally. WebRTC behavior across separate networks depends on the backend’s deployed ICE transport.
+
+```powershell
 npm.cmd run lint
 npm.cmd run build
 ```
-
-Dashboard authentication and active-session discovery use the existing paired
-dashboard token and phone-approved link. Tokens remain in runtime memory. A
-dashboard may view only sessions authorized by an active link; do not put
-tokens or approval codes in URLs, source files, or logs.
-
-For pairing, automatic discovery, proxy troubleshooting, and physical Samsung
-validation, use the central [documentation index](../docs/README.md),
-[installation guide](../docs/getting-started/installation.md), and
-[testing guide](../docs/development/testing.md).

@@ -1,9 +1,10 @@
-export function resolveApiBaseUrl(value?: string): string {
+export function resolveApiBaseUrl(value?: string, requireHttps = false): string {
   if (!value?.trim()) return '/api/v1';
   const url = new URL(value.trim());
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error('Invalid Application Backend URL.');
   }
+  if (requireHttps && url.protocol !== 'https:') throw new Error('The production Application Backend URL must use HTTPS.');
   const result = url.toString().replace(/\/+$/, '');
   if (!result.endsWith('/api/v1')) throw new Error('Application Backend URL must end in /api/v1.');
   return result;
@@ -23,7 +24,7 @@ export async function request<T>(path: string, token: string, options: RequestIn
   const { expectedStatus, ...fetchOptions } = options;
   const timeout = AbortSignal.timeout(35000);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  const response = await fetch(`${resolveApiBaseUrl(import.meta.env?.VITE_API_BASE_URL)}${path}`, {
+  const response = await fetch(`${resolveApiBaseUrl(import.meta.env?.VITE_API_BASE_URL, import.meta.env?.PROD)}${path}`, {
     ...fetchOptions, signal,
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   });

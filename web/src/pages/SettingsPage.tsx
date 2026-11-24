@@ -12,19 +12,18 @@ type SettingsPageProps = {
   t: Translation;
   reducedMotion: boolean;
   onMotionChange: (value: boolean) => void;
+  onSignOut?: () => void;
 };
 
 export default function SettingsPage({
   language,
   onLanguageChange,
-  t, reducedMotion, onMotionChange,
+  t, reducedMotion, onMotionChange, onSignOut,
 }: SettingsPageProps) {
   return (
     <div className="page-stack">
       <section className="content-card">
-        <p className="eyebrow">{t.preferences.toUpperCase()}</p>
-        <h3>{t.settings}</h3>
-        <p>{t.settingsDesc}</p>
+        <h3>{language === 'fr' ? 'Langue' : 'Language'}</h3>
 
         <div className="settings-group">
           <label htmlFor="dashboard-language">
@@ -59,6 +58,9 @@ export default function SettingsPage({
         <label><input type="checkbox" checked={reducedMotion} onChange={event => onMotionChange(event.target.checked)} /> {language === 'fr' ? 'Réduire les animations' : 'Reduce motion'}</label>
         <p>{language === 'fr' ? 'Vérifiez le serveur, le Wi-Fi et l’autorisation du téléphone. Après actualisation, appairez à nouveau ce navigateur.' : 'Check the backend, Wi-Fi and phone approval. After refresh, pair this browser again.'}</p>
         <p>{t.privacyDesc}</p>
+        {onSignOut ? <button type="button" className="secondary-button" onClick={onSignOut}>
+          {language === 'fr' ? 'Déconnecter ce navigateur' : 'Sign out of this browser'}
+        </button> : null}
       </section>
     </div>
   );

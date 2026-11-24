@@ -21,6 +21,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
   useEffect(() => subscribeSpeech(setSpeechStatus), []);
   const [pairedDevice, setPairedDevice] = useState<PairedDevice | null>(null);
+  const authenticationExpiresAt = useRef(0);
   const [authenticationNotice, setAuthenticationNotice] = useState<'expired' | 'cleanup-unconfirmed' | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [pairingCode, setPairingCode] = useState('');
@@ -34,6 +35,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const publisherDiagnosticsRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
   const operationRef = useRef(false);
+  const startupRef = useRef<'starting' | 'cancelled' | null>(null);
   const generationRef = useRef(0);
   const sessionRef = useRef<{ session: WalklinSession; token: string } | null>(null);
   const aiRequestRef = useRef(0);
@@ -86,6 +88,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
 
       // Save the paired device in React state
       if (!mountedRef.current || pairingGeneration !== generationRef.current) return;
+      authenticationExpiresAt.current = Date.now() + device.expires_in_seconds * 1000;
       setPairedDevice(device);
       setAuthenticationNotice(null);
 
@@ -150,9 +153,20 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     setActiveSession(null);
     setState('inactive');
     setPairedDevice(null);
+    authenticationExpiresAt.current = 0;
 
     setAuthenticationNotice(cleanupUnconfirmed ? 'cleanup-unconfirmed' : 'expired');
   }, [cancelRecording, cleanupWebRTC, pausePlayback]);
+
+  useEffect(() => {
+    if (!pairedDevice) return;
+    const checkExpiry = () => {
+      if (Date.now() >= authenticationExpiresAt.current) invalidateAuthentication();
+    };
+    const subscription = AppState.addEventListener('change', next => { if (next === 'active') checkExpiry(); });
+    const timer = setTimeout(checkExpiry, Math.max(0, authenticationExpiresAt.current - Date.now()));
+    return () => { clearTimeout(timer); subscription.remove(); };
+  }, [pairedDevice, invalidateAuthentication]);
 
   const transcribeCurrentRecording = useCallback(async (uri: string, requestSignal?: AbortSignal) => {
     const currentSession = sessionRef.current;
@@ -229,7 +243,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   }, []);
   function ownsActiveCamera(sessionId: string, token: string) {
     const owner = sessionRef.current;
-    return mountedRef.current && !operationRef.current && peerConnectionRef.current?.connectionState === 'connected' &&
+    return mountedRef.current && !operationRef.current && !cameraSwitchLock.current && peerConnectionRef.current?.connectionState === 'connected' &&
       owner?.session.session_id === sessionId && owner.token === token;
   }
 
@@ -237,6 +251,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     if (!ownsActiveCamera(sessionId, token)) return;
     generationRef.current += 1;
     sessionRef.current = null;
+    cancelAiRequests();
     cleanupWebRTC();
     void stopSpeaking();
     pausePlayback();
@@ -253,8 +268,9 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   }
 
   // A ref lock prevents duplicate taps before React renders the disabled state.
-  async function handleMainPress() {
-    if (operationRef.current || recordingBusyRef.current) return;
+  async function handleMainPress(mode: 'toggle' | 'wake' | 'stop' = 'toggle') {
+    if (operationRef.current || (!sessionRef.current && recordingBusyRef.current)) return;
+    if ((mode === 'wake' && sessionRef.current) || (mode === 'stop' && !sessionRef.current)) return;
     operationRef.current = true;
     setSessionError(null);
     if (sessionRef.current) {
@@ -286,6 +302,10 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
         return;
       }
       if (!pairedDevice) { setPairingModalVisible(true); return; }
+      if (Date.now() >= authenticationExpiresAt.current) { invalidateAuthentication(); return; }
+      startupRef.current = 'starting';
+      if (mode !== 'wake' && !await releaseWakeAudio()) throw new Error('Microphone release pending.');
+      if (!current()) return;
       setTranscriptionText(''); setTranscriptionLanguage(null); setTranscriptionMeta(null); setTranscriptionError(null); setVisualAnswer(null); setVisualError(null);
       setState('starting');
       const cameraPermission = permission?.granted ? permission : await requestPermission();
@@ -336,7 +356,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
           setState('active');
           const preferences = preferencesRef.current;
           const announcementFrench = preferences.selectedLanguage === 'French';
-          if (!announced && preferences.voiceFeedbackEnabled && !audioRecorder.isRecording) {
+          if (mode !== 'wake' && !announced && preferences.voiceFeedbackEnabled && !audioRecorder.isRecording) {
             announced = true;
             void speak(announcementFrench ? 'Diffusion Walklin connectée.' : 'Walklin stream connected.', announcementFrench ? 'french' : 'english');
           }
@@ -372,7 +392,33 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       if (!sessionRef.current) setActiveSession(null);
       setState('error');
       setSessionError(errorFeedback(error, preferencesRef.current.selectedLanguage));
-    } finally { operationRef.current = false; }
+    } finally {
+      const cancelled = startupRef.current === 'cancelled';
+      startupRef.current = null;
+      operationRef.current = false;
+      if (cancelled && mountedRef.current) {
+        if (sessionRef.current) await handleMainPress('stop');
+        else setState('stopped');
+      }
+    }
+  }
+
+  function cancelStartup() {
+    if (!startupRef.current) { void handleMainPress('stop'); return; }
+    if (startupRef.current !== 'starting') return;
+    startupRef.current = 'cancelled';
+    generationRef.current += 1;
+    cleanupWebRTC();
+    void releaseWakeAudio();
+    setState('stopping');
+  }
+
+  async function unpair() {
+    if (operationRef.current) return;
+    await handleMainPress('stop');
+    const pendingCleanup = sessionRef.current !== null;
+    invalidateAuthentication();
+    if (!pendingCleanup) setAuthenticationNotice(null);
   }
 
   useEffect(() => {
@@ -426,7 +472,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   }
   return { state, cameraSwitching, handleSwitchCamera, speechStatus, pairedDevice, authenticationNotice, sessionError, pairingCode, setPairingCode,
     pairingModalVisible, setPairingModalVisible, pairingBusy, handlePairDevice, activeSession, sessionSeconds,
-    permission, requestPermission, handleMainPress, invalidateAuthentication, audio,
+    permission, requestPermission, handleMainPress, cancelStartup, invalidateAuthentication, unpair, audio,
     transcriptionText, setTranscriptionText, transcriptionLanguage, transcriptionMeta, transcribing, transcriptionError, transcribeCurrentRecording,
     visualAnswer, askingVisualQuestion, visualError, submitVisualQuestion, cancelAiRequests,
     runDevOcr, runDevObjects, runDevQuestion,

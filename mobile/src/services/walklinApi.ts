@@ -94,7 +94,7 @@ export type GroundedQuestionResponse = {
 
 // Resolve lazily so a missing setting is shown as an actionable request error.
 export function getApiBaseUrl(): string {
-  return resolveApiBaseUrl(process.env.EXPO_PUBLIC_API_BASE_URL);
+  return resolveApiBaseUrl(process.env.EXPO_PUBLIC_API_BASE_URL, typeof __DEV__ !== 'undefined' && !__DEV__);
 }
 
 const REQUEST_TIMEOUT_MS = 20000;
@@ -307,6 +307,13 @@ export async function checkBackend(signal?: AbortSignal): Promise<{
   version: string;
 }> {
   return apiRequest('/health', { signal });
+}
+
+export async function hasCameraFrame(sessionId: string, token: string, signal: AbortSignal): Promise<boolean> {
+  const stats = await apiRequest<{ buffered_frames: number }>(
+    `/webrtc/sessions/${encodeURIComponent(sessionId)}/stats`, { signal }, token, 4000,
+  );
+  return stats.buffered_frames > 0;
 }
 
 export async function pairMobile(pairingCode: string): Promise<PairedDevice> {

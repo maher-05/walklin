@@ -6,6 +6,7 @@ import { checkBackend } from '../services/walklinApi';
 export function useBackendHealth() {
   const [status, setStatus] = useState<'checking' | 'online' | 'offline'>('checking');
   const [checkedAt, setCheckedAt] = useState<number | null>(null);
+  const [configurationError, setConfigurationError] = useState(false);
   const refreshRef = useRef<() => void>(() => {});
   useEffect(() => {
     let disposed = false;
@@ -22,7 +23,13 @@ export function useBackendHealth() {
       try {
         const response = await checkBackend(controller.signal);
         if (!disposed && active && !controller.signal.aborted) { setStatus(response.status === 'ok' ? 'online' : 'offline'); setCheckedAt(Date.now()); }
-      } catch { if (!disposed && active && !controller.signal.aborted) { setStatus('offline'); setCheckedAt(Date.now()); } }
+      } catch (error) {
+        if (!disposed && active && !controller.signal.aborted) {
+          setStatus('offline');
+          setCheckedAt(Date.now());
+          setConfigurationError(error instanceof Error && error.name === 'ApiConfigurationError');
+        }
+      }
       finally {
         busy = false;
         if (!disposed && active) {
@@ -41,5 +48,5 @@ export function useBackendHealth() {
     });
     return () => { disposed = true; request?.abort(); clearTimeout(timer); subscription.remove(); refreshRef.current = () => {}; };
   }, []);
-  return { status, checkedAt, refresh: () => refreshRef.current() };
+  return { status, checkedAt, configurationError, refresh: () => refreshRef.current() };
 }

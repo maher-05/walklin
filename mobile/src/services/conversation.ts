@@ -1,23 +1,25 @@
 export type ConversationPhase = 'idle' | 'recording' | 'finishing' | 'transcribing' | 'asking' | 'speaking';
 export type ConversationIssue = 'silence' | 'recording' | 'transcription' | 'frame' | 'question' | 'playback' | 'timeout' | 'authentication' | 'service';
-type Answer = { answer: string; language: string };
+type Answer = { answer: string; language: string; cloud_used?: boolean };
 export type ConversationState = {
   phase: ConversationPhase;
   issue: ConversationIssue | null;
+  retryable: boolean;
   question: string;
   answer: Answer | null;
 };
-export const initialConversation: ConversationState = { phase: 'idle', issue: null, question: '', answer: null };
+export const initialConversation: ConversationState = { phase: 'idle', issue: null, retryable: false, question: '', answer: null };
 
 type Recorder = {
   status: () => { isRecording: boolean; durationMillis: number; metering?: number };
   finish: () => Promise<string | null | undefined>;
   cancel: () => Promise<void>;
 };
-type Session = {
+export type ConversationSession = {
   transcribe: (uri: string, signal: AbortSignal) => Promise<{ text: string; status?: string }>;
   ask: (question: string, signal: AbortSignal) => Promise<Answer>;
   speak: (answer: Answer, signal: AbortSignal) => Promise<boolean>;
+  command?: (question: string, signal: AbortSignal) => Promise<boolean>;
 };
 type Options = {
   ready: () => boolean;
@@ -54,7 +56,8 @@ export function createConversation({
   let endedTurn: Turn | null = null;
   type Turn = {
     abort: AbortController;
-    recorder: Recorder;
+    recorder: Recorder | null;
+    automatic: boolean;
     startedAt: number;
     firstTurn: boolean;
     sampleTime: number;
@@ -64,6 +67,7 @@ export function createConversation({
   };
   let turn: Turn | null = null;
   let rearmAt = 0;
+  let retryQuestion: string | null = null;
 
   function update(patch: Partial<ConversationState>) {
     state = { ...state, ...patch };
@@ -72,6 +76,7 @@ export function createConversation({
 
   function cancel() {
     if (!turn) return;
+    retryQuestion = null;
     turn.abort.abort();
     turn.decide('cancel');
   }
@@ -79,54 +84,66 @@ export function createConversation({
   function reset() {
     cancel();
     endedTurn = null;
-    update({ issue: null, question: '', answer: null });
+    retryQuestion = null;
+    update({ issue: null, retryable: false, question: '', answer: null });
   }
 
-  function begin(recorder: Recorder, session: Session) {
+  function begin(recorder: Recorder | null, session: ConversationSession, automatic = true, draft = '') {
     if (turn || !ready()) return false;
     let decide!: Turn['decide'];
     const decision = new Promise<Decision>(resolve => { decide = resolve; });
     const active: Turn = {
-      abort: new AbortController(), recorder, startedAt: now(), firstTurn: ++turnCount === 1, sampleTime: -1, firstLoud: null, lastSpeech: null, decide,
+      abort: new AbortController(), recorder, automatic, startedAt: now(), firstTurn: ++turnCount === 1, sampleTime: -1, firstLoud: null, lastSpeech: null, decide,
     };
     turn = active;
     endedTurn = null;
-    update({ ...initialConversation, phase: 'recording' });
-    void run(active, session, decision);
+    retryQuestion = null;
+    update({ issue: null, retryable: false, phase: recorder ? 'recording' : 'asking' });
+    void run(active, session, decision, draft);
     return true;
   }
 
-  async function run(active: Turn, session: Session, decision: Promise<Decision>) {
+  async function run(active: Turn, session: ConversationSession, decision: Promise<Decision>, draft: string) {
     const signal = active.abort.signal;
     const current = () => !signal.aborted && ready();
     try {
-      const outcome = await decision;
-      let stageStarted = measure('recording', active.startedAt, active);
-      if (current()) update({ phase: 'finishing' });
-      if (outcome !== 'save' || !current()) {
-        await active.recorder.cancel();
-        if (current()) update({ issue: outcome === 'silence' ? 'silence' : 'recording' });
-        return;
+      let question = draft.trim();
+      if (active.recorder) {
+        const outcome = await decision;
+        const finishingAt = measure('recording', active.startedAt, active);
+        if (current()) update({ phase: 'finishing' });
+        if (outcome !== 'save' || !current()) {
+          await active.recorder.cancel();
+          if (current()) update({ issue: outcome === 'silence' ? 'silence' : 'recording' });
+          return;
+        }
+        const uri = await active.recorder.finish();
+        const transcribingAt = measure('finishing', finishingAt, active);
+        if (!current()) return;
+        if (!uri) { update({ issue: 'recording' }); return; }
+        update({ phase: 'transcribing' });
+        const transcript = await session.transcribe(uri, signal);
+        measure('transcribing', transcribingAt, active);
+        if (!current()) return;
+        question = transcript.text.trim();
+        if (transcript.status === 'no_speech') question = '';
       }
-      const uri = await active.recorder.finish();
-      stageStarted = measure('finishing', stageStarted, active);
       if (!current()) return;
-      if (!uri) { update({ issue: 'recording' }); return; }
-      update({ phase: 'transcribing' });
-      const transcript = await session.transcribe(uri, signal);
-      stageStarted = measure('transcribing', stageStarted, active);
-      if (!current()) return;
-      const question = transcript.text.trim();
-      if (!question || transcript.status === 'no_speech') { update({ issue: 'silence' }); return; }
+      if (!question) { update({ issue: 'silence' }); return; }
       if (question.length > 300) { update({ issue: 'question' }); return; }
-      update({ phase: 'asking', question });
+      if (session.command && await session.command(question, signal)) return;
+      if (!current()) return;
+      retryQuestion = question;
+      update({ phase: 'asking', question, answer: null });
+      const askingAt = now();
       const answer = await session.ask(question, signal);
-      stageStarted = measure('asking', stageStarted, active);
+      const speakingAt = measure('asking', askingAt, active);
       if (!current()) return;
       if (!answer.answer.trim()) { update({ issue: 'question' }); return; }
-      update({ phase: 'speaking', answer });
+      retryQuestion = null;
+      update({ phase: 'speaking', question, answer });
       const spoken = await session.speak(answer, signal);
-      measure('speaking', stageStarted, active);
+      measure('speaking', speakingAt, active);
       if (!spoken && current()) update({ issue: 'playback' });
     } catch (error) {
       if (current()) update({ issue: classify(error, state.phase) });
@@ -134,7 +151,7 @@ export function createConversation({
       turn = null;
       rearmAt = now() + REARM_DELAY_MS;
       endedTurn = signal.aborted ? null : active;
-      update({ phase: 'idle' });
+      update({ phase: 'idle', retryable: retryQuestion !== null && state.issue !== null });
     }
   }
 
@@ -147,7 +164,7 @@ export function createConversation({
   }
 
   function tick() {
-    if (!ready()) { cancel(); return; }
+    if (!ready() && turn) { cancel(); return; }
     const time = now();
     if (!turn) {
       if (time >= rearmAt && canArm()) {
@@ -157,7 +174,7 @@ export function createConversation({
       }
       return;
     }
-    if (state.phase !== 'recording' || turn.abort.signal.aborted) return;
+    if (state.phase !== 'recording' || turn.abort.signal.aborted || !turn.recorder) return;
     let status: ReturnType<Recorder['status']>;
     try { status = turn.recorder.status(); } catch { turn.decide('failed'); return; }
     if (!status.isRecording) { turn.decide('failed'); return; }
@@ -175,6 +192,10 @@ export function createConversation({
       }
     }
     const elapsed = time - turn.startedAt;
+    if (!turn.automatic) {
+      if (elapsed >= 120000) turn.decide('save');
+      return;
+    }
     if (turn.lastSpeech === null) {
       if (elapsed >= detection.startTimeoutMs) turn.decide(Number.isFinite(status.metering) ? 'silence' : 'failed');
     } else if (time - turn.lastSpeech >= detection.endSilenceMs || elapsed >= detection.maxQuestionMs) {
@@ -184,6 +205,9 @@ export function createConversation({
 
   return {
     begin, cancel, reset, tick, active: () => turn !== null,
+    submit: (question: string, session: ConversationSession) => !!question.trim() && begin(null, session, false, question),
+    retry: (session: ConversationSession) => retryQuestion !== null && begin(null, session, false, retryQuestion),
+    latestAnswer: () => state.answer,
     finish: () => { if (state.phase === 'recording') turn?.decide('save'); },
   };
 }

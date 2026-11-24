@@ -31,7 +31,7 @@ export function speechChunks(message: string, limit: number): string[] {
   if (remaining) chunks.push(remaining);
   return chunks;
 }
-export async function speak(message: string, language: SpeechLanguage = 'english'): Promise<void> {
+export async function speak(message: string, language: SpeechLanguage = 'english', { remember = true } = {}): Promise<void> {
   if (!message.trim()) return;
   const attempt = ++generation;
   try {
@@ -42,7 +42,7 @@ export async function speak(message: string, language: SpeechLanguage = 'english
     if (attempt !== generation) return;
     const voice = voices.find(item => item.language.toLowerCase().startsWith(code));
     if (!voice) { publish('unavailable'); return; }
-    lastSpeech = { message, language };
+    if (remember) lastSpeech = { message, language };
     const nativeLimit = Speech.maxSpeechInputLength;
     const chunks = speechChunks(message, Number.isFinite(nativeLimit) && nativeLimit >= 2 ? Math.min(4000, nativeLimit) : 4000);
     const rate = SPEECH_RATES[speed];

@@ -23,6 +23,8 @@ navigation source for detailed current guidance.
 ## Development
 
 - [Testing and validation](development/testing.md)
+- [Phase 7.5 Samsung runbook](phase75-samsung-test.md)
+- [Phase 7 frontend AI contracts](phase7-frontend-ai.md)
 - [Troubleshooting](development/troubleshooting.md)
 - [Local setup helper](../scripts/setup-local.ps1)
 - [Hybrid service manager](../scripts/start-hybrid.ps1)

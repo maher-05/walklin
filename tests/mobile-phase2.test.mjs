@@ -11,7 +11,7 @@ function load(file, imports = {}, globals = {}) {
   vm.runInNewContext(code, { exports, require: key => { assert.ok(key in imports, key); return imports[key]; }, setTimeout, clearTimeout, AbortController, ...globals });
   return exports;
 }
-function mount(file, name, imports, args = [], globals = {}) {
+function mount(file, name, imports, args = [], globals = {}, renderOutput = value => value) {
   const slots = [], cleanups = [];
   let cursor = 0, effects, current, mounted = true;
   const react = {
@@ -20,8 +20,9 @@ function mount(file, name, imports, args = [], globals = {}) {
     useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial }; },
     useEffect(effect, deps) { const i = cursor++; if (!slots[i] || deps.some((value, n) => value !== slots[i][n])) { slots[i] = deps; effects.push(() => { cleanups[i]?.(); cleanups[i] = effect(); }); } },
   };
+  react.useLayoutEffect = react.useEffect;
   const hook = load(file, { react, ...imports }, globals)[name];
-  function render(next = args) { args = next; cursor = 0; effects = []; current = hook(...args); for (const effect of effects) effect(); }
+  function render(next = args) { args = next; cursor = 0; effects = []; current = renderOutput(hook(...args)); for (const effect of effects) effect(); }
   async function flush() { for (let i = 0; i < 4; i++) { await new Promise(resolve => setImmediate(resolve)); render(); } }
   render();
   return { render, flush, get current() { return current; }, unmount() { mounted = false; cleanups.forEach(cleanup => cleanup?.()); } };
@@ -34,6 +35,100 @@ const natives = Object.fromEntries(['View', 'Text', 'Pressable', 'ActivityIndica
 const ui = load('components/ui.tsx', {
   'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-native': { ...natives, StyleSheet: { create: value => value }, Platform: { OS: 'android' } },
   'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' }, '../constants/theme': theme,
+});
+
+test('camera AI fences cancelled results, sends questions on a separate tap, and distinguishes 504 from 401', async () => {
+  const requests = [], spoken = [], listeners = new Set();
+  const api = load('services/walklinApi.ts', { './apiConfig': {}, 'expo-file-system': {} });
+  let authLoss = 0;
+  const state = {
+    preferences: { language: 'English' },
+    assistant: {
+      state: 'active',
+      activeSession: { session_id: 's', device_id: 'phone', language: 'en' },
+      pairedDevice: { device_id: 'phone', access_token: 'owner' },
+      ownsActiveCamera: () => true,
+      invalidateAuthentication: () => { authLoss++; },
+      readRecognizedText: (...args) => spoken.push(args),
+      audio: { recordingUri: 'file:///clip.m4a', recorderState: {}, recordingBusy: false },
+    },
+  };
+  const screen = mount('components/CameraAi.tsx', 'default', {
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    'react-native': { ...natives, Switch: 'Switch', TextInput: 'TextInput', AppState: {
+      addEventListener: (_, callback) => { listeners.add(callback); return { remove: () => listeners.delete(callback) }; },
+    } },
+    '../constants/aiCopy': load('constants/aiCopy.ts'),
+    '../state/AssistantProvider': { useWalklin: () => state },
+    '../services/aiApi': {
+      RecordingUnavailableError: class extends Error {},
+      requestAi: (_, __, action, signal) => new Promise((resolve, reject) => requests.push({ action, signal, resolve, reject })),
+      validQuestion: value => !!value.trim(),
+      recordingFile: () => ({}),
+    },
+    '../services/walklinApi': api,
+    './ui': ui,
+  }, [{ openRecorder() {} }], {}, tree => {
+    const session = tree.props.children[1];
+    return session.type(session.props);
+  });
+  function find(node, label, prop = 'label') {
+    if (node?.props?.[prop] === label) return node;
+    for (const child of [node?.props?.children].flat()) {
+      const match = child && find(child, label, prop);
+      if (match) return match;
+    }
+  }
+  function tap(label) { find(screen.current, label).props.onPress(); }
+  try {
+    tap('Read camera text');
+    tap('Read camera text');
+    assert.equal(requests.length, 1);
+    screen.render();
+    tap('Cancel waiting');
+    assert.equal(requests[0].signal.aborted, true);
+    tap('Transcribe recording');
+    requests[0].resolve({ kind: 'ocr', text: 'stale', language: 'en' });
+    requests[1].resolve({ kind: 'transcribe', text: 'What objects?', language: 'en' });
+    await screen.flush();
+    assert.deepEqual(spoken, []);
+    tap('Use transcript as question');
+    screen.render();
+    assert.equal(requests.length, 2);
+    tap('Ask about objects or text');
+    assert.equal(requests[2].action.question, 'What objects?');
+    listeners.forEach(listener => listener('background'));
+    assert.equal(requests[2].signal.aborted, true);
+    screen.render();
+    const toggleConsent = value => find(screen.current, 'Allow Gemini for this request', 'accessibilityLabel').props.onValueChange(value);
+    toggleConsent(true);
+    screen.render();
+    toggleConsent(false);
+    tap('Describe the scene with the visual model');
+    assert.equal(requests[3].action.cloudConsent, false);
+    requests[3].resolve({ kind: 'visual-questions', text: 'A cup.', language: 'en' });
+    await screen.flush();
+    toggleConsent(true);
+    tap('Describe the scene with the visual model');
+    assert.equal(requests[4].action.cloudConsent, true);
+    requests[4].resolve({ kind: 'visual-questions', text: 'A cup.', language: 'en' });
+    await screen.flush();
+    tap('Describe the scene with the visual model');
+    assert.equal(requests[5].action.cloudConsent, false);
+    requests[5].resolve({ kind: 'visual-questions', text: 'A cup.', language: 'en' });
+    await screen.flush();
+    tap('Detect objects');
+    requests[6].reject(new api.ApiError(504));
+    await screen.flush();
+    assert.equal(authLoss, 0);
+    assert.equal(requests.length, 7);
+    assert.ok(find(screen.current, 'The request timed out. The server may still be processing.', 'text'));
+    tap('Retry request');
+    assert.equal(requests[7].action.kind, 'objects');
+    requests[7].reject(new api.ApiError(401));
+    await screen.flush();
+    assert.equal(authLoss, 1);
+  } finally { screen.unmount(); }
 });
 
 test('mobile preferences hydrate existing settings, persist language and serialize rapid writes', async () => {
@@ -234,12 +329,14 @@ test('assistant controls localize Start/Stop and paired navigation never re-pair
     'react-native': { ...natives, StyleSheet: { create: value => value } },
     '../state/AssistantProvider': { useWalklin: () => context }, '../constants/copy': copy, '../constants/colors': colors,
     '../components/ui': { ...Object.fromEntries(['Badge', 'Button', 'Card', 'Heading', 'Notice', 'Screen'].map(name => [name, name])), styles: ui.styles },
-    ...Object.fromEntries(['AssistantOrb', 'CameraPreview', 'LocalTools'].map(name => [`../components/${name}`, { __esModule: true, default: name }])),
+    ...Object.fromEntries(['AssistantOrb', 'CameraPreview', 'CameraAi', 'DevAiTestPanel', 'LocalTools'].map(name => [`../components/${name}`, { __esModule: true, default: name }])),
   };
-  const screen = mount('screens/DashboardScreen.tsx', 'default', imports);
+  const screen = mount('screens/DashboardScreen.tsx', 'default', imports, [], { __DEV__: false });
   const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
   let all = nodes(screen.current);
   assert.ok(all.some(node => node.type === 'Button' && node.props.label === copy.default.English.start));
+  assert.ok(all.some(node => node.type === 'CameraAi'));
+  assert.ok(!all.some(node => node.type === 'DevAiTestPanel'));
   all.find(node => node.type === 'Pressable').props.onPress(); assert.equal(pairings, 1);
   context.preferences.language = 'French'; context.assistant.state = 'active'; context.assistant.isActive = true;
   context.assistant.pairedDevice = { access_token: 'not-rendered' }; screen.render(); all = nodes(screen.current);

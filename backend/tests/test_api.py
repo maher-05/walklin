@@ -1,7 +1,9 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 
+from app.core import auth
 from app.streaming.manager import stream_manager
 from tests.conftest import pair_client
 
@@ -67,6 +69,21 @@ def test_pairing_accepts_roles_and_rejects_bad_code(client: TestClient) -> None:
     assert mobile_headers["Authorization"].startswith("Bearer ")
     assert dashboard_headers["Authorization"].startswith("Bearer ")
     assert mobile_device != dashboard_device
+
+
+def test_pairing_rejects_consumed_and_expired_codes(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setattr(auth.secrets, "randbelow", lambda _: 654321)
+    path = "/api/v1/pairing/exchange"
+    payload = {"pairing_code": "123456", "device_name": "test-phone", "client_type": "mobile"}
+    assert client.post(path, json=payload).status_code == 200
+    reused = client.post(path, json=payload)
+    assert reused.status_code == 401
+    assert reused.json()["detail"] == "Invalid pairing code."
+
+    monkeypatch.setattr(auth.pairing_service, "_code_expires_at", datetime.now(timezone.utc) - timedelta(seconds=1))
+    expired = client.post(path, json={**payload, "pairing_code": "654321"})
+    assert expired.status_code == 401
+    assert "Pairing code expired" in expired.json()["detail"]
 
 
 def test_session_authentication_ownership_and_termination(client: TestClient) -> None:

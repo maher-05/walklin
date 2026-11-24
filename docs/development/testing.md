@@ -16,7 +16,7 @@ cd ..
 Run client and web checks when node_modules are installed:
 
 ~~~powershell
-node --test tests/client-integration.test.mjs
+node --test tests/*.test.mjs
 cd mobile
 npm.cmd run typecheck
 npm.cmd run lint
@@ -25,6 +25,14 @@ cd web
 npm.cmd run lint
 npm.cmd run build
 cd ..
+~~~
+
+Run the compatibility suite from the repository root. It starts an isolated
+backend and exercises synthetic WebRTC without a database.
+
+~~~powershell
+$env:WALKLIN_MULTIMEDIA_MODE = 'disabled'
+& .\backend\.venv\Scripts\python.exe tests/backend_compatibility.py
 ~~~
 
 The backend suite includes authentication, session ownership, WebRTC

@@ -1,5 +1,6 @@
 
-from datetime import datetime
+import ipaddress
+import os
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -57,99 +58,48 @@ def exchange_pairing_code(
     )
 
 
-# The legacy /exchange endpoint remains available for dashboard and migration
-# compatibility. The mobile's accessible onboarding does NOT require a code.
-class MobilePairingCreate(BaseModel):
+# The dashboard keeps its existing pairing exchange and its separate
+# eight-digit dashboard-link approval process. Only phone onboarding changes.
+class AutoEnrollMobileRequest(BaseModel):
     device_name: str = Field(min_length=1, max_length=80)
 
 
-class MobilePairingCreated(BaseModel):
-    request_id: str
-    poll_secret: str
-    expires_at: datetime
-    status: Literal["pending"] = "pending"
-
-
-class MobilePairingClaim(BaseModel):
-    poll_secret: str = Field(min_length=32, max_length=128)
-
-
-class MobilePairingResult(BaseModel):
-    status: Literal["pending", "approved"]
-    credentials: PairingResponse | None = None
-
-
-class OperatorApproval(BaseModel):
-    operator_code: str = Field(pattern=r"^\d{6}$")
-
-
-class OperatorRequestItem(BaseModel):
-    request_id: str
-    device_name: str
-    expires_at: datetime
-    status: Literal["pending", "approved"]
-
-
-class OperatorRequests(BaseModel):
-    requests: list[OperatorRequestItem]
-
-
-def _only_backend_operator(connection: Request) -> None:
-    # Local development demo only. Do not treat an arbitrary LAN dashboard,
-    # an X-Forwarded-For header, or a phone as an operator.
-    if connection.client is None or connection.client.host not in {"127.0.0.1", "::1"}:
-        raise HTTPException(403, "Local backend operator approval is required.")
-
-
-@router.post("/requests", response_model=MobilePairingCreated, status_code=201)
-def request_accessible_mobile_pairing(body: MobilePairingCreate) -> MobilePairingCreated:
-    request_id, poll_secret, expires_at = pairing_service.request_mobile_pairing(body.device_name)
-    return MobilePairingCreated(
-        request_id=request_id, poll_secret=poll_secret, expires_at=expires_at
+_PRIVATE_PHONE_NETWORKS = tuple(
+    ipaddress.ip_network(value) for value in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+        "127.0.0.0/8", "::1/128",
     )
+)
 
 
-@router.post("/requests/{request_id}/claim", response_model=MobilePairingResult)
-def claim_accessible_mobile_pairing(
-    request_id: str, body: MobilePairingClaim
-) -> MobilePairingResult:
-    status, token, client = pairing_service.claim_mobile_pairing(request_id, body.poll_secret)
-    credentials = (
-        PairingResponse(
-            access_token=token,
-            token_type="bearer",
-            expires_in_seconds=8 * 60 * 60,
-            device_id=client.device_id,
-        )
-        if token is not None and client is not None else None
+def _require_trusted_phone_peer(connection: Request) -> str:
+    if connection.client is None:
+        raise HTTPException(status_code=403, detail="Mobile enrollment requires a trusted local network.")
+    try:
+        address = ipaddress.ip_address(connection.client.host)
+    except ValueError as exc:
+        raise HTTPException(403, "Mobile enrollment requires a trusted local network.") from exc
+    if not any(address in network for network in _PRIVATE_PHONE_NETWORKS):
+        raise HTTPException(403, "Mobile enrollment requires a trusted local network.")
+    # Do not use X-Forwarded-For: only the actual peer address is considered.
+    # Reject browser-origin registration; mobile native HTTP has no Origin.
+    if connection.headers.get("origin"):
+        raise HTTPException(403, "Mobile enrollment is available only to the native phone app.")
+    return str(address)
+
+
+@router.post("/mobile/auto-enroll", response_model=PairingResponse, status_code=201)
+def auto_enroll_mobile(
+    body: AutoEnrollMobileRequest, connection: Request
+) -> PairingResponse:
+    """Code-free trusted-LAN mobile bootstrap; never issues dashboard privileges."""
+    if os.getenv("WALKLIN_MOBILE_AUTO_ENROLL_ENABLED", "0") != "1":
+        raise HTTPException(403, "Mobile auto-enrollment is disabled on this backend.")
+    peer_address = _require_trusted_phone_peer(connection)
+    token, client = pairing_service.enroll_mobile(body.device_name, peer_address)
+    return PairingResponse(
+        access_token=token,
+        token_type="bearer",
+        expires_in_seconds=8 * 60 * 60,
+        device_id=client.device_id,
     )
-    return MobilePairingResult(status=status, credentials=credentials)
-
-
-@router.post("/admin/requests", response_model=OperatorRequests)
-def list_local_mobile_pairing_requests(
-    body: OperatorApproval, connection: Request
-) -> OperatorRequests:
-    _only_backend_operator(connection)
-    return OperatorRequests(
-        requests=[
-            OperatorRequestItem(**row)
-            for row in pairing_service.list_mobile_pairing_requests(body.operator_code)
-        ]
-    )
-
-
-@router.post("/admin/requests/{request_id}/approve", status_code=204)
-def approve_local_mobile_pairing_request(
-    request_id: str, body: OperatorApproval, connection: Request
-) -> None:
-    _only_backend_operator(connection)
-    pairing_service.approve_mobile_pairing(request_id, body.operator_code)
-
-
-@router.post("/admin/requests/{request_id}/reject", status_code=204)
-def reject_local_mobile_pairing_request(
-    request_id: str, body: OperatorApproval, connection: Request
-) -> None:
-    _only_backend_operator(connection)
-    pairing_service.reject_mobile_pairing(request_id, body.operator_code)

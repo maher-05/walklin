@@ -43,6 +43,7 @@ WALKLIN_DETECTION_ENGINE_URL=http://127.0.0.1:8091/v1/detect
 WALKLIN_STT_ENGINE_URL=http://127.0.0.1:8092/v1/transcribe
 WALKLIN_MULTIMEDIA_MODE=real
 WALKLIN_MULTIMEDIA_EMBEDDINGS=0
+WALKLIN_MULTIMEDIA_PYTHON=<optional absolute path to multimedia/.venv Python>
 WALKLIN_AUTO_ANALYSIS_ENABLED=0
 WALKLIN_AUTO_ANALYSIS_QUEUE_CAPACITY=4
 WALKLIN_AUTO_ANALYSIS_WORKERS=1
@@ -86,6 +87,16 @@ their own worker environments.
 The hybrid script supplies `DB_HOST=127.0.0.1`, `DB_PORT=5433`, the YOLO
 checkpoint path, and worker URLs for the Windows backend. In the full Compose
 profile, service names and PostgreSQL port 5432 are used instead.
+
+OpenCLIP indexing is opt-in. After installing `multimedia/.venv`, set
+`WALKLIN_MULTIMEDIA_EMBEDDINGS=1` in the ignored hybrid environment file. The
+hybrid launcher preserves that explicit value; when it is absent, indexing stays
+disabled. The backend starts a reusable worker with
+`multimedia/.venv/Scripts/python.exe` (or the path in
+`WALKLIN_MULTIMEDIA_PYTHON`) and never installs OpenCLIP into `backend/.venv`.
+The first worker start may load/download the configured OpenCLIP weights into
+the multimedia user's model cache; verify disk space first and keep the cache
+outside Git.
 
 ## Gemini
 

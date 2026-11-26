@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState } from 'react-native';
 import { useCameraPermissions } from 'expo-camera';
 import type { MediaStream, RTCPeerConnection } from 'react-native-webrtc';
-import { ApiError, checkBackend, pairMobile, createSession, endSession, transcribeAudio, askVisualQuestion, runOcr, detectObjects, askGroundedQuestion, type PairedDevice, type WalklinSession, type TranscriptionResponse, type VisualQuestionResponse, type OCRResponse, type ObjectsResponse, type GroundedQuestionResponse } from '../services/walklinApi';
+import { ApiError, checkBackend, pairMobile, createSession, endSession, transcribeAudio, askVisualQuestion, runOcr, detectObjects, askGroundedQuestion, searchMultimediaMemory, type PairedDevice, type WalklinSession, type TranscriptionResponse, type VisualQuestionResponse, type OCRResponse, type ObjectsResponse, type GroundedQuestionResponse, type MultimediaSearchResponse } from '../services/walklinApi';
 import { switchCamera, captureCamera, createPublisherConnection, installPublisherDiagnostics, negotiatePublisher } from '../services/webrtcService';
 import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../services/speechService';
 import { errorFeedback, pairingErrorFeedback } from '../services/errorFeedback';
@@ -215,6 +215,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const runDevOcr = useCallback((signal?: AbortSignal): Promise<OCRResponse> => devSessionRequest(runOcr, signal), [devSessionRequest]);
   const runDevObjects = useCallback((signal?: AbortSignal): Promise<ObjectsResponse> => devSessionRequest(detectObjects, signal), [devSessionRequest]);
   const runDevQuestion = useCallback((question: string, signal?: AbortSignal): Promise<GroundedQuestionResponse> => devSessionRequest((sessionId, token, requestSignal) => askGroundedQuestion(sessionId, token, question, requestSignal), signal), [devSessionRequest]);
+  const runDevMemorySearch = useCallback((query: string, signal?: AbortSignal): Promise<MultimediaSearchResponse> => devSessionRequest((sessionId, token, requestSignal) => searchMultimediaMemory(sessionId, token, query, requestSignal), signal), [devSessionRequest]);
 
   const cancelAiRequests = useCallback(() => {
     aiRequestRef.current += 1;
@@ -426,7 +427,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     permission, requestPermission, handleMainPress, invalidateAuthentication, audio,
     transcriptionText, setTranscriptionText, transcriptionLanguage, transcriptionMeta, transcribing, transcriptionError, transcribeCurrentRecording,
     visualAnswer, askingVisualQuestion, visualError, submitVisualQuestion, cancelAiRequests,
-    runDevOcr, runDevObjects, runDevQuestion,
+    runDevOcr, runDevObjects, runDevQuestion, runDevMemorySearch,
     ownsActiveCamera, acknowledgeEndedSession, readRecognizedText,
     cameraStream, isStarting: state === 'starting' || state === 'stopping',
     isActive: state === 'active' || (state === 'error' && activeSession !== null) };

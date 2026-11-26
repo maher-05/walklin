@@ -3,7 +3,13 @@ from __future__ import annotations
 from collections import Counter
 
 
-FRENCH_LABELS = {"cup": "tasse", "laptop": "ordinateur portable", "person": "personne"}
+FRENCH_LABELS = {
+    "cup": "tasse", "laptop": "ordinateur portable", "person": "personne",
+    "backpack": "sac à dos", "notebook": "carnet", "book": "livre",
+    "bottle": "bouteille", "chair": "chaise", "table": "table",
+    "phone": "téléphone", "keyboard": "clavier", "mouse": "souris",
+    "monitor": "écran",
+}
 
 
 def summary(detections: list[dict], language: str) -> tuple[str, str]:

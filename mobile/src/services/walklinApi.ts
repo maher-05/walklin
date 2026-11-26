@@ -92,6 +92,33 @@ export type GroundedQuestionResponse = {
   processing_ms: number;
 };
 
+export type MultimediaRetrievalStatus = 'confirmed' | 'uncertain' | 'no_evidence';
+
+export type MultimediaCandidate = {
+  frame_id: string;
+  session_id: string;
+  captured_at: string;
+  semantic_similarity: number | null;
+  ocr_texts: string[];
+  object_labels: string[];
+  ocr_match: boolean;
+  object_match: boolean;
+  combined_score: number;
+  status: MultimediaRetrievalStatus;
+  verified: boolean;
+  supporting_ocr_texts: string[];
+  supporting_object_labels: string[];
+  ocr_evidence: { text?: string; confidence?: number | null }[];
+  yolo_evidence: { label?: string; confidence?: number | null }[];
+  explanation: string;
+};
+
+export type MultimediaSearchResponse = {
+  results: MultimediaCandidate[];
+  status: MultimediaRetrievalStatus;
+  explanation: string;
+};
+
 // Resolve lazily so a missing setting is shown as an actionable request error.
 export function getApiBaseUrl(): string {
   return resolveApiBaseUrl(process.env.EXPO_PUBLIC_API_BASE_URL);
@@ -299,6 +326,30 @@ export async function askGroundedQuestion(
     token,
     30000,
   );
+}
+
+export async function searchMultimediaMemory(
+  sessionId: string,
+  token: string,
+  queryText: string,
+  signal?: AbortSignal,
+): Promise<MultimediaSearchResponse> {
+  const query = queryText.trim();
+  if (!query) throw new Error('Enter something to search in Walklin memory.');
+  const result = await apiRequest<MultimediaSearchResponse>(
+    '/multimedia/search',
+    {
+      method: 'POST',
+      body: JSON.stringify({ query_text: query, session_id: sessionId, limit: 5 }),
+      signal,
+    },
+    token,
+    30000,
+  );
+  if (!result || !Array.isArray(result.results) || !['confirmed', 'uncertain', 'no_evidence'].includes(result.status)) {
+    throw new Error('The backend returned an invalid memory-search response.');
+  }
+  return result;
 }
 
 export async function checkBackend(signal?: AbortSignal): Promise<{

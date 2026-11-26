@@ -3,15 +3,17 @@ import { Switch, Text, TextInput, View } from 'react-native';
 import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Notice, styles } from './ui';
 import colors from '../constants/colors';
-import { ApiError } from '../services/walklinApi';
-import type { GroundedQuestionResponse, ObjectsResponse, OCRResponse, TranscriptionResponse, VisualQuestionResponse } from '../services/walklinApi';
+import { ApiError, RequestTimeoutError } from '../services/walklinApi';
+import type { GroundedQuestionResponse, ObjectsResponse, OCRResponse, TranscriptionResponse, VisualQuestionResponse, MultimediaSearchResponse } from '../services/walklinApi';
 
-type BusyAction = 'ocr' | 'objects' | 'question' | 'visual' | 'transcribe' | null;
+type BusyAction = 'ocr' | 'objects' | 'question' | 'visual' | 'transcribe' | 'memory' | null;
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) {
     const messages: Record<number, string> = {
       401: 'Authentication expired. Pair the phone again.',
+      403: 'This session is not authorized for memory search.',
+      404: 'The session was not found or its authorization is no longer valid.',
       409: 'No fresh camera frame is available, or the session ended.',
       429: 'The selected AI engine is busy. Wait and retry.',
       502: 'The AI engine reported an inference failure.',
@@ -20,6 +22,7 @@ function errorText(error: unknown): string {
     };
     return messages[error.status] ?? `Development AI request failed (HTTP ${error.status}).`;
   }
+  if (error instanceof RequestTimeoutError) return 'Memory search timed out. Retry when the backend is responsive.';
   if (error instanceof Error) return error.message;
   return 'Development AI request failed. Check the backend and worker status.';
 }
@@ -43,6 +46,8 @@ export default function DevAiTestPanel() {
   const [grounded, setGrounded] = useState<GroundedQuestionResponse | null>(null);
   const [visual, setVisual] = useState<VisualQuestionResponse | null>(null);
   const [transcription, setTranscription] = useState<TranscriptionResponse | null>(null);
+  const [memoryQuery, setMemoryQuery] = useState('Where did I see my laptop?');
+  const [memory, setMemory] = useState<MultimediaSearchResponse | null>(null);
   const generation = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -110,6 +115,22 @@ export default function DevAiTestPanel() {
     {visual && <View><Text style={styles.label}>{visual.answer}</Text><Text style={styles.body}>{visual.provider} · {visual.model} · cloud used: {visual.cloud_used ? 'yes' : 'no'} · fallback: {visual.fallback_used ? (visual.fallback_reason ?? 'yes') : 'no'}</Text>{visual.uncertainty && <Text style={styles.body}>Uncertainty: {visual.uncertainty}</Text>}{visual.ocr_text && <Text style={styles.body}>OCR evidence: {visual.ocr_text}</Text>}<ResultMeta timestamp={visual.source_frame_captured_at} processingMs={visual.processing_ms} /></View>}
     <Button label="Transcribe completed recording" busy={busy === 'transcribe'} disabled={!sessionReady || busy !== null || !a.audio.recordingUri || a.audio.recorderState.isRecording} onPress={() => { void runTranscription(); }} />
     {transcription && <View><Text style={styles.label}>{transcription.text || '(no speech detected)'}</Text><Text style={styles.body}>{transcription.language.toUpperCase()} · {transcription.model}</Text><Text style={styles.body}>{transcription.processing_ms} ms</Text></View>}
+    <TextInput accessibilityLabel="Search multimedia memory" value={memoryQuery} onChangeText={setMemoryQuery} maxLength={300} placeholder="Search analyzed frames" placeholderTextColor={colors.dim} style={styles.input} />
+    <Button label="Search Memory" busy={busy === 'memory'} disabled={!sessionReady || busy !== null || !memoryQuery.trim()} onPress={() => { void run('memory', signal => a.runDevMemorySearch(memoryQuery, signal), setMemory); }} />
+    {memory && <View>
+      <Text style={styles.label}>Memory: {memory.status}</Text>
+      <Text style={styles.body}>{memory.explanation}</Text>
+      {memory.results.length === 0 && <Text style={styles.body}>No candidate frames were returned.</Text>}
+      {memory.results.map(candidate => <View key={`${candidate.frame_id}-${candidate.captured_at}`}>
+        <Text style={styles.label}>Frame {candidate.frame_id} · {candidate.status} · verified: {candidate.verified ? 'yes' : 'no'}</Text>
+        <Text style={styles.body}>Semantic similarity: {candidate.semantic_similarity === null ? 'n/a' : candidate.semantic_similarity.toFixed(3)} · score: {candidate.combined_score.toFixed(3)}</Text>
+        {candidate.supporting_object_labels.length > 0 && <Text style={styles.body}>YOLO evidence: {candidate.supporting_object_labels.join(', ')}</Text>}
+        {candidate.supporting_ocr_texts.length > 0 && <Text style={styles.body}>OCR evidence: {candidate.supporting_ocr_texts.join(' | ')}</Text>}
+        {candidate.yolo_evidence.length > 0 && <Text style={styles.body}>YOLO details: {candidate.yolo_evidence.map(item => `${item.label ?? 'object'} (${item.confidence == null ? 'n/a' : `${(item.confidence * 100).toFixed(1)}%`})`).join(', ')}</Text>}
+        {candidate.ocr_evidence.length > 0 && <Text style={styles.body}>OCR details: {candidate.ocr_evidence.map(item => `${item.text ?? 'text'} (${item.confidence == null ? 'n/a' : `${(item.confidence * 100).toFixed(1)}%`})`).join(' | ')}</Text>}
+        <Text style={styles.body}>{candidate.explanation}</Text>
+      </View>)}
+    </View>}
     {error && <Notice text={error} error />}
     <Text style={styles.body}>Session: {a.activeSession?.session_id ?? 'none'} · language: {preferences.language}</Text>
   </Card>;

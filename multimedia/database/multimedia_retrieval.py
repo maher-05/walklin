@@ -5,6 +5,25 @@ import re
 from database.database_operations import get_connection
 
 
+_QUERY_STOPWORDS = {
+    "a", "an", "the", "my", "i", "me", "it", "there", "is", "are",
+    "was", "were", "did", "do", "does", "you", "can", "see", "saw",
+    "where", "what", "which", "find", "locate", "show", "look", "for",
+    "please", "have", "has", "had", "in", "on", "at", "of", "to",
+    "from", "that", "this", "object", "objects", "thing", "things",
+    "read", "text", "tell", "me",
+}
+
+
+def normalize_query_terms(query_text: str) -> set[str]:
+    """Return deterministic content terms, excluding question boilerplate."""
+    return {
+        term
+        for term in re.findall(r"\w+", query_text.casefold())
+        if term not in _QUERY_STOPWORDS
+    }
+
+
 def search_multimedia_frames(
     query_embedding,
     query_text,
@@ -40,7 +59,7 @@ def search_multimedia_frames(
     ) + "]"
 
     # Extract query words for OCR and YOLO matching
-    words = set(re.findall(r"\w+", query_text.lower()))
+    words = normalize_query_terms(query_text)
 
     connection = get_connection()
 
@@ -55,7 +74,9 @@ def search_multimedia_frames(
                     1 - (e.embedding <=> %s::vector)
                         AS semantic_similarity,
                     o.recognized_text,
-                    obj.label
+                    o.confidence AS ocr_confidence,
+                    obj.label,
+                    obj.confidence AS object_confidence
                 FROM frames f
                 LEFT JOIN frame_embeddings e
                     ON e.frame_id = f.frame_id
@@ -100,14 +121,22 @@ def search_multimedia_frames(
                     "captured_at": row[3],
                     "semantic_similarity": row[4],
                     "ocr_texts": set(),
-                    "object_labels": set()
+                    "object_labels": set(),
+                    "ocr_evidence": [],
+                    "object_evidence": [],
                 }
 
             if row[5]:
                 frames[frame_id]["ocr_texts"].add(row[5])
+                frames[frame_id]["ocr_evidence"].append(
+                    {"text": row[5], "confidence": row[6]}
+                )
 
-            if row[6]:
-                frames[frame_id]["object_labels"].add(row[6])
+            if row[7]:
+                frames[frame_id]["object_labels"].add(row[7])
+                frames[frame_id]["object_evidence"].append(
+                    {"label": row[7], "confidence": row[8]}
+                )
 
         # Calculate combined scores
         results = []
@@ -134,8 +163,22 @@ def search_multimedia_frames(
                     re.findall(r"\w+", label.lower())
                 )
 
-            ocr_score = int(bool(words & ocr_words))
-            object_score = int(bool(words & object_words))
+            ocr_match = bool(words & ocr_words)
+            object_match = bool(words & object_words)
+
+            def evidence_score(items, key: str, matched: bool) -> float:
+                if not matched:
+                    return 0.0
+                confidences = [
+                    float(item["confidence"])
+                    for item in items
+                    if item.get(key) and isinstance(item.get("confidence"), (int, float))
+                    and math.isfinite(float(item["confidence"]))
+                ]
+                return max(0.0, min(1.0, max(confidences))) if confidences else 1.0
+
+            ocr_score = evidence_score(frame["ocr_evidence"], "text", ocr_match)
+            object_score = evidence_score(frame["object_evidence"], "label", object_match)
 
             combined_score = (
                 0.6 * semantic_score
@@ -148,8 +191,10 @@ def search_multimedia_frames(
                 frame["object_labels"]
             )
 
-            frame["ocr_match"] = bool(ocr_score)
-            frame["object_match"] = bool(object_score)
+            frame["ocr_match"] = ocr_match
+            frame["object_match"] = object_match
+            frame["verified"] = bool(ocr_score or object_score)
+            frame["status"] = "confirmed" if frame["verified"] else "uncertain"
             frame["combined_score"] = combined_score
 
             results.append(frame)

@@ -66,7 +66,10 @@ def _intent(question: str) -> str:
 
 def _asked_label(question: str, language: str) -> str | None:
     text = question.casefold()
-    labels = {"cup", "laptop", "person"}
+    labels = {
+        "cup", "laptop", "person", "backpack", "notebook", "book", "bottle",
+        "chair", "table", "phone", "keyboard", "mouse", "monitor",
+    }
     for label in labels:
         if label in text or FRENCH_LABELS.get(label, "") in text:
             return label

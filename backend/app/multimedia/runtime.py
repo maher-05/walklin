@@ -509,7 +509,11 @@ class MultimediaRuntime:
         if self.coordinator is not None:
             await self.coordinator.shutdown()
         if self.embedding_indexer is not None:
-            self.embedding_indexer.close()
+            aclose = getattr(self.embedding_indexer, "aclose", None)
+            if aclose is not None:
+                await aclose()
+            else:
+                await asyncio.to_thread(self.embedding_indexer.close)
         self.embedding_indexer = None
         self.coordinator = None
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import math
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -35,10 +35,19 @@ class MultimediaResult(BaseModel):
     ocr_match: bool
     object_match: bool
     combined_score: float
+    status: Literal["confirmed", "uncertain", "no_evidence"] = "uncertain"
+    verified: bool = False
+    supporting_ocr_texts: list[str] = Field(default_factory=list)
+    supporting_object_labels: list[str] = Field(default_factory=list)
+    ocr_evidence: list[dict[str, object]] = Field(default_factory=list)
+    yolo_evidence: list[dict[str, object]] = Field(default_factory=list)
+    explanation: str = ""
 
 
 class MultimediaSearchResponse(BaseModel):
     results: list[MultimediaResult]
+    status: Literal["confirmed", "uncertain", "no_evidence"] = "no_evidence"
+    explanation: str = ""
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -110,17 +119,43 @@ async def search_multimedia(
             if isinstance(similarity, (int, float)) and math.isfinite(float(similarity))
             else None
         )
+        ocr_texts = [str(item) for item in row.get("ocr_texts", [])]
+        object_labels = [str(item) for item in row.get("object_labels", [])]
+        verified = bool(row.get("verified", row.get("ocr_match", False) or row.get("object_match", False)))
+        candidate_status = row.get("status")
+        if candidate_status not in {"confirmed", "uncertain", "no_evidence"}:
+            candidate_status = "confirmed" if verified else "uncertain"
         results.append(
             MultimediaResult(
                 frame_id=str(row["frame_id"]),
                 session_id=str(row["session_id"]),
                 captured_at=row["captured_at"],
                 semantic_similarity=similarity_value,
-                ocr_texts=[str(item) for item in row.get("ocr_texts", [])],
-                object_labels=[str(item) for item in row.get("object_labels", [])],
+                ocr_texts=ocr_texts,
+                object_labels=object_labels,
                 ocr_match=bool(row.get("ocr_match", False)),
                 object_match=bool(row.get("object_match", False)),
                 combined_score=float(score),
+                status=candidate_status,
+                verified=verified,
+                supporting_ocr_texts=[str(item) for item in row.get("supporting_ocr_texts", ocr_texts if row.get("ocr_match", False) else [])],
+                supporting_object_labels=[str(item) for item in row.get("supporting_object_labels", object_labels if row.get("object_match", False) else [])],
+                ocr_evidence=[item for item in row.get("ocr_evidence", []) if isinstance(item, dict)],
+                yolo_evidence=[item for item in row.get("object_evidence", []) if isinstance(item, dict)],
+                explanation=(
+                    "The frame has matching OCR or object-label evidence."
+                    if verified
+                    else "This is a semantic candidate without independent confirmation."
+                ),
             )
         )
-    return MultimediaSearchResponse(results=results)
+    if any(item.status == "confirmed" for item in results):
+        status: Literal["confirmed", "uncertain", "no_evidence"] = "confirmed"
+        explanation = "Matching OCR or YOLO evidence supports at least one retrieved frame."
+    elif results:
+        status = "uncertain"
+        explanation = "Potentially relevant frames were retrieved, but independent evidence was insufficient."
+    else:
+        status = "no_evidence"
+        explanation = f"I couldn't find reliable evidence of {query_text} in the frames I've analyzed."
+    return MultimediaSearchResponse(results=results, status=status, explanation=explanation)

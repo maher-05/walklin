@@ -1,0 +1,46 @@
+apply plugin: 'com.android.library'
+apply plugin: 'expo-module-gradle-plugin'
+
+version = '1.0.0'
+
+def generated = file('generated')
+def requiredAssets = ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt', 'keywords.txt']
+def requiredAbis = ['arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86']
+def requiredLibraries = ['libonnxruntime.so', 'libsherpa-onnx-c-api.so',
+                         'libsherpa-onnx-cxx-api.so', 'libsherpa-onnx-jni.so']
+def prepared = new File(generated, 'prepared').isFile() &&
+  new File(generated, 'classes.jar').length() > 0 &&
+  requiredAssets.every { new File(generated, "assets/walklin-kws/$it").length() > 0 } &&
+  requiredAbis.every { abi ->
+    requiredLibraries.every { lib -> new File(generated, "jni/$abi/$lib").length() > 0 }
+  }
+
+android {
+  namespace 'expo.modules.walklinwakeword'
+  defaultConfig {
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+  sourceSets {
+    main {
+      java.srcDir(prepared ? 'src/sherpa/java' : 'src/stub/java')
+      if (prepared) {
+        assets.srcDir 'generated/assets'
+        jniLibs.srcDir 'generated/jni'
+      }
+    }
+  }
+}
+
+if (prepared) {
+  dependencies {
+    implementation files('generated/classes.jar')
+  }
+}
+
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+  doFirst {
+    if (!prepared) {
+      throw new GradleException('Release requires Sherpa wake-word files. Run mobile/modules/walklin-wake-word/provision.py before building.')
+    }
+  }
+}

@@ -42,7 +42,9 @@
       "expo-dev-client",
       "expo-router",
       "expo-status-bar",
-      "expo-system-ui"
+      "expo-system-ui",
+      "./plugins/withLanNetworkSecurity",
+      "./plugins/withWebRtcProguard"
     ],
     "extra": {
       "eas": {

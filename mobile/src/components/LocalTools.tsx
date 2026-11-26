@@ -37,15 +37,17 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
   const audio = a.audio;
   const visualAnswer = a.visualAnswer;
   const cancelAiRequests = a.cancelAiRequests;
-  const [cloudConsent, setCloudConsent] = useState(false);
+  const [cloudConsentFor, setCloudConsentFor] = useState<string | null>(null);
+  const sessionId = a.activeSession?.session_id;
+  const cloudConsent = !!sessionId && cloudConsentFor === sessionId;
   const [questionText, setQuestionText] = useState('');
-  const { audioPlayer, cancelRecording } = audio;
+  const { pausePlayback, cancelRecording } = audio;
   const close = () => {
     void cancelRecording();
     cancelAiRequests?.();
     void stopSpeaking();
-    audioPlayer.pause();
-    setCloudConsent(false);
+    pausePlayback();
+    setCloudConsentFor(null);
     setQuestionText('');
     onClose();
   };
@@ -53,8 +55,8 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
     void cancelRecording();
     cancelAiRequests?.();
     void stopSpeaking();
-    audioPlayer.pause();
-  }, [cancelAiRequests, audioPlayer, cancelRecording]);
+    pausePlayback();
+  }, [cancelAiRequests, pausePlayback, cancelRecording]);
   useEffect(() => {
     if (!visualAnswer || !p.voiceFeedbackEnabled) return;
     void speak(visualAnswer.answer, visualAnswer.language.toLowerCase().startsWith('fr') ? 'french' : 'english');
@@ -108,8 +110,8 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
             <Text style={styles.sectionTitle}>{t.visualQuestion}</Text>
             <Text style={styles.body}>{t.visualQuestionHint}</Text>
             <TextInput accessibilityLabel={t.questionPlaceholder} value={questionText || a.transcriptionText} onChangeText={setQuestionText} multiline maxLength={500} placeholder={t.questionPlaceholder} placeholderTextColor={colors.dim} style={[styles.input, { minHeight: 90, textAlignVertical: 'top' }]} />
-            <View style={[styles.row, { alignItems: 'center' }]}><Switch accessibilityLabel={t.cloudConsent} value={cloudConsent} onValueChange={setCloudConsent} /><Text style={[styles.body, { flex: 1 }]}>{t.cloudConsent}</Text></View>
-            <Button label={a.askingVisualQuestion ? t.asking : t.askVisualQuestion} busy={a.askingVisualQuestion} disabled={!a.activeSession || !cloudConsent || !(questionText || a.transcriptionText).trim() || a.askingVisualQuestion} onPress={() => { setCloudConsent(false); void a.submitVisualQuestion(questionText || a.transcriptionText, cloudConsent).catch(() => {}); }} />
+            <View style={[styles.row, { alignItems: 'center' }]}><Switch accessibilityLabel={t.cloudConsent} value={cloudConsent} disabled={!sessionId} onValueChange={value => setCloudConsentFor(value ? sessionId ?? null : null)} /><Text style={[styles.body, { flex: 1 }]}>{t.cloudConsent}</Text></View>
+            <Button label={a.askingVisualQuestion ? t.asking : t.askVisualQuestion} busy={a.askingVisualQuestion} disabled={!a.activeSession || !(questionText || a.transcriptionText).trim() || a.askingVisualQuestion} onPress={() => { setCloudConsentFor(null); void a.submitVisualQuestion(questionText || a.transcriptionText, cloudConsent).catch(() => {}); }} />
             {a.visualError && <Notice text={a.visualError} error />}
             {a.visualAnswer && <><Text style={styles.label}>{t.answer}</Text><Text selectable style={styles.body}>{a.visualAnswer.answer}</Text><Text style={styles.body}>{a.visualAnswer.provider} · {a.visualAnswer.model} · {a.visualAnswer.processing_ms} ms</Text><Button label={t.speakAnswer} variant="secondary" disabled={a.speechStatus === 'speaking'} onPress={() => { void speak(a.visualAnswer!.answer, a.visualAnswer!.language.toLowerCase().startsWith('fr') ? 'french' : 'english'); }} /></>}
             <Text style={styles.body}>{t.cloudConsentHint}</Text>
@@ -126,7 +128,7 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
             <Text style={styles.sectionTitle}>{t.voicePlayback}</Text>
             <Text style={styles.body}>{t.speechPlaybackHint}</Text>
             <View accessibilityLiveRegion="polite"><Badge label={a.speechStatus === 'speaking' ? t.speaking : t.speechIdle} tone={a.speechStatus === 'speaking' ? 'success' : 'muted'} /></View>
-            <Button label={t.replaySpeech} variant="secondary" disabled={audio.recorderState.isRecording || audio.recordingBusy || audio.playerStatus.playing} onPress={() => { audio.audioPlayer.pause(); void replayLastSpeech(); }} />
+            <Button label={t.replaySpeech} variant="secondary" disabled={audio.recorderState.isRecording || audio.recordingBusy || audio.playerStatus.playing} onPress={() => { audio.pausePlayback(); void replayLastSpeech(); }} />
             <Button label={t.stopSpeech} variant="secondary" disabled={a.speechStatus !== 'speaking'} onPress={() => { void stopSpeaking(); }} />
             {(a.speechStatus === 'error' || a.speechStatus === 'unavailable') && <Notice text={t.voiceUnavailable} error={a.speechStatus === 'error'} />}
           </Card>

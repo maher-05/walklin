@@ -1,15 +1,26 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from 'react';
 import { useAssistantSession } from '../hooks/useAssistantSession';
 import { usePreferences } from '../hooks/usePreferences';
 import { useQuestions } from '../hooks/useQuestions';
 import { useBackendHealth } from '../hooks/useBackendHealth';
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { backendConnection } from '../services/apiConfig';
+import { clearSpeechReplay } from '../services/speechService';
+
 function useAppState() {
+  const connection = useSyncExternalStore(backendConnection.subscribe, backendConnection.getSnapshot);
+  useEffect(() => { void backendConnection.initialize(AsyncStorage); }, []);
+
   const preferences = usePreferences();
-  const assistant = useAssistantSession(preferences.language, preferences.voiceFeedbackEnabled);
+  const assistant = useAssistantSession(preferences.language, preferences.voiceFeedbackEnabled, backendConnection);
   const questions = useQuestions(preferences.language, preferences.voiceFeedbackEnabled && !assistant.audio.recorderState.isRecording && !assistant.audio.recordingBusy && !assistant.audio.playerStatus.playing);
-  const health = useBackendHealth();
-  return { preferences, assistant, questions, health };
+  const health = useBackendHealth(connection.ready, connection.url);
+  const saveBackend = (value: string) => backendConnection.save(value, AsyncStorage, assistant.canSwitchBackend, () => {
+    clearSpeechReplay();
+    assistant.resetBackendState();
+  });
+  return { preferences, assistant, questions, health, connection, saveBackend };
 }
 type AppState = ReturnType<typeof useAppState>;
 const Context = createContext<AppState | null>(null);

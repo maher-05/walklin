@@ -2,7 +2,9 @@
 param(
     [ValidateSet("Start", "Restart", "Stop", "Status")]
     [string]$Mode = "Start",
-    [string]$LanIp
+    [string]$LanIp,
+    [ValidateSet("Docker", "Windows")]
+    [string]$YoloRuntime = "Docker"
 )
 
 $ErrorActionPreference = "Stop"
@@ -105,7 +107,7 @@ function Import-LocalEnv([string]$Path) {
         }
     }
 }
-function Validate-Configuration {
+function Validate-Configuration([string]$DetectionRuntime) {
     Import-LocalEnv $script:DockerEnvFile
     if ($env:DB_NAME -ne "walklin") { Fail "docker/.env.docker must set DB_NAME=walklin." }
     if (-not $env:DB_PASSWORD) { Fail "docker/.env.docker is missing DB_PASSWORD." }
@@ -124,7 +126,9 @@ function Validate-Configuration {
     $env:WALKLIN_DETECTION_MODEL_PATH = Join-Path $script:AiRoot "models\yolo26n.pt"
     Require-File $env:WALKLIN_DETECTION_MODEL_PATH "YOLO checkpoint"
     Require-File (Join-Path $script:BackendRoot ".venv\Scripts\python.exe") "Backend Python interpreter"
-    Require-File (Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe") "YOLO Python interpreter"
+    if ($DetectionRuntime -eq "Windows") {
+        Require-File (Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe") "Windows YOLO Python interpreter"
+    }
     Require-File (Join-Path $script:MobileRoot "package.json") "Mobile package manifest"
 }
 function Invoke-Compose([string[]]$Arguments) {
@@ -132,10 +136,18 @@ function Invoke-Compose([string[]]$Arguments) {
     & docker compose -f $script:ComposeFile -f $script:DatabaseComposeFile --env-file $script:DockerEnvFile @Arguments
     if ($LASTEXITCODE -ne 0) { Fail "Docker Compose failed with exit code $LASTEXITCODE." }
 }
+function Test-DockerYoloRunning {
+    if (-not (Get-Command docker.exe -ErrorAction SilentlyContinue)) { return $false }
+    if (-not (Test-Path -LiteralPath $script:DockerEnvFile -PathType Leaf)) { return $false }
+    try {
+        $ids = @(& docker.exe compose -f $script:ComposeFile -f $script:DatabaseComposeFile --env-file $script:DockerEnvFile ps -q --status running yolo 2>$null)
+        return ($LASTEXITCODE -eq 0 -and @($ids | Where-Object { $_ }).Count -gt 0)
+    } catch { return $false }
+}
 function Wait-Http([string]$Url, [int]$TimeoutSeconds = 30) {
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     do {
-        try { $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3; if ($response.StatusCode -ge 200 -and $response.StatusCode -lt 500) { return $true } } catch { }
+        try { $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3; if ($response.StatusCode -ge 200 -and $response.StatusCode -lt 300) { return $true } } catch { }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
     $false
@@ -158,15 +170,28 @@ function Stop-TrackedServices {
     }
     Remove-State
     if (Get-Command docker.exe -ErrorAction SilentlyContinue) {
-        try { Invoke-Compose @("stop", "ocr", "stt", "web") } catch { Write-Warning $_.Exception.Message }
+        try { Invoke-Compose @("stop", "ocr", "stt", "yolo", "web") } catch { Write-Warning $_.Exception.Message }
     }
 }
 function Show-Status([string]$LanAddress) {
     Write-Host "WALKLIN HYBRID STATUS"
     if (Get-Command docker.exe -ErrorAction SilentlyContinue) {
-        try { Invoke-Compose @("ps", "postgres", "ocr", "stt", "web") } catch { Write-Warning $_.Exception.Message }
+        try { Invoke-Compose @("ps", "postgres", "ocr", "stt", "yolo", "web") } catch { Write-Warning $_.Exception.Message }
     }
+    $dockerYolo = Test-DockerYoloRunning
+    $yoloListeners = @(Get-ListeningPids 8091)
+    if ($dockerYolo) {
+        $yoloStatus = if (Wait-Http "http://127.0.0.1:8091/health" 2) { "READY (Docker CPU)" } else { "STARTING/UNHEALTHY (Docker)" }
+    } elseif ($yoloListeners.Count -eq 0) {
+        $yoloStatus = "STOPPED"
+    } elseif (@($yoloListeners | Where-Object { Test-OwnedProcess $_ }).Count -eq $yoloListeners.Count) {
+        $yoloStatus = "READY (Windows process)"
+    } else {
+        $yoloStatus = "BLOCKED/UNKNOWN"
+    }
+    Write-Host ("{0,-8} {1,-7} {2}" -f "YOLO", 8091, $yoloStatus)
     foreach ($service in $script:Services) {
+        if ($service.Name -eq "YOLO") { continue }
         $pids = @(Get-ListeningPids $service.Port)
         $state = if ($pids.Count -eq 0) { "STOPPED" } elseif (@($pids | Where-Object { Test-OwnedProcess $_ }).Count -eq $pids.Count) { "READY (transport)" } else { "BLOCKED/UNKNOWN" }
         $pidText = if ($pids.Count -gt 0) { " [PID $($pids -join ',')]" } else { "" }
@@ -182,17 +207,37 @@ try {
     if ($Mode -eq "Status") { Show-Status; exit 0 }
     if ($Mode -eq "Stop") { Stop-TrackedServices; Show-Status; exit 0 }
     if ($Mode -eq "Restart") { Stop-TrackedServices }
-    Validate-Configuration
+    Validate-Configuration $YoloRuntime
     $lanAddress = Resolve-LanIp $LanIp
-    foreach ($service in $script:Services) {
+    $dockerYolo = Test-DockerYoloRunning
+    $yoloListeners = @(Get-ListeningPids 8091)
+    if ($YoloRuntime -eq "Docker") {
+        if ($yoloListeners.Count -gt 0 -and -not $dockerYolo) {
+            Fail "Port 8091 is already owned by a Windows or unknown YOLO worker. Use -Mode Restart -YoloRuntime Docker to switch runtimes safely."
+        }
+    } elseif ($dockerYolo) {
+        Fail "Docker YOLO is running. Use -Mode Restart -YoloRuntime Windows to switch runtimes safely."
+    }
+    $runtimeServices = @($script:Services | Where-Object { $_.Name -ne "YOLO" -or $YoloRuntime -eq "Windows" })
+    foreach ($service in $runtimeServices) {
         $existing = @(Get-ListeningPids $service.Port)
         $unknown = @($existing | Where-Object { -not (Test-OwnedProcess $_) })
         if ($unknown.Count -gt 0) { Fail "$($service.Name) port $($service.Port) is occupied by an unknown process. No hybrid services were started." }
     }
-    Invoke-Compose @("up", "-d", "--no-build", "postgres", "ocr", "stt", "web")
+    if ($YoloRuntime -eq "Docker") {
+        Write-Host "Starting Dockerized CPU YOLO on localhost:8091. On the first run, build it with:"
+        Write-Host "  docker compose -f docker-compose.yml -f multimedia/docker-compose.yml --env-file docker/.env.docker build yolo"
+        Invoke-Compose @("up", "-d", "--no-build", "postgres", "ocr", "stt", "yolo", "web")
+    } else {
+        Write-Host "Using Windows YOLO worker (fallback mode)."
+        Invoke-Compose @("up", "-d", "--no-build", "postgres", "ocr", "stt", "web")
+    }
     if (-not (Wait-Http "http://127.0.0.1:8090/docs" 45)) { Fail "Docker PaddleOCR did not become ready." }
     if (-not (Wait-Http "http://127.0.0.1:8092/docs" 30)) { Fail "Docker Speech did not become ready." }
-    foreach ($service in $script:Services) {
+    if ($YoloRuntime -eq "Docker" -and -not (Wait-Http "http://127.0.0.1:8091/health" 150)) {
+        Fail "Docker YOLO did not load its checkpoint. Check: docker compose -f docker-compose.yml -f multimedia/docker-compose.yml --env-file docker/.env.docker logs --tail=80 yolo"
+    }
+    foreach ($service in $runtimeServices) {
         $existing = @(Get-ListeningPids $service.Port)
         if ($existing.Count -gt 0) {
             if (@($existing | Where-Object { -not (Test-OwnedProcess $_) }).Count -gt 0) { Fail "$($service.Name) port $($service.Port) is occupied by an unknown process." }
@@ -214,7 +259,9 @@ try {
         $started += $entry
         Write-State $started
     }
-    if (-not (Wait-Http "http://127.0.0.1:8091/docs" 45)) { Fail "Windows YOLO did not become ready." }
+    if ($YoloRuntime -eq "Windows" -and -not (Wait-Http "http://127.0.0.1:8091/health" 75)) {
+        Fail "Windows YOLO did not load its checkpoint."
+    }
     if (-not (Wait-Http "http://127.0.0.1:8000/api/v1/health" 45)) { Fail "Windows FastAPI did not become ready." }
     Show-Status $lanAddress
     Write-Host "Hybrid services ready. Samsung API: http://${lanAddress}:8000/api/v1"

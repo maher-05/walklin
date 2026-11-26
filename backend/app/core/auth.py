@@ -18,13 +18,6 @@ class PairedClient:
     client_type: str
     expires_at: datetime
 
-@dataclass
-class PendingMobilePairing:
-    device_name: str
-    proof_hash: bytes
-    expires_at: datetime
-    approved: bool = False
-
 
 class PairingService:
     """Temporary in-memory pairing and bearer-token registry."""
@@ -38,14 +31,12 @@ class PairingService:
         self._failed_attempts = 0
         self._attempt_window_start = datetime.now(timezone.utc)
         self._tokens: dict[str, PairedClient] = {}
-        self._pending_mobile: dict[str, PendingMobilePairing] = {}
-        self._request_times: list[datetime] = []
+        self._mobile_enroll_times: dict[str, list[datetime]] = {}
 
     def start(self) -> None:
         with self._lock:
             self._tokens.clear()
-            self._pending_mobile.clear()
-            self._request_times.clear()
+            self._mobile_enroll_times.clear()
             self._failed_attempts = 0
             self._attempt_window_start = datetime.now(timezone.utc)
             self._new_code_locked()
@@ -137,109 +128,44 @@ class PairingService:
 
             return token, client
 
-    def _valid_operator_code_locked(self, code: str) -> None:
-        """Check the existing short-lived operator code with shared brute-force limits."""
-        now = datetime.now(timezone.utc)
-        if now >= self._code_expires_at:
-            raise HTTPException(401, "Operator code expired. Restart the backend to renew it.")
-        if now - self._attempt_window_start >= timedelta(minutes=1):
-            self._attempt_window_start = now
-            self._failed_attempts = 0
-        if self._failed_attempts >= 5:
-            raise HTTPException(429, "Too many attempts. Try again in one minute.")
-        if not secrets.compare_digest(hashlib.sha256(code.encode()).digest(), self._code_hash):
-            self._failed_attempts += 1
-            raise HTTPException(401, "Invalid operator approval code.")
+    def enroll_mobile(self, device_name: str, peer_address: str) -> tuple[str, PairedClient]:
+        """Grant a fresh, mobile-only token to one trusted-LAN client.
 
-    def _purge_pending_locked(self, now: datetime) -> None:
-        self._pending_mobile = {
-            key: item for key, item in self._pending_mobile.items()
-            if now < item.expires_at
-        }
-
-    def request_mobile_pairing(self, device_name: str) -> tuple[str, str, datetime]:
-        """Public phone handshake. Approval is local to the backend operator."""
-        now = datetime.now(timezone.utc)
+        This is not dashboard authentication. A client needs its own token
+        to create a phone session, and the existing dashboard approval rules
+        continue to restrict viewing anyone else's camera.
+        """
         with self._lock:
-            self._purge_pending_locked(now)
-            self._request_times = [
-                moment for moment in self._request_times
-                if now - moment < timedelta(minutes=1)
-            ]
-            if len(self._request_times) >= 6 or len(self._pending_mobile) >= 10:
-                raise HTTPException(429, "Too many pairing requests. Try again shortly.")
-            request_id = uuid4().hex
-            poll_secret = secrets.token_urlsafe(32)
-            expires_at = now + timedelta(minutes=5)
-            self._pending_mobile[request_id] = PendingMobilePairing(
-                device_name=device_name,
-                proof_hash=hashlib.sha256(poll_secret.encode()).digest(),
-                expires_at=expires_at,
-            )
-            self._request_times.append(now)
-            print(f"[Walklin] Phone requests pairing: {request_id}", flush=True)
-            return request_id, poll_secret, expires_at
-
-    def list_mobile_pairing_requests(self, operator_code: str) -> list[dict]:
-        with self._lock:
-            self._valid_operator_code_locked(operator_code)
-            self._purge_pending_locked(datetime.now(timezone.utc))
-            return [
-                {
-                    "request_id": request_id,
-                    "device_name": item.device_name,
-                    "expires_at": item.expires_at,
-                    "status": "approved" if item.approved else "pending",
-                }
-                for request_id, item in self._pending_mobile.items()
-            ]
-
-    def approve_mobile_pairing(self, request_id: str, operator_code: str) -> None:
-        with self._lock:
-            self._valid_operator_code_locked(operator_code)
-            self._purge_pending_locked(datetime.now(timezone.utc))
-            item = self._pending_mobile.get(request_id)
-            if item is None:
-                raise HTTPException(404, "Pairing request not found or expired.")
-            if item.approved:
-                raise HTTPException(409, "This pairing request is already approved.")
-            item.approved = True
-            self._failed_attempts = 0
-            self._new_code_locked()
-
-    def reject_mobile_pairing(self, request_id: str, operator_code: str) -> None:
-        with self._lock:
-            self._valid_operator_code_locked(operator_code)
-            self._purge_pending_locked(datetime.now(timezone.utc))
-            if self._pending_mobile.pop(request_id, None) is None:
-                raise HTTPException(404, "Pairing request not found or expired.")
-            self._failed_attempts = 0
-            self._new_code_locked()
-
-    def claim_mobile_pairing(
-        self, request_id: str, poll_secret: str
-    ) -> tuple[str, str | None, PairedClient | None]:
-        with self._lock:
-            self._purge_pending_locked(datetime.now(timezone.utc))
-            item = self._pending_mobile.get(request_id)
-            if item is None:
-                raise HTTPException(404, "Pairing request not found or expired.")
-            if not secrets.compare_digest(
-                item.proof_hash, hashlib.sha256(poll_secret.encode()).digest()
-            ):
-                raise HTTPException(403, "Pairing request is not owned by this phone.")
-            if not item.approved:
-                return "pending", None, None
-            self._pending_mobile.pop(request_id)
+            now = datetime.now(timezone.utc)
+            self._mobile_enroll_times = {
+                address: [at for at in attempts if now - at < timedelta(minutes=1)]
+                for address, attempts in self._mobile_enroll_times.items()
+                if any(now - at < timedelta(minutes=1) for at in attempts)
+            }
+            recent = self._mobile_enroll_times.setdefault(peer_address, [])
+            if len(recent) >= 5 or sum(len(value) for value in self._mobile_enroll_times.values()) >= 30:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many mobile enrollment requests. Try again shortly.",
+                )
+            # Remove only expired credentials; active bearer tokens survive
+            # subsequent enrollment requests until their normal expiry.
+            self._tokens = {
+                key: item for key, item in self._tokens.items()
+                if item.expires_at > now
+            }
+            if len(self._tokens) >= 256:
+                raise HTTPException(429, "Mobile enrollment capacity reached.")
+            recent.append(now)
             token = secrets.token_urlsafe(32)
             client = PairedClient(
                 device_id=f"dev_{uuid4().hex}",
-                device_name=item.device_name,
+                device_name=device_name,
                 client_type="mobile",
-                expires_at=datetime.now(timezone.utc) + timedelta(hours=8),
+                expires_at=now + timedelta(hours=8),
             )
             self._tokens[hashlib.sha256(token.encode()).hexdigest()] = client
-            return "approved", token, client
+            return token, client
 
     def authenticate(self, token: str) -> PairedClient:
         token_hash = hashlib.sha256(

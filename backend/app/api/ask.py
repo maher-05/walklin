@@ -6,7 +6,6 @@ flight gates remain the single implementation of inference.
 """
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -40,19 +39,18 @@ class AskResponse(BaseModel):
     source_frame_captured_at: datetime | None = None
 
 
-_SCENE_WORDS = re.compile(
-    r"\b(scene|describe|surroundings|around me|in front of me|what is happening)\b"
-    r"|\b(d[eé]cris|sc[eè]ne|autour de moi|devant moi)\b",
-    re.IGNORECASE,
-)
+_GROUNDED_INTENTS = {"objects", "presence", "count", "text"}
 
 
-def _route(question: str) -> str:
-    """Choose one existing capability without starting inference."""
-    if _SCENE_WORDS.search(question):
+def _route(question: str, cloud_consent: bool = False) -> str:
+    """Explicit opt-in makes Gemini first for *every* current-frame question.
+
+    With cloud disabled, supported questions use the local YOLO/OCR path.
+    Other questions still reach the local-only honest visual fallback.
+    """
+    if cloud_consent:
         return "visual"
-    intent = _intent(question)
-    return "grounded" if intent in {"objects", "presence", "count", "text"} else "visual"
+    return "grounded" if _intent(question) in _GROUNDED_INTENTS else "visual"
 
 
 @router.post("/{session_id}/ask", response_model=AskResponse)
@@ -62,12 +60,14 @@ async def ask(
     client: Annotated[PairedClient, Depends(get_current_client)],
 ) -> AskResponse:
     question = request.question.strip()
-    if _route(question) == "grounded":
+    if _route(question, request.cloud_consent) == "grounded":
         result = await answer_question(session_id, QuestionRequest(question=question), client)
         capability: Literal["object_detection", "ocr", "visual_question", "local_fallback", "unsupported"] = (
-            "ocr" if result.capability == "ocr" else "object_detection"
+            "ocr" if result.capability == "ocr"
+            else "object_detection" if result.capability == "object_detection"
+            else "unsupported"
         )
-        provider = "local_ocr" if capability == "ocr" else "local_yolo"
+        provider = "local_ocr" if capability == "ocr" else "local_yolo" if capability == "object_detection" else "local_fallback"
         return AskResponse(
             request_id=result.request_id,
             session_id=result.session_id,
@@ -88,7 +88,10 @@ async def ask(
         client,
     )
     capability: Literal["object_detection", "ocr", "visual_question", "local_fallback", "unsupported"] = (
-        "visual_question" if result.cloud_used else "local_fallback"
+        "visual_question" if result.cloud_used
+        else "ocr" if result.provider == "local_ocr"
+        else "object_detection" if result.provider == "local_yolo"
+        else "local_fallback"
     )
     return AskResponse(
         request_id=result.request_id or str(uuid4()),

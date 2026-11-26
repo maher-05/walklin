@@ -150,9 +150,9 @@ function Stop-TrackedServices {
     $state = Read-State
     if ($state -and $state.Services) {
         foreach ($entry in @($state.Services)) {
-            $pid = [int]$entry.Pid
-            if ((Get-Process -Id $pid -ErrorAction SilentlyContinue) -and (Test-StateProcess $pid)) {
-                & taskkill.exe /PID $pid /T /F 2>$null | Out-Null
+            $trackedProcessId = [int]$entry.Pid
+            if ((Get-Process -Id $trackedProcessId -ErrorAction SilentlyContinue) -and (Test-StateProcess $trackedProcessId)) {
+                & taskkill.exe /PID $trackedProcessId /T /F 2>$null | Out-Null
             }
         }
     }
@@ -220,13 +220,17 @@ try {
     Write-Host "Hybrid services ready. Samsung API: http://${lanAddress}:8000/api/v1"
     Write-Host "Expo Metro is using the LAN API URL and the existing native development client."
 } catch {
-    Write-Error ("Hybrid startup failed: {0}" -f $_.Exception.Message)
+    $failureMessage = $_.Exception.Message
     if ($started.Count -gt 0) {
         foreach ($entry in $started) {
-            $pid = [int]$entry.Pid
-            if ((Get-Process -Id $pid -ErrorAction SilentlyContinue) -and (Test-StateProcess $pid)) { & taskkill.exe /PID $pid /T /F 2>$null | Out-Null }
+            $trackedProcessId = [int]$entry.Pid
+            if ((Get-Process -Id $trackedProcessId -ErrorAction SilentlyContinue) -and (Test-StateProcess $trackedProcessId)) {
+                try { & taskkill.exe /PID $trackedProcessId /T /F 2>$null | Out-Null }
+                catch { Write-Warning ("Could not stop tracked process {0}: {1}" -f $trackedProcessId, $_.Exception.Message) }
+            }
         }
     }
     Remove-State
+    Write-Error ("Hybrid startup failed: {0}" -f $failureMessage) -ErrorAction Continue
     exit 1
 } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }

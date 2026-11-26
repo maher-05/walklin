@@ -15,6 +15,19 @@ function loadMobile(name, imports = {}, globals = {}) {
   const wakeGuard = { releaseWakeAudio: async () => true };
   imports = { './wakeAudioGuard': wakeGuard, '../services/wakeAudioGuard': wakeGuard, ...imports };
   const resolvedImports = { ...imports };
+  if (name === 'services/walklinApi.ts') {
+    const lifetime = new AbortController();
+    resolvedImports['expo/fetch'] = { fetch: globals.fetch };
+    resolvedImports['./apiConfig'] = {
+      resolveApiBaseUrl: mobileUrl,
+      backendConnection: {
+        getUrl: () => mobileUrl((globals.process ?? { env: { EXPO_PUBLIC_API_BASE_URL: 'http://192.168.1.25/api/v1' } }).env.EXPO_PUBLIC_API_BASE_URL),
+        beginRequest: () => ({ signal: lifetime.signal, finish() {} }),
+        getSignal: () => lifetime.signal,
+        authorize: () => true,
+      },
+    };
+  }
   if (!('expo-file-system' in resolvedImports)) {
     resolvedImports['expo-file-system'] = { File: class { constructor(uri) { this.uri = uri; this.name = uri.split('/').at(-1); this.exists = true; this.size = 1; } } };
   }
@@ -26,7 +39,7 @@ function loadMobile(name, imports = {}, globals = {}) {
 }
 
 test('client URLs reject credentials and missing API prefix; mobile requires explicit configuration', () => {
-  assert.equal(mobileUrl(' http://backend.test:8000/api/v1/ '), 'http://backend.test:8000/api/v1');
+  assert.equal(mobileUrl(' http://192.168.1.25:8000/api/v1/ '), 'http://192.168.1.25:8000/api/v1');
   assert.equal(webUrl(), '/api/v1');
   assert.equal(webUrl('https://backend.test/api/v1/'), 'https://backend.test/api/v1');
   for (const value of ['ftp://host/api/v1', 'https://user:secret@host/api/v1', 'http://host', 'http://host/api/v1?token=secret']) {
@@ -150,7 +163,7 @@ test('mobile AI submits owner-authenticated OCR, objects and both question contr
   assert.equal((await send({ kind: 'questions', question: '  Décris les objets. ' })).language, 'fr');
   assert.equal((await send({ kind: 'visual-questions', question: 'Que vois-tu ?', cloudConsent: true })).cloudUsed, true);
   assert.deepEqual(calls.map(call => call.url), ['ocr', 'objects', 'questions', 'visual-questions']
-    .map(path => `http://backend.test/api/v1/sessions/session%2Fone/${path}`));
+    .map(path => `http://192.168.1.25/api/v1/sessions/session%2Fone/${path}`));
   assert.ok(calls.every(call => call.method === 'POST' && call.headers.Authorization === 'Bearer owner'));
   assert.equal(calls[0].body, undefined);
   assert.deepEqual(JSON.parse(calls[2].body), { question: 'Décris les objets.' });
@@ -191,7 +204,7 @@ test('mobile transcription serializes M4A with the Expo SDK 58 multipart encoder
   const send = uri => client.requestAi('s', 'owner', { kind: 'transcribe', uri }, new AbortController().signal);
   assert.equal((await send('file:///local/test.m4a')).text, '');
   const [call] = calls;
-  assert.equal(call.url, 'http://backend.test/api/v1/sessions/s/transcribe');
+  assert.equal(call.url, 'http://192.168.1.25/api/v1/sessions/s/transcribe');
   assert.equal(call.options.method, 'POST');
   assert.equal(call.options.headers.Authorization, 'Bearer owner');
   assert.equal(call.options.headers['Content-Type'], undefined);
@@ -416,10 +429,43 @@ function mobileScreen(overrides = {}) {
     '../services/webrtcService': { captureCamera: overrides.capture ?? (async () => stream), createPublisherConnection: overrides.createPeer ?? (async () => peer), negotiatePublisher: async () => {} },
   }, { console: { log() {}, error() {} } }).useAssistantSession;
   let current;
-  function render(language = 'English', voiceFeedbackEnabled = false) { index = 0; effects = []; current = controller(language, voiceFeedbackEnabled); for (const effect of effects) effect(); }
+  function render(language = 'English', voiceFeedbackEnabled = false) { index = 0; effects = []; current = controller(language, voiceFeedbackEnabled, overrides.backend); for (const effect of effects) effect(); }
   async function pair() { render(); await new Promise(resolve => setImmediate(resolve)); render(); current.setPairingCode('123456'); render(); await current.handlePairDevice(); render(); }
   return { calls, peer, stream, render, pair, get current() { return current; }, background: () => appListeners.forEach(listener => listener('background')), unmount: () => cleanups.forEach(cleanup => cleanup?.()) };
 }
+
+test('backend switch guard blocks pairing and camera lifecycle operations in both directions', async () => {
+  let switching = false;
+  let credentialsCleared = 0;
+  const screen = mobileScreen({ backend: {
+    isSwitching: () => switching,
+    clearAuthorization: () => { credentialsCleared++; },
+  } });
+  try {
+    await screen.pair();
+    assert.equal(screen.current.canSwitchBackend(), true);
+    switching = true;
+    screen.current.setPairingCode('654321');
+    screen.render();
+    await screen.current.handlePairDevice();
+    await screen.current.handleMainPress();
+    assert.equal(screen.calls.paired, 1);
+    assert.equal(screen.calls.created, 0);
+    switching = false;
+    const starting = screen.current.handleMainPress();
+    assert.equal(screen.current.canSwitchBackend(), false);
+    await starting;
+    screen.render();
+    assert.equal(screen.current.canSwitchBackend(), false);
+    await screen.current.handleMainPress();
+    screen.render();
+    assert.equal(screen.current.canSwitchBackend(), true);
+    screen.current.resetBackendState();
+    screen.render();
+    assert.equal(screen.current.pairedDevice, null);
+    assert.equal(credentialsCleared, 1);
+  } finally { screen.unmount(); }
+});
 
 test('mobile Start lock prevents duplicate sessions and Stop releases tracks and ends the session', async () => {
   const screen = mobileScreen(); await screen.pair();

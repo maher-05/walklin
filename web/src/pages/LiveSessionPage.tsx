@@ -155,6 +155,17 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
       {target && playbackBlocked && <button className="primary-button" onClick={() => { void video.current?.play().catch(() => setPlaybackBlocked(true)); }}>{french ? 'Lire la vidéo' : 'Play video'}</button>}
       {token && online && !authorizedCount && <button className="primary-button" onClick={onOpenLinking}>{french ? 'Associer un téléphone' : 'Link your phone'}</button>}
     </section>
+    <section className="content-card" aria-labelledby="live-ai-title">
+      <div className="live-heading"><div><h3 id="live-ai-title">{french ? 'Interaction IA en direct' : 'Live AI Interaction'}</h3></div><span className="session-badge" role="status">{french ? 'Indisponible' : 'Unavailable'}</span></div>
+      <div className="camera-empty" role="status">
+        <p>{french
+          ? 'Les questions et r\u00e9ponses de la session ne sont pas disponibles dans ce tableau de bord.'
+          : 'Session questions and answers are unavailable in this dashboard.'}</p>
+        <p className="muted-note">{french
+          ? "L'autorisation de voir la cam\u00e9ra ne donne pas acc\u00e8s \u00e0 la conversation. Le partage de conversation n\u00e9cessite une autorisation distincte et une int\u00e9gration serveur qui ne sont pas encore disponibles."
+          : 'Camera viewing permission does not grant access to the conversation. Conversation sharing requires separate permission and a backend integration that are not available yet.'}</p>
+      </div>
+    </section>
     <details className="content-card diagnostics"><summary>{french ? 'Diagnostics avancés' : 'Advanced Diagnostics'}</summary>
       <p>WebRTC: {target ? state : 'offline'}</p><p>{french ? 'Session sélectionnée' : 'Selected session'}: {target || '—'}</p>
       <button className="secondary-button" disabled={!target} onClick={() => {

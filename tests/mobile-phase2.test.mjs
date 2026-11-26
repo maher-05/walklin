@@ -13,7 +13,7 @@ function load(file, imports = {}, globals = {}) {
   vm.runInNewContext(code, { exports, require: key => { assert.ok(key in imports, key); return imports[key]; }, setTimeout, clearTimeout, AbortController, ...globals });
   return exports;
 }
-function mount(file, name, imports, args = [], globals = {}, renderOutput = value => value) {
+function mount(file, name, imports, args = [], globals = {}, renderOutput = value => value, allowCleanupUpdates = false) {
   const slots = [], cleanups = [];
   let cursor = 0, effects, current, mounted = true;
   const react = {
@@ -27,7 +27,11 @@ function mount(file, name, imports, args = [], globals = {}, renderOutput = valu
   function render(next = args) { args = next; cursor = 0; effects = []; current = renderOutput(hook(...args)); for (const effect of effects) effect(); }
   async function flush() { for (let i = 0; i < 4; i++) { await new Promise(resolve => setImmediate(resolve)); render(); } }
   render();
-  return { render, flush, get current() { return current; }, unmount() { mounted = false; cleanups.forEach(cleanup => cleanup?.()); } };
+  return { render, flush, get current() { return current; }, unmount() {
+    mounted = allowCleanupUpdates;
+    cleanups.forEach(cleanup => cleanup?.());
+    mounted = false;
+  } };
 }
 const copy = load('constants/copy.ts');
 const colors = load('constants/colors.ts');
@@ -41,8 +45,8 @@ const ui = load('components/ui.tsx', {
 
 test('camera AI fences cancelled results, sends questions on a separate tap, and distinguishes 504 from 401', async () => {
   const requests = [], spoken = [], listeners = new Set();
-  const api = load('services/walklinApi.ts', { './apiConfig': {}, 'expo-file-system': {} });
-  let authLoss = 0;
+  const api = load('services/walklinApi.ts', { './apiConfig': {}, 'expo-file-system': {}, 'expo/fetch': {} });
+  let authLoss = 0, sessionEnds = 0;
   const state = {
     preferences: { language: 'English' },
     assistant: {
@@ -51,6 +55,7 @@ test('camera AI fences cancelled results, sends questions on a separate tap, and
       pairedDevice: { device_id: 'phone', access_token: 'owner' },
       ownsActiveCamera: () => true,
       invalidateAuthentication: () => { authLoss++; },
+      acknowledgeEndedSession: () => { sessionEnds++; },
       readRecognizedText: (...args) => spoken.push(args),
       audio: { recordingUri: 'file:///clip.m4a', recorderState: {}, recordingBusy: false },
     },
@@ -130,7 +135,187 @@ test('camera AI fences cancelled results, sends questions on a separate tap, and
     requests[7].reject(new api.ApiError(401));
     await screen.flush();
     assert.equal(authLoss, 1);
+    tap('Detect objects');
+    requests[8].reject(new api.ApiError(404));
+    await screen.flush();
+    assert.equal(sessionEnds, 0);
+    assert.ok(find(screen.current, 'This AI service is unavailable. Check the server and model configuration.', 'text'));
+    tap('Retry request');
+    requests[9].reject(new api.ApiError(404, 'session_not_found'));
+    await screen.flush();
+    assert.equal(sessionEnds, 1);
   } finally { screen.unmount(); }
+});
+
+test('manual, typed and hands-free Ask keep the camera and retry the same question after a route 404', async t => {
+  for (const mode of ['manual', 'typed', 'hands-free']) await t.test(mode, async () => {
+    const requests = [], ended = [];
+    let interval, onWake, runId, now = 0, authLoss = 0;
+    let askStatus = 404, askDetail = 'Not Found', pendingAsk;
+    const audio = {
+      micPermission: true, audioRecorder: { isRecording: false }, recorderState: { durationMillis: 0 },
+      hasActiveAudio: () => audio.audioRecorder.isRecording,
+      needsRecordingCleanup: () => false,
+      async startRecording() { audio.audioRecorder.isRecording = true; return true; },
+      async stopRecording() { audio.audioRecorder.isRecording = false; return 'clip.m4a'; },
+      async cancelRecording() { audio.audioRecorder.isRecording = false; },
+    };
+    const assistant = {
+      state: 'active', activeSession: { session_id: 's' }, pairedDevice: { access_token: 'owner' }, audio,
+      ownsActiveCamera: (id, token) => id === assistant.activeSession?.session_id && token === assistant.pairedDevice?.access_token,
+      acknowledgeEndedSession(id, token, message) {
+        ended.push([id, token, message]);
+        assistant.activeSession = null;
+        assistant.state = 'stopped';
+      },
+      invalidateAuthentication() { authLoss++; assistant.pairedDevice = null; },
+    };
+    const question = 'What do you see?';
+    const engine = {
+      isAvailable: () => true, async start(id) { runId = id; }, async stop() {},
+      addListener(_, listener) { onWake = listener; return { remove() {} }; },
+    };
+    class Recording extends Blob {
+      name = 'clip.m4a';
+      exists = true;
+      constructor() { super(['audio']); }
+    }
+    const lifetime = new AbortController();
+    const api = load('services/walklinApi.ts', {
+      './apiConfig': { backendConnection: {
+        getUrl: () => 'https://walklin.test',
+        beginRequest: () => ({ signal: lifetime.signal, finish() {} }),
+      } },
+      'expo-file-system': { File: Recording },
+      'expo/fetch': { fetch: async (url, options) => {
+        const path = new URL(url).pathname;
+        assert.equal(options.headers.Authorization, 'Bearer owner');
+        requests.push({ path, body: options.body });
+        let status = 200;
+        let data;
+        switch (path) {
+          case '/sessions/s/transcribe': data = { text: question, language: 'en' }; break;
+          case '/webrtc/sessions/s/stats': data = { buffered_frames: 1 }; break;
+          case '/sessions/s/ask':
+            if (pendingAsk) await pendingAsk.promise;
+            status = askStatus;
+            data = status === 200 ? {
+              request_id: 'answer', session_id: 's', question, answer: 'A cup.', language: 'en',
+              capability: 'object_detection', provider: 'local', uncertainty: '', cloud_used: false,
+              processing_ms: 5, source_frame_captured_at: '2026-01-01T12:00:00Z',
+            } : { detail: askDetail };
+            break;
+          default: assert.fail(`Unexpected request: ${path}`);
+        }
+        return { status, ok: status === 200, text: async () => JSON.stringify(data) };
+      } },
+    }, { FormData });
+    const cleanFocus = [];
+    const screen = mount('components/WakeWordControls.tsx', 'default', {
+      'react/jsx-runtime': { jsx, jsxs: jsx },
+      'react-native': { ...natives, TextInput: 'TextInput', Platform: { OS: 'android' }, AppState: {
+        currentState: 'active', addEventListener: () => ({ remove() {} }),
+      } },
+      'expo-router': { useFocusEffect: fn => { if (!cleanFocus.length) cleanFocus.push(fn()); } },
+      expo: { requireOptionalNativeModule: () => engine },
+      '../state/AssistantProvider': { useWalklin: () => ({
+        assistant, preferences: { language: 'English', wakeEnabled: true, loaded: true, voiceFeedbackEnabled: false },
+      }) },
+      '../services/speechService': { isSpeechActive: () => false },
+      '../services/walklinApi': api,
+      '../services/wakeWord': load('services/wakeWord.ts'),
+      '../services/conversation': load('services/conversation.ts'),
+      '../services/wakeAudioGuard': { registerWakeAudioGuard: () => () => {} },
+      '../constants/aiCopy': load('constants/aiCopy.ts'),
+      '../constants/copy': copy,
+      './ui': ui,
+    }, [], { __DEV__: false, performance: { now: () => now }, setInterval: fn => { interval = fn; }, clearInterval() {} }, undefined, true);
+    function find(node, prop, value) {
+      if (node?.props?.[prop] === value) return node;
+      for (const child of [node?.props?.children].flat()) {
+        const match = child && find(child, prop, value);
+        if (match) return match;
+      }
+    }
+    const tap = label => find(screen.current, 'label', label).props.onPress();
+    const asks = () => requests.filter(({ path }) => path.endsWith('/ask')).map(({ body }) => JSON.parse(body));
+    const transcripts = () => requests.filter(({ path }) => path.endsWith('/transcribe'));
+    try {
+      if (mode === 'typed') {
+        const input = find(screen.current, 'accessibilityLabel', 'Question (up to 300 characters)');
+        input.props.onChangeText(question);
+        screen.render();
+        tap('Ask about objects or text');
+      } else if (mode === 'manual') {
+        tap('Ask Walklin');
+        await screen.flush();
+        tap('Stop recording');
+      } else {
+        find(screen.current, 'accessibilityLabel', 'Enable Hands-Free Mode').props.onValueChange(true);
+        await screen.flush();
+        onWake({ runId, kind: 'wake' });
+        await screen.flush();
+        for (const [durationMillis, metering] of [[200, -20], [400, -20], [1600, -65]]) {
+          now = durationMillis;
+          audio.recorderState = { durationMillis, metering };
+          interval();
+        }
+      }
+      await screen.flush();
+      assert.equal(assistant.state, 'active');
+      assert.deepEqual(ended, []);
+      assert.equal(authLoss, 0);
+      assert.ok(find(screen.current, 'text', 'Ask Walklin is unavailable on the connected server. You can keep using the camera and retry when the service is available.'));
+      assert.deepEqual([...find(screen.current, 'selectable', true).props.children], ['Your question', '\n', question]);
+      assert.deepEqual(asks(), [{ question, cloud_consent: false }]);
+
+      askStatus = 200;
+      tap('Retry request');
+      await screen.flush();
+      assert.equal(assistant.activeSession.session_id, 's');
+      assert.deepEqual(asks(), [{ question, cloud_consent: false }, { question, cloud_consent: false }]);
+      assert.equal(transcripts().length, mode === 'typed' ? 0 : 1);
+      assert.equal(find(screen.current, 'selectable', true).props.children.at(-1), question);
+      assert.equal(find(screen.current, 'style', ui.styles.sectionTitle).props.children.at(-1), 'A cup.');
+
+      const input = find(screen.current, 'accessibilityLabel', 'Question (up to 300 characters)');
+      const submit = async () => {
+        input.props.onChangeText(question);
+        screen.render();
+        tap('Ask about objects or text');
+        await screen.flush();
+      };
+      if (mode === 'typed') {
+        pendingAsk = Promise.withResolvers();
+        askStatus = 404;
+        askDetail = 'Session not found';
+        await submit();
+        tap('Cancel');
+        pendingAsk.resolve();
+        pendingAsk = undefined;
+        await screen.flush();
+        assert.deepEqual(ended, []);
+        assert.equal(find(screen.current, 'label', 'Retry request'), undefined);
+
+        askStatus = 403;
+        await submit();
+        assert.equal(assistant.state, 'active');
+        assert.ok(find(screen.current, 'text', 'The phone that owns the session must submit this request.'));
+        assert.equal(find(screen.current, 'label', 'Retry request'), undefined);
+        askStatus = 401;
+        await submit();
+        assert.equal(authLoss, 1);
+        assert.deepEqual(ended, []);
+      } else {
+        [askStatus, askDetail] = mode === 'manual' ? [409, 'Session has ended'] : [404, 'Session not found'];
+        await submit();
+        assert.deepEqual(ended, [['s', 'owner', 'The camera session ended. Start a new session to continue.']]);
+      }
+    } finally {
+      cleanFocus.forEach(clean => clean());
+      screen.unmount();
+    }
+  });
 });
 
 test('mobile preferences hydrate existing settings, persist language and serialize rapid writes', async () => {
@@ -322,7 +507,7 @@ test('root layout places the assistant owner above Router and the pairing modal'
 test('assistant controls localize Start/Stop and paired navigation never re-pairs an active session', () => {
   const paths = []; let pairings = 0;
   const context = {
-    preferences: { language: 'English' }, health: { status: 'online' },
+    preferences: { language: 'English' }, health: { status: 'online' }, connection: { url: 'https://backend.test/api/v1' },
     assistant: { state: 'inactive', speechStatus: 'idle', sessionSeconds: 0, audio: { recorderState: {}, micPermission: true }, permission: { granted: true },
       setPairingModalVisible: () => pairings++, handleMainPress() {} },
   };
@@ -337,8 +522,9 @@ test('assistant controls localize Start/Stop and paired navigation never re-pair
   const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
   let all = nodes(screen.current);
   assert.ok(all.some(node => node.type === 'Button' && node.props.label === copy.default.English.start));
-  assert.ok(all.some(node => node.type === 'CameraAi'));
+  assert.ok(!all.some(node => node.type === 'CameraAi'), 'production must not render development-only camera AI controls');
   assert.ok(!all.some(node => node.type === 'DevAiTestPanel'));
+  assert.ok(!all.some(node => node.type === 'LocalTools'));
   all.find(node => node.type === 'Pressable').props.onPress(); assert.equal(pairings, 1);
   context.preferences.language = 'French'; context.assistant.state = 'active'; context.assistant.isActive = true;
   context.assistant.pairedDevice = { access_token: 'not-rendered' }; screen.render(); all = nodes(screen.current);
@@ -346,6 +532,13 @@ test('assistant controls localize Start/Stop and paired navigation never re-pair
   all.find(node => node.type === 'Pressable').props.onPress(); assert.deepEqual(paths, ['/settings']); assert.equal(pairings, 1);
   context.assistant.state = 'error'; screen.render();
   assert.ok(nodes(screen.current).some(node => node.type === 'Button' && node.props.label === copy.default.French.retryStop));
+  context.connection.url = null;
+  context.assistant = { ...context.assistant, state: 'inactive', pairedDevice: null, isActive: false };
+  screen.render();
+  nodes(screen.current).find(node => node.type === 'Pressable').props.onPress();
+  nodes(screen.current).find(node => node.type === 'Button' && node.props.label === copy.default.French.start).props.onPress();
+  assert.deepEqual(paths, ['/settings', '/settings', '/settings']);
+  assert.equal(pairings, 1);
   screen.unmount();
 });
 

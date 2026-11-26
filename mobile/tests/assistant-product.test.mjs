@@ -92,11 +92,12 @@ test('cancelling a typed turn fences the late response and clears retry', async 
   assert.deepEqual(calls, []);
 });
 
-test('standalone uses HTTPS and rejects absent, credentialed and loopback configuration', () => {
-  assert.equal(resolveApiBaseUrl('https://walklin.example/api/v1/', true), 'https://walklin.example/api/v1');
+test('standalone accepts HTTPS and private-LAN HTTP, but rejects public HTTP and loopback', () => {
+  assert.equal(resolveApiBaseUrl('https://walklin.example/api/v1/'), 'https://walklin.example/api/v1');
   assert.equal(resolveApiBaseUrl('http://192.168.0.20:8000/api/v1'), 'http://192.168.0.20:8000/api/v1');
-  for (const invalid of [undefined, 'http://192.168.0.20:8000/api/v1', 'https://localhost/api/v1', 'https://user:secret@walklin.example/api/v1']) {
-    assert.throws(() => resolveApiBaseUrl(invalid, true));
+  for (const invalid of [undefined, 'http://203.0.113.8:8000/api/v1', 'http://localhost:8000/api/v1',
+    'http://169.254.10.3:8000/api/v1', 'https://localhost/api/v1', 'https://user:secret@walklin.example/api/v1']) {
+    assert.throws(() => resolveApiBaseUrl(invalid));
   }
 });
 import { readFileSync } from 'node:fs';
@@ -105,7 +106,7 @@ import ts from 'typescript';
 import * as wakeWord from '../src/services/wakeWord.ts';
 import * as conversationService from '../src/services/conversation.ts';
 
-test('a foreground wake starts one shared session, waits for a camera frame and prompt, and releases on blur', async () => {
+test('hands-free wake requires an active camera session and explicit opt-in, then releases on blur', async () => {
   const source = readFileSync(new URL('../src/components/WakeWordControls.tsx', import.meta.url), 'utf8');
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -128,7 +129,7 @@ test('a foreground wake starts one shared session, waits for a camera frame and 
     cancelRecording: async () => { calls.push('cancel'); audio.audioRecorder.isRecording = false; },
   };
   const assistant = {
-    audio, pairedDevice: { access_token: 'phone' }, permission: { granted: true }, state: 'inactive',
+    audio, pairedDevice: { access_token: 'phone' }, activeSession: { session_id: 'session' }, permission: { granted: true }, state: 'active',
     ownsActiveCamera: () => assistant.state === 'active',
     handleMainPress: async mode => {
       assert.equal(mode, 'wake');
@@ -152,7 +153,7 @@ test('a foreground wake starts one shared session, waits for a camera frame and 
       useRef: current => ({ current }),
       useState: value => [value, () => {}],
     },
-    'react-native': { Platform: { OS: 'android' }, AppState: {
+    'react-native': { Switch: 'Switch', Platform: { OS: 'android' }, AppState: {
       currentState: 'active',
       addEventListener: (name, fn) => { events.set(name, fn); return { remove() {} }; },
     } },
@@ -176,37 +177,51 @@ test('a foreground wake starts one shared session, waits for a camera frame and 
       assert.equal(token, 'phone');
       calls.push('frame');
       return true;
-    } },
+    }, askWalklin: async () => ({ answer: 'A cup.', language: 'en' }), transcribeAudio: async () => ({ text: 'What is there?' }) },
     '../services/wakeAudioGuard': { registerWakeAudioGuard: fn => { guard = fn; return () => {}; } },
     '../services/wakeWord': wakeWord,
     '../services/conversation': conversationService,
-    '../constants/aiCopy': { English: {} },
+    '../constants/aiCopy': { English: {}, French: {} },
     '../constants/copy': { English: {} },
-    './ui': { styles: {} },
+    './ui': { styles: { body: { color: '#fff' } } },
   };
   const exports = {};
   vm.runInNewContext(compiled, {
     exports, require: key => imports[key], __DEV__: false, AbortController,
     performance: { now: () => epoch }, setInterval: fn => { interval = fn; }, clearInterval() {},
   });
-  exports.default();
+  const tree = exports.default();
+  const findSwitch = node => {
+    if (!node || typeof node !== 'object') return null;
+    if (node.type === 'Switch') return node;
+    const children = node.props?.children;
+    for (const child of Array.isArray(children) ? children : [children]) {
+      const found = findSwitch(child);
+      if (found) return found;
+    }
+    return null;
+  };
   const cleanups = effects.map(effect => effect());
   interval();
   await flush();
+  assert.deepEqual(calls, []);
+  const handsFreeSwitch = findSwitch(tree);
+  assert.ok(handsFreeSwitch, 'Hands-Free Mode switch is present for an active session');
+  handsFreeSwitch.props.onValueChange(true);
+  await flush();
   assert.deepEqual(calls, ['arm']);
-  assert.equal(assistant.activeSession, undefined);
   listener({ runId, kind: 'wake' });
   listener({ runId, kind: 'wake' });
   await flush();
-  assert.deepEqual(calls, ['arm', 'release wake', 'start session', 'frame', 'prompt']);
+  assert.deepEqual(calls, ['arm', 'release wake', 'frame', 'prompt']);
   readyPrompt(true);
   await flush();
-  assert.deepEqual(calls, ['arm', 'release wake', 'start session', 'frame', 'prompt', 'record']);
+  assert.deepEqual(calls, ['arm', 'release wake', 'frame', 'prompt', 'record']);
   events.get('blur')();
   await flush();
   epoch += 1000;
   interval();
   await flush();
-  assert.deepEqual(calls, ['arm', 'release wake', 'start session', 'frame', 'prompt', 'record', 'cancel']);
+  assert.deepEqual(calls, ['arm', 'release wake', 'frame', 'prompt', 'record', 'cancel']);
   cleanups.reverse().forEach(cleanup => { if (typeof cleanup === 'function') cleanup(); });
 });

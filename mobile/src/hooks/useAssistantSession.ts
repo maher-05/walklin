@@ -12,7 +12,7 @@ import { releaseWakeAudio } from '../services/wakeAudioGuard';
 import { useLocalAudio } from './useLocalAudio';
 
 /** Mounted once above routes; owns the existing publisher and its operation fence. */
-export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEnabled: boolean) {
+export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEnabled: boolean, backend?: { isSwitching(): boolean; clearAuthorization(): void }) {
   const preferencesRef = useRef({ selectedLanguage, voiceFeedbackEnabled });
   useEffect(() => { preferencesRef.current = { selectedLanguage, voiceFeedbackEnabled }; }, [selectedLanguage, voiceFeedbackEnabled]);
   const [state, setState] = useState<AssistantState>('inactive');
@@ -72,7 +72,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     }
 
     // Prevent multiple requests at the same time
-    if (pairingBusyRef.current) return;
+    if (pairingBusyRef.current || backend?.isSwitching()) return;
     pairingBusyRef.current = true;
     const pairingGeneration = generationRef.current;
 
@@ -139,6 +139,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   }, []);
 
   const invalidateAuthentication = useCallback(() => {
+    backend?.clearAuthorization();
     void releaseWakeAudio();
     const cleanupUnconfirmed = sessionRef.current !== null;
     generationRef.current += 1;
@@ -156,7 +157,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     authenticationExpiresAt.current = 0;
 
     setAuthenticationNotice(cleanupUnconfirmed ? 'cleanup-unconfirmed' : 'expired');
-  }, [cancelRecording, cleanupWebRTC, pausePlayback]);
+  }, [backend, cancelRecording, cleanupWebRTC, pausePlayback]);
 
   useEffect(() => {
     if (!pairedDevice) return;
@@ -269,7 +270,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
 
   // A ref lock prevents duplicate taps before React renders the disabled state.
   async function handleMainPress(mode: 'toggle' | 'wake' | 'stop' = 'toggle') {
-    if (operationRef.current || (!sessionRef.current && recordingBusyRef.current)) return;
+    if (backend?.isSwitching() || operationRef.current || (!sessionRef.current && recordingBusyRef.current)) return;
     if ((mode === 'wake' && sessionRef.current) || (mode === 'stop' && !sessionRef.current)) return;
     operationRef.current = true;
     setSessionError(null);
@@ -414,7 +415,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   }
 
   async function unpair() {
-    if (operationRef.current) return;
+    if (operationRef.current || backend?.isSwitching()) return;
     await handleMainPress('stop');
     const pendingCleanup = sessionRef.current !== null;
     invalidateAuthentication();
@@ -470,7 +471,26 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     catch { if (mountedRef.current && generation === generationRef.current && cameraStreamRef.current === stream) setSessionError(preferencesRef.current.selectedLanguage === 'French' ? 'Changement de caméra indisponible.' : 'Camera switching unavailable.'); }
     finally { cameraSwitchLock.current = false; if (mountedRef.current) setCameraSwitching(false); }
   }
-  return { state, cameraSwitching, handleSwitchCamera, speechStatus, pairedDevice, authenticationNotice, sessionError, pairingCode, setPairingCode,
+  function canSwitchBackend() {
+    return !sessionRef.current && !cameraStreamRef.current && !operationRef.current &&
+      !pairingBusyRef.current && !cameraSwitchLock.current && !recordingBusyRef.current;
+  }
+
+  function resetBackendState() {
+    invalidateAuthentication();
+    setAuthenticationNotice(null);
+    setSessionError(null);
+    setPairingCode('');
+    setPairingModalVisible(false);
+    setTranscriptionText('');
+    setTranscriptionLanguage(null);
+    setTranscriptionMeta(null);
+    setTranscriptionError(null);
+    setVisualAnswer(null);
+    setVisualError(null);
+    cancelAiRequests();
+  }
+  return { canSwitchBackend, resetBackendState, state, cameraSwitching, handleSwitchCamera, speechStatus, pairedDevice, authenticationNotice, sessionError, pairingCode, setPairingCode,
     pairingModalVisible, setPairingModalVisible, pairingBusy, handlePairDevice, activeSession, sessionSeconds,
     permission, requestPermission, handleMainPress, cancelStartup, invalidateAuthentication, unpair, audio,
     transcriptionText, setTranscriptionText, transcriptionLanguage, transcriptionMeta, transcribing, transcriptionError, transcribeCurrentRecording,

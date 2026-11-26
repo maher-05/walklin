@@ -12,10 +12,11 @@ import copy from '../constants/copy';
 import colors from '../constants/colors';
 
 export default function DashboardScreen() {
-  const { preferences, assistant: a, health } = useWalklin();
+  const { preferences, assistant: a, health, connection } = useWalklin();
   const t = copy[preferences.language];
   const [toolsOpen, setToolsOpen] = useState(false);
   const french = preferences.language === 'French';
+  const needsBackend = !connection.url;
   const cameraOn = !!a.cameraStream;
   const label = ({ inactive: a.pairedDevice ? (french ? 'En veille' : 'Standby') : t.unpaired, starting: t.starting,
     active: t.active, stopping: t.stopping, stopped: french ? 'En veille' : 'Standby', error: t.error })[a.state];
@@ -23,8 +24,8 @@ export default function DashboardScreen() {
   return <Screen>
     <View style={styles.row}>
       <View style={s.brand}><View style={s.monogram}><Text accessible={false} allowFontScaling={false} style={s.mark}>W</Text></View><Text style={s.brandName}>walklin<Text style={{ color: colors.primary }}>.</Text></Text></View>
-      <Pressable accessibilityRole="button" accessibilityLabel={a.pairedDevice ? t.settings : t.pairPhone} onPress={() => a.pairedDevice ? router.push('/settings') : a.setPairingModalVisible(true)} style={{ minHeight: 48, justifyContent: 'center' }}>
-        <Badge label={a.pairedDevice ? t.settings : t.pairPhone} tone={a.pairedDevice ? 'success' : 'warning'} />
+      <Pressable accessibilityRole="button" accessibilityLabel={a.pairedDevice || needsBackend ? t.settings : t.pairPhone} onPress={() => a.pairedDevice || needsBackend ? router.push('/settings') : a.setPairingModalVisible(true)} style={{ minHeight: 48, justifyContent: 'center' }}>
+        <Badge label={a.pairedDevice || needsBackend ? t.settings : t.pairPhone} tone={a.pairedDevice ? 'success' : 'warning'} />
       </Pressable>
     </View>
     <Card style={s.hero}>
@@ -36,11 +37,12 @@ export default function DashboardScreen() {
       </View>
       <Text accessibilityLiveRegion="polite" style={styles.body}>{label}</Text>
       {health.configurationError && <Notice error text={french
-        ? 'Adresse du serveur absente ou invalide dans cette version de Walklin.'
-        : 'The backend address is missing or invalid in this Walklin build.'} />}
+        ? 'Configurez le serveur dans les param?tres avant d?associer le t?l?phone.'
+        : 'Configure the backend in Settings before pairing.'} />}
       <Button label={a.isActive ? (a.state === 'error' ? t.retryStop : t.stop) : a.state === 'stopping' ? t.stopping : a.state === 'starting' ? t.cancel : t.start}
         variant={a.isActive ? 'danger' : 'primary'} busy={a.state === 'stopping'}
         onPress={() => {
+          if (needsBackend) { router.push('/settings'); return; }
           if (a.state === 'starting') a.cancelStartup();
           else void a.handleMainPress();
         }} />

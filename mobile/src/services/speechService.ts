@@ -11,6 +11,7 @@ let speechActive = false;
 let completePlayback: ((played: boolean) => void) | undefined;
 export function isSpeechActive() { return speechActive; }
 let lastSpeech: { message: string; language: SpeechLanguage } | null = null;
+export function clearSpeechReplay() { lastSpeech = null; }
 export async function replayLastSpeech(): Promise<void> { if (lastSpeech) await speak(lastSpeech.message, lastSpeech.language); }
 const listeners = new Set<(status: SpeechStatus) => void>();
 const publish = (status: SpeechStatus) => listeners.forEach(listener => listener(status));

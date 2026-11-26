@@ -1,7 +1,9 @@
+type WakeFailure = 'permission' | 'runtime' | 'engine' | 'audio' | 'release';
+
 export type WakeEvent = {
   runId: string;
   kind: 'listening' | 'wake' | 'error';
-  code?: 'permission' | 'runtime' | 'release';
+  code?: WakeFailure;
 };
 
 export interface WakeEngine {
@@ -16,7 +18,7 @@ export type WakeState = {
   count: number;
   released: boolean;
   acquired: boolean | null;
-  error: 'unavailable' | 'permission' | 'busy' | 'runtime' | 'release' | 'recorder' | null;
+  error: WakeFailure | 'unavailable' | 'busy' | 'recorder' | null;
 };
 
 type Options = {

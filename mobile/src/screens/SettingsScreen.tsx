@@ -8,6 +8,7 @@ import copy from '../constants/copy';
 import colors from '../constants/colors';
 import type { SpeechSpeed } from '../services/speechService';
 import SessionControl from '../components/SessionControl';
+import BackendConnectionSettings from '../components/BackendConnectionSettings';
 
 export default function SettingsScreen() {
   const { preferences: p, assistant: a } = useWalklin();
@@ -17,6 +18,7 @@ export default function SettingsScreen() {
   return <Screen>
     <Heading eyebrow={t.preferences} title={t.settings} description={t.settingsIntro} />
     <SessionControl />
+    <BackendConnectionSettings />
     {p.saveFailed && <Notice text={t.saveError} error />}
     <Card><Text style={styles.sectionTitle}>{t.language}</Text><Text style={styles.body}>{t.languageHint}</Text>
       <View accessibilityRole="radiogroup" style={{ gap: 10 }}>{(['English', 'French'] as const).map(language => <Pressable key={language} accessibilityRole="radio" accessibilityState={{ checked: p.language === language }}
@@ -37,7 +39,7 @@ export default function SettingsScreen() {
       <View style={styles.row}><Text style={[styles.label, { flex: 1 }]}>{wakeLabel}</Text>
         <Switch accessibilityLabel={wakeLabel} value={p.wakeEnabled} disabled={!p.loaded} onValueChange={p.setWakeEnabled} />
       </View>
-      <Text style={styles.body}>{french ? 'La détection locale fonctionne sur l’écran d’accueil. La caméra reste éteinte en veille.' : 'Wake-word detection runs locally on the home screen. The camera stays off in standby.'}</Text>
+      <Text style={styles.body}>{french ? "L'\u00e9coute Hey Walklin fonctionne uniquement pendant une session assistant active avec le mode mains libres activ\u00e9." : 'Hey Walklin listening runs only during an active assistant session with Hands-Free Mode enabled.'}</Text>
       <Text style={styles.body}>{aiCopy[p.language].cloud}</Text>
       <Button label={t.manageAccess} variant="secondary" onPress={() => router.push('/dashboards')} />
       {a.pairedDevice && <Button label={french ? 'Déconnecter ce téléphone' : 'Unpair this phone'} variant="danger" busy={a.isStarting}

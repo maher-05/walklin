@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { AppState, Switch, Text, TextInput, View } from 'react-native';
 import aiCopy from '../constants/aiCopy';
 import { requestAi, recordingFile, RecordingUnavailableError, validQuestion, type AiAction, type AiResult } from '../services/aiApi';
-import { ApiError, RequestTimeoutError } from '../services/walklinApi';
+import { ApiError, isInactiveSessionError, RequestTimeoutError } from '../services/walklinApi';
 import { useWalklin } from '../state/AssistantProvider';
 import { Button, Card, Notice, styles } from './ui';
 
@@ -13,8 +13,8 @@ function requestError(error: unknown): keyof Copy {
   if (error instanceof RecordingUnavailableError) return 'recordingUnavailable';
   if (error instanceof RequestTimeoutError) return 'timeout';
   if (!(error instanceof ApiError)) return 'failed';
+  if (isInactiveSessionError(error)) return 'ended';
   switch (error.code) {
-    case 'session_ended': return 'ended';
     case 'no_frame':
     case 'stale_frame': return 'frame';
     case 'cloud_consent': return 'consentRequired';
@@ -23,7 +23,7 @@ function requestError(error: unknown): keyof Copy {
   switch (error.status) {
     case 401: return 'expired';
     case 403: return 'forbidden';
-    case 404: return 'ended';
+    case 404: return 'unavailable';
     case 413:
     case 415: return 'invalidAudio';
     case 429: return 'busy';

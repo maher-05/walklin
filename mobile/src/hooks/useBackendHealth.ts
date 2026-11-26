@@ -2,13 +2,21 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { checkBackend } from '../services/walklinApi';
 
+type Report = {
+  backendUrl?: string | null;
+  status: 'checking' | 'online' | 'offline';
+  checkedAt: number | null;
+  configurationError: boolean;
+};
+
+const initialReport: Report = { status: 'checking', checkedAt: null, configurationError: false };
+
 /** A serial, bounded probe; authentication and reachability are separate facts. */
-export function useBackendHealth() {
-  const [status, setStatus] = useState<'checking' | 'online' | 'offline'>('checking');
-  const [checkedAt, setCheckedAt] = useState<number | null>(null);
-  const [configurationError, setConfigurationError] = useState(false);
+export function useBackendHealth(ready = true, backendUrl?: string | null) {
+  const [report, setReport] = useState(initialReport);
   const refreshRef = useRef<() => void>(() => {});
   useEffect(() => {
+    if (!ready) return;
     let disposed = false;
     let busy = false;
     let active = AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
@@ -19,18 +27,20 @@ export function useBackendHealth() {
       clearTimeout(timer); busy = true;
       const controller = new AbortController();
       request = controller;
-      setStatus(current => current === 'offline' ? 'checking' : current);
+      setReport(current => current.backendUrl !== backendUrl ? { ...initialReport, backendUrl } :
+        current.status === 'offline' ? { ...current, status: 'checking' } : current);
       try {
         const response = await checkBackend(controller.signal);
-        if (!disposed && active && !controller.signal.aborted) { setStatus(response.status === 'ok' ? 'online' : 'offline'); setCheckedAt(Date.now()); }
-      } catch (error) {
         if (!disposed && active && !controller.signal.aborted) {
-          setStatus('offline');
-          setCheckedAt(Date.now());
-          setConfigurationError(error instanceof Error && error.name === 'ApiConfigurationError');
+          setReport({ backendUrl, status: response.status === 'ok' ? 'online' : 'offline',
+            checkedAt: Date.now(), configurationError: false });
         }
-      }
-      finally {
+      } catch (error) {
+        if (!disposed && active && !controller.signal.aborted && !(error instanceof Error && error.name === 'RequestCancelledError')) {
+          setReport({ backendUrl, status: 'offline', checkedAt: Date.now(),
+            configurationError: error instanceof Error && error.name === 'ApiConfigurationError' });
+        }
+      } finally {
         busy = false;
         if (!disposed && active) {
           if (controller.signal.aborted) void refresh();
@@ -47,6 +57,7 @@ export function useBackendHealth() {
       if (active) void refresh();
     });
     return () => { disposed = true; request?.abort(); clearTimeout(timer); subscription.remove(); refreshRef.current = () => {}; };
-  }, []);
-  return { status, checkedAt, configurationError, refresh: () => refreshRef.current() };
+  }, [ready, backendUrl]);
+  const current = report.backendUrl === backendUrl ? report : initialReport;
+  return { ...current, refresh: () => refreshRef.current() };
 }

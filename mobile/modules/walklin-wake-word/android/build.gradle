@@ -17,6 +17,9 @@ def prepared = new File(generated, 'prepared').isFile() &&
 
 android {
   namespace 'expo.modules.walklinwakeword'
+  defaultConfig {
+    consumerProguardFiles 'consumer-rules.pro'
+  }
   sourceSets {
     main {
       java.srcDir(prepared ? 'src/sherpa/java' : 'src/stub/java')

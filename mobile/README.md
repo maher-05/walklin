@@ -11,17 +11,29 @@ $env:EXPO_PUBLIC_API_BASE_URL = 'http://<backend-lan-address>:8000/api/v1'
 npx.cmd expo start --dev-client --lan
 ```
 
-Use the loopback address only if the backend is reachable at loopback from the app runtime. For a physical phone on Wi-Fi, use the development backend machine’s LAN address and make the API port reachable on the private network. An installed standalone app uses the HTTPS address embedded at bundle time. Set `EXPO_PUBLIC_API_BASE_URL` to the staging or production Application Backend ending in `/api/v1` before building. This variable is public bundle metadata. Keep tokens, cloud keys and pairing codes out of it.
+The API URL is an optional initial value. A saved URL overrides it on restart. Use an explicit private LAN IPv4 address for HTTP or an HTTPS address with a trusted certificate. Keep credentials out of the URL.
+
+## Connect the standalone APK
+
+1. Start the existing backend using Maher's hybrid launcher and read the LAN IPv4 address it displays.
+2. Connect the phone to the same trusted Wi-Fi as the backend laptop.
+3. Install the standalone APK and open **Settings ? Backend Connection**.
+4. Enter the backend API URL, for example `http://192.168.1.105:8000/api/v1` with the laptop's actual address.
+5. Select **Test Connection** and then **Save Connection**. The test checks Walklin health without pairing, credentials or an AI worker check.
+6. Pair the phone with the six-digit backend code, start a camera session, and use the assistant normally.
+
+After changing Wi-Fi, stop the camera session before entering and saving a new backend address. A change clears the phone's pairing and session data for the old backend. Pair again with the new address. The same APK works on the new network.
 
 ## Use the assistant
 
 Pair with the backend’s six-digit code. To authorize a web dashboard, open Linked dashboards on the phone, preview its separate eight-digit approval code and approve the named browser. Revoke access from the same screen.
 
-The camera stays off in standby. Grant camera and microphone access, then enable Hey Walklin in Settings. With the home screen open and focused, say “Hey Walklin,” wait for the listening cue and then ask your question. After the answer, wait for the wake-word indicator and repeat the phrase for another question. Speech immediately following the wake phrase can be clipped when Android transfers the microphone to the recorder. Foreground use is the supported interaction.
+The camera stays off in standby. Start Assistant and wait for the authenticated camera session to become active before asking questions. Tap Ask Walklin to begin recording and tap Stop recording to submit. Manual recording ignores speech silence and has a two-minute limit. Typed questions use the same unified answer flow. Cancel discards the active turn. Retry reuses the accepted question after a failed request. Replay reads the latest answer with voice feedback enabled.
 
-Start Assistant also opens the camera. Tap Ask Walklin to record and tap Stop recording to transcribe and ask. The manual recorder ignores speech silence and has a two-minute limit. Typed questions use the same answer flow. Cancel discards the active turn. Retry is available for a failed question after transcription. Replay reads the latest answer with voice feedback enabled. “Repeat that,” “Stop the camera” and “Goodbye Walklin” are local commands. Settings provides English and French, speech speed, voice feedback and wake controls.
+Hands-Free Mode is off by default. In an active camera session, explicitly enable Hands-Free Mode on the assistant screen to start the local Sherpa Hey Walklin detector. Wake listening stops when the session ends, the app loses supported foreground focus, permission is revoked or another audio interaction begins. Wake detection never starts a camera session from standby. Say Hey Walklin, wait for the listening cue and ask one question. Foreground use is the supported interaction.
 
-Gemini is optional and off by default. The switch authorizes sending one current frame and the next question to the configured cloud provider through the Application Backend. Turn it off before submission to withdraw that authorization. A submission consumes the selection and the retry action uses local processing. Cancel discards the response locally. A request already delivered to the backend may finish there.
+
+Typed, manually recorded and hands-free questions share the authenticated `POST /api/v1/sessions/{session_id}/ask` endpoint. The client sends `{ question, cloud_consent }` and preserves the backend response metadata. Gemini is optional and off by default. The switch authorizes sending one current frame and the next question to the configured cloud provider through the Application Backend. Turn it off before submission to withdraw that authorization. A submission consumes the selection and the retry action uses local processing. Cancel discards the response locally. A request already delivered to the backend may finish there.
 
 ## Android packaging
 
@@ -30,14 +42,37 @@ Use a disposable short-path checkout on Windows and generate the Android shell f
 ```powershell
 npm.cmd ci
 py -3.12 modules/walklin-wake-word/provision.py --cache <existing-archive-cache>
-$env:EXPO_PUBLIC_API_BASE_URL = '<Maher-provided HTTPS API base ending in /api/v1>'
+$env:EXPO_NO_DOTENV = '1'
+Remove-Item Env:EXPO_PUBLIC_API_BASE_URL -ErrorAction SilentlyContinue
 npx.cmd expo prebuild --platform android --no-install
 Set-Location android
 .\gradlew.bat :app:assembleRelease "-PreactNativeArchitectures=arm64-v8a"
 ```
 
-A generated Android release using the debug keystore is an internal test build. Check the certificate with Android SDK `apksigner verify --print-certs` and check the APK ZIP for the JS bundle, wake model assets and ARM64 Sherpa and ONNX Runtime libraries. Build with the deployment signing key for production distribution.
+The generated release uses the existing debug keystore for internal distribution. Retain that keystore when building an update for an APK signed with the same identity. Check the APK with Android SDK `apksigner verify --print-certs` and `zipalign -c -P 16 -v 4`. Inspect the archive for the JavaScript bundle, ARM64 Sherpa and ONNX Runtime libraries, wake-word models, and the generated network policy.
 
-For startup problems, check the embedded API address, backend health, both Android permissions and the first sampled camera frame. Camera capture can stop when the app leaves the foreground. Wake listening stops when the home screen or Android window loses focus. Locked-screen and system-wide activation require a separate Android design.
+Android's static network security configuration enables cleartext at the application level so it can reach private IPs entered at runtime. The shared Walklin API transport limits HTTP to literal RFC1918 IPv4 addresses and rejects redirects for both HTTP and HTTPS. Android itself does not enforce the private IP restriction. HTTPS uses normal certificate validation. The separate debug resource preserves Metro access.
+
+For startup problems, check the saved API address, backend health, both Android permissions and the first sampled camera frame. Camera capture can stop when the app leaves the foreground. Wake listening stops when the home screen or Android window loses focus.
+
+## Samsung Galaxy A57 acceptance checklist
+
+### Development build over Wi-Fi
+
+1. In PowerShell, open `mobile/`, install the locked dependencies with `npm.cmd ci`, then set `EXPO_PUBLIC_API_BASE_URL` to the backend machine's reachable LAN URL ending in `/api/v1` and run `npx.cmd expo start --dev-client --lan`.
+2. Confirm the Samsung and development computer are on the same Wi-Fi. Install and open the existing Expo development client, then scan the Metro QR code.
+3. Pair the phone. Start Assistant and wait for the camera/session to become active.
+4. Tap Ask Walklin, speak a question, and tap Stop recording. Confirm the recognized question, backend answer, optional spoken answer and return to Ready. Also try Cancel, Retry and Replay.
+5. Submit a typed question and verify it uses the same answer flow without recording.
+6. Explicitly enable Hands-Free Mode. Say Hey Walklin, ask one question, and verify that the answer completes before wake listening resumes. Stop the camera session and confirm the wake indicator/listener stops. Background the app and confirm listening stops.
+7. Verify cloud consent is off by default. Enable it for one question and confirm the UI reports whether the backend used cloud processing.
+
+Expected: no standby camera activation; no wake listening without an active session and explicit Hands-Free Mode; one answer per question; clear localized status and recovery messages.
+
+### Standalone wireless build
+
+Use the standalone connection steps above, then repeat the assistant checklist while the phone and Maher's laptop share Wi-Fi. Verify that relaunch restores the URL and that a second network address works with the same APK. Keep the web dashboard on the same LAN and verify video, reconnect, session end and revocation. Normal standalone operation uses direct Wi-Fi without USB, ADB reverse, Metro or an Expo server.
+
+Record the APK SHA-256, Android version, network type, exact sanitized error and relevant backend request ID for failures. Do not include bearer tokens or approval codes. Physical recognition, latency, battery, thermal behavior and Samsung acceptance remain unverified until these steps are run on the device.
 
 [Backend integration handoff](BACKEND-HANDOFF.md)

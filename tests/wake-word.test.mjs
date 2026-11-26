@@ -86,19 +86,34 @@ test('permission denial, speech and local playback block the wake listener', asy
   assert.deepEqual(h.calls, []);
 });
 
-test('a native runtime or initialization failure cleans up and allows an explicit retry', async () => {
-  const h = setup();
-  await h.controller.start();
-  h.controller.onEvent({ runId: h.id, kind: 'error', code: 'runtime' });
-  await flush();
-  assert.equal(h.controller.snapshot().error, 'runtime');
-  assert.equal(h.controller.snapshot().released, true);
-  await h.controller.start();
-  assert.notEqual(h.calls[0][1], h.id);
+test('native startup failures preserve the diagnostic category and release before retry', async () => {
+  for (const code of ['engine', 'audio', 'permission', 'runtime']) {
+    const h = setup();
+    await h.controller.start();
+    const failedId = h.id;
+    h.controller.onEvent({ runId: failedId, kind: 'error', code });
+    await flush();
+    assert.equal(h.controller.snapshot().error, code);
+    assert.equal(h.controller.snapshot().released, true);
+    assert.deepEqual(h.calls, [['start', failedId], ['stop', failedId]]);
+    await h.controller.start();
+    assert.notEqual(h.id, failedId);
+    h.controller.onEvent({ runId: failedId, kind: 'error', code });
+    await flush();
+    assert.equal(h.controller.snapshot().error, null);
+  }
   const failed = setup({ start: async () => { throw Error('native'); } });
   await failed.controller.start();
   assert.equal(failed.controller.snapshot().error, 'runtime');
   assert.equal(failed.controller.snapshot().released, true);
+});
+
+test('Android wake module exports consumer rules for the Sherpa JNI field and constructor names', () => {
+  const native = new URL('../mobile/modules/walklin-wake-word/android/', import.meta.url);
+  const gradle = readFileSync(new URL('build.gradle', native), 'utf8');
+  const rules = readFileSync(new URL('consumer-rules.pro', native), 'utf8');
+  assert.match(gradle, /consumerProguardFiles ['"]consumer-rules\.pro['"]/);
+  assert.match(rules, /^-keep class com\.k2fsa\.sherpa\.onnx\.\*\* \{ \*; \}$/m);
 });
 
 test('a failed release blocks the recorder and other audio until stop succeeds', async () => {
@@ -198,13 +213,13 @@ for (const outcome of ['finish', 'cancel', 'fail']) {
 }
 
 
-test('wake panel reveals live recording, then offers the saved clip or allows cancellation and rearming', async () => {
+test('Hands-Free Mode is off by default, requires an active session, and stops when disabled', async () => {
   const src = readFileSync(new URL('../mobile/src/components/WakeWordControls.tsx', import.meta.url), 'utf8');
   const js = ts.transpileModule(src, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText;
   const calls = [], slots = [];
-  let cursor, effects, listener, id, revealCount = 0;
+  let cursor, effects, listener, id, interval;
   const native = {
     isAvailable: () => true,
     async start(runId) { id = runId; calls.push('arm'); },
@@ -213,29 +228,11 @@ test('wake panel reveals live recording, then offers the saved clip or allows ca
   };
   const audio = {
     micPermission: true, recordingBusy: false, recordingBusyRef: { current: false },
-    voiceState: 'idle', recorderState: { isRecording: false, durationMillis: 0 },
+    voiceState: 'idle', micPermission: true, recorderState: { isRecording: false, durationMillis: 0 },
     audioRecorder: { isRecording: false }, playerStatus: { playing: false },
     hasActiveAudio: () => audio.audioRecorder.isRecording,
-    async startRecording(release, current) {
-      assert.equal(await release(), true);
-      assert.equal(current(), true);
-      calls.push('record');
-      audio.voiceState = 'listening';
-      audio.audioRecorder.isRecording = true;
-      audio.recorderState = { isRecording: true, durationMillis: 3200 };
-      return true;
-    },
-    async stopRecording() {
-      audio.voiceState = 'completed';
-      audio.audioRecorder.isRecording = false;
-      audio.recorderState.isRecording = false;
-      audio.recordingUri = 'file:///question.m4a';
-    },
-    async cancelRecording() {
-      await audio.stopRecording();
-      audio.voiceState = 'cancelled';
-      audio.recordingUri = null;
-    },
+    needsRecordingCleanup: () => false,
+    async cancelRecording() { calls.push('cancel recording'); },
   };
   const jsx = (type, props) => ({ type, props });
   const imports = {
@@ -252,26 +249,26 @@ test('wake panel reveals live recording, then offers the saved clip or allows ca
         }
       },
     },
-    'react-native': { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, Platform: { OS: 'android' }, Text: 'Text' },
+    'react-native': { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, Platform: { OS: 'android' }, Linking: { openSettings: async () => {} }, Switch: 'Switch', Text: 'Text', TextInput: 'TextInput', View: 'View' },
     expo: { requireOptionalNativeModule: () => native },
     'expo-router': { useFocusEffect: fn => { effects.push(fn); } },
     '../state/AssistantProvider': { useWalklin: () => ({
-      preferences: { language: 'English' }, assistant: {
-        state: 'active', activeSession: { session_id: 's' }, pairedDevice: { access_token: 'owner' },
+      preferences: { language: 'English', wakeEnabled: true, voiceFeedbackEnabled: true, loaded: true }, assistant: {
+        state: 'active', activeSession: { session_id: 's' }, pairedDevice: { access_token: 'owner' }, permission: { granted: true },
         ownsActiveCamera: () => true, audio,
       },
     }) },
-    '../services/speechService': { isSpeechActive: () => false },
+    '../services/speechService': { isSpeechActive: () => false, speakToCompletion: async () => true },
     '../services/wakeAudioGuard': { registerWakeAudioGuard: () => () => {} },
     '../services/wakeWord': wakeWord,
     '../services/conversation': conversation,
-    '../services/walklinApi': {},
+    '../services/walklinApi': { askWalklin: async () => ({ answer: 'A cup.', language: 'en' }), hasCameraFrame: async () => true, transcribeAudio: async () => ({ text: 'What is there?' }) },
+    '../constants/aiCopy': { English: { question: 'Question', questions: 'Ask', cloud: 'Cloud sharing', cloudUsed: 'Cloud used' }, French: { question: 'Question', questions: 'Demander', cloud: 'Partage cloud', cloudUsed: 'Cloud utilise' } },
     '../constants/copy': { English: { duration: 'Duration', cancelRecording: 'Cancel recording' } },
-    './ui': { Button: 'Button', Notice: 'Notice', Card: 'Card', styles: {} },
+    './ui': { Button: 'Button', Notice: 'Notice', Card: 'Card', styles: { body: { color: '#fff' } } },
   };
   const exports = {};
-  vm.runInNewContext(js, { exports, require: key => imports[key], __DEV__: true, setInterval() {}, clearInterval() {} });
-  const props = { openRecorder: () => calls.push('tools'), revealRecording: () => { revealCount++; } };
+  vm.runInNewContext(js, { exports, require: key => imports[key], __DEV__: false, AbortController, setInterval(fn) { interval = fn; return 1; }, clearInterval() {} });
   function find(value, predicate) {
     if (predicate(value)) return value;
     for (const child of [value?.props?.children].flat()) {
@@ -284,31 +281,27 @@ test('wake panel reveals live recording, then offers the saved clip or allows ca
   function render() {
     cursor = 0;
     effects = [];
-    const tree = exports.default(props);
+    const tree = exports.default();
     effects.forEach(effect => effect());
     return tree;
   }
   const button = (tree, label) => find(tree, node => node?.props?.label === label);
-  button(render(), 'Pause hands-free').props.onPress();
-  for (const finish of [true, false]) {
-    const arm = button(render(), 'Start wake listener');
-    assert.equal(arm.props.disabled, false);
-    arm.props.onPress();
-    await flush();
-    listener({ runId: id, kind: 'wake' });
-    await flush();
-    const active = render();
-    assert.ok(find(active, value => value === 'Listening to your question...'));
-    assert.ok(find(active, value => value?.props?.accessibilityLabel === 'Duration: 00:03'));
-    assert.equal(button(active, 'Start wake listener'), undefined);
-    button(active, finish ? 'Finish recording' : 'Cancel recording').props.onPress();
-    await flush();
-    const idle = render();
-    assert.equal(button(idle, 'Start wake listener').props.disabled, false);
-    const tools = button(idle, 'Open recording tools');
-    if (finish) tools.props.onPress();
-    else assert.equal(tools, undefined);
-  }
-  assert.equal(revealCount, 2);
-  assert.deepEqual(calls, ['arm', 'release', 'record', 'tools', 'arm', 'release', 'record']);
+  const tree = render();
+  assert.ok(button(tree, 'Ask Walklin'));
+  const handsFree = find(tree, node => node?.type === 'Switch' && node.props.accessibilityLabel === 'Enable Hands-Free Mode');
+  assert.ok(handsFree);
+  assert.equal(handsFree.props.value, false);
+  interval();
+  await flush();
+  assert.deepEqual(calls, [], 'wake listener remains off until explicit opt-in');
+  handsFree.props.onValueChange(true);
+  await flush();
+  assert.deepEqual(calls, ['arm']);
+  assert.equal(typeof listener, 'function');
+  const enabled = render();
+  const enabledSwitch = find(enabled, node => node?.type === 'Switch' && node.props.accessibilityLabel === 'Enable Hands-Free Mode');
+  enabledSwitch.props.onValueChange(false);
+  await flush();
+  assert.deepEqual(calls, ['arm', 'release']);
+  assert.equal(imports['../constants/aiCopy'].English.question, 'Question');
 });

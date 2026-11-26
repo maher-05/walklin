@@ -1,6 +1,18 @@
 export type ConversationPhase = 'idle' | 'recording' | 'finishing' | 'transcribing' | 'asking' | 'speaking';
-export type ConversationIssue = 'silence' | 'recording' | 'transcription' | 'frame' | 'question' | 'playback' | 'timeout' | 'authentication' | 'service';
-type Answer = { answer: string; language: string; cloud_used?: boolean };
+export type ConversationIssue = 'silence' | 'recording' | 'transcription' | 'frame' | 'question' | 'playback' | 'timeout' | 'authentication' | 'forbidden' | 'askUnavailable' | 'service';
+export type Answer = {
+  answer: string;
+  language: string;
+  request_id?: string;
+  session_id?: string;
+  question?: string;
+  capability?: string;
+  provider?: string;
+  uncertainty?: string;
+  cloud_used?: boolean;
+  processing_ms?: number;
+  source_frame_captured_at?: string;
+};
 export type ConversationState = {
   phase: ConversationPhase;
   issue: ConversationIssue | null;
@@ -146,7 +158,11 @@ export function createConversation({
       measure('speaking', speakingAt, active);
       if (!spoken && current()) update({ issue: 'playback' });
     } catch (error) {
-      if (current()) update({ issue: classify(error, state.phase) });
+      if (current()) {
+        const issue = classify(error, state.phase);
+        if (issue === 'authentication' || issue === 'forbidden' || !current()) retryQuestion = null;
+        if (current()) update({ issue });
+      }
     } finally {
       turn = null;
       rearmAt = now() + REARM_DELAY_MS;

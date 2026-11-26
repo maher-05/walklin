@@ -1,30 +1,33 @@
 # Walklin backend handoff for Maher
 
-The mobile client sends typed and transcribed questions to the owner-authenticated Application Backend. A camera publisher works without a dashboard viewer in the local compatibility test. Production acceptance depends on remote HTTPS, cross-network WebRTC and representative AI results.
+The mobile client sends typed and transcribed questions to the owner-authenticated Application Backend. A camera publisher works without a dashboard viewer in the local compatibility test. The approved demonstration topology is a standalone phone and dashboard on the same trusted Wi-Fi as Maher's backend. Representative AI results still require device acceptance.
 
-## Deploy HTTPS and verify handset connectivity
+## Start the approved LAN backend
 
-Provide the exact HTTPS Application Backend base URL ending in `/api/v1` for staging and production. Keep the OCR, detection, transcription and any cloud credentials on the backend side. The dashboard can use a same-origin API proxy. For separate origins, configure specific dashboard origins and verify CORS preflights for authorization, JSON and viewer teardown. The compatibility test exercises a preflight that currently returns 405 on the unconfigured app.
+The university demonstration uses Maher's Windows laptop as the backend host. Keep the phone and dashboard browser on the same trusted Wi-Fi, keep the backend running, and allow inbound TCP port 8000 from that LAN. Read the laptop's current Wi-Fi IPv4 address from the launcher and enter `http://<MAHER-LAN-IP>:8000/api/v1` in the phone's Backend Connection settings. Test and save the address before pairing.
 
-Accept when a standalone phone can exchange the six-digit code, receive a token, create and end an owned session, and reach health over Wi-Fi and mobile data. Verify the browser separately from its intended origin.
+Maher controls the existing hybrid launcher from the repository root:
 
-## Verify WebRTC through NAT and relay fallback
+```powershell
+.\scripts\start-hybrid.ps1 -Mode Restart
+.\scripts\start-hybrid.ps1 -Mode Status
+```
 
-The mobile publisher, browser viewer and FastAPI aiortc peer currently use empty ICE server lists. The existing `POST /api/v1/webrtc/offer` exchange negotiates both roles. At minimum, the deployed aiortc instance needs advertised UDP candidates and an actual reachable media path. If deployment testing requires TURN, coordinate an authenticated, short-lived ICE configuration that works for both roles. Keep long-lived relay credentials server-side.
+For initial inference integration, Maher requested `WALKLIN_AUTO_ANALYSIS_ENABLED=0` and `WALKLIN_MULTIMEDIA_EMBEDDINGS=0`; YOLO and PaddleOCR run on demand. The phone uses normal bearer authentication and pairing. LAN HTTP is unencrypted and intended only for the trusted demonstration Wi-Fi. Android enables app-wide cleartext so the address can be configured at runtime. The Walklin API transport restricts HTTP to literal private IPv4 hosts and rejects redirects.
 
-Accept when the phone publishes from mobile data to the backend, the backend samples its first frame without a viewer, and an authorized browser on a separate network receives live video. Verify relay fallback and viewer closure after revocation.
+Accept when the installed standalone phone pairs, creates and ends an owned session, reaches health and `/ask`, and publishes video over the same Wi-Fi without USB, ADB reverse, Metro or an Expo server.
 
-## Extend local question coverage
+## Preserve existing same-LAN WebRTC
 
-`POST /api/v1/sessions/{session_id}/transcribe` accepts the current multipart recording. `POST /api/v1/sessions/{session_id}/questions` accepts the recognized or typed text and uses the current session’s sampled frame. `backend/app/api/questions.py` recognizes a bounded vocabulary and restricts presence and count label matching to cup, laptop and person. Scene questions such as “What’s in front of me?” may reach the unsupported branch, and chair questions need expanded coverage. Preserve the useful uncertainty fields and avoid turning weak detections into claims about absence or safety.
+Keep the existing mobile publisher, aiortc backend signaling and authorized web viewer. Maher reports this topology previously passed Samsung LAN tests. Do not add STUN/TURN or alter signaling without a reproduced regression. Verify camera switching, reconnect, session shutdown and dashboard revocation on the same Wi-Fi.
 
-Discuss extending the existing question contract to cover natural English and French scene, OCR, presence and counting prompts. The backend should select the capability and return a concise answer based on a fresh frame. Accept with a controlled set of visible text, people and common objects, including stale-frame, ambiguous-scene and unsupported-language cases. Verify each answer and its uncertainty against the known frame.
+## Unified Ask Walklin integration
 
-## Preserve explicit cloud consent
+The mobile production conversation now sends typed questions and Faster-Whisper transcripts through the authenticated `POST /api/v1/sessions/{session_id}/ask` endpoint. It submits `{ question, cloud_consent }`, defaults consent to false, and validates/preserves request ID, session ID, question, answer, language, capability, provider, uncertainty, cloud usage, processing duration and source-frame timestamp. It does not fall back to `/questions` or `/visual-questions` when `/ask` fails.
 
-The existing `POST /api/v1/sessions/{session_id}/visual-questions` handles a separately authorized request using `cloud_consent`. The frontend normally uses `/questions` and calls the visual route only after explicit one-request opt-in. If both routes are eventually unified, coordinate the consent and response contract before changing clients.
+The frontend handles documented authentication, stale/missing frame, busy, inference unavailable and timeout statuses. Please confirm the deployed service exposes the documented `/ask` contract and returns stable error details for session-ended versus frame-unavailable 409 responses. Real inference acceptance still requires representative local YOLO, OCR, unsupported-scene and consented cloud cases, including worker timeout investigation.
 
-Accept when outbound Gemini requests occur only for authorized visual requests, missing consent uses local capabilities, cloud failures preserve local fallback, and the backend reports whether cloud processing occurred.
+Cloud consent is a one-question opt-in, sent only as `cloud_consent: true` after explicit user action. The backend must keep object detection and OCR local and use cloud inference only with consent. The frontend has no historical-memory route or data contract.
 
 ## Preserve revocation and shutdown
 
@@ -34,4 +37,4 @@ Accept when ending a session closes all attached media, revocation closes only t
 
 ## Measure response latency
 
-The client can log opt-in turn durations using `EXPO_PUBLIC_WALKLIN_TIMING=1` in development. Use the existing request processing durations and agree on how to measure camera ingest, queueing and provider latency before adding response fields. Record cold and warm timings using the same scene and utterance. Compare Wi-Fi with mobile data and leave raw media and credentials out of logs.
+The client can log opt-in turn durations using `EXPO_PUBLIC_WALKLIN_TIMING=1` in development. Use the existing request processing durations and agree on how to measure camera ingest, queueing and provider latency before adding response fields. Record cold and warm timings using the same scene and utterance on the demonstration Wi-Fi, and leave raw media and credentials out of logs.

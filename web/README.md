@@ -12,6 +12,8 @@ Vite proxies `/api/v1` to `http://127.0.0.1:8000` by default. For a different de
 
 Pair the browser with the six-digit backend code. Open Device Linking and generate the temporary eight-digit approval code. The phone owner previews and approves it, then starts a session on the phone. Open Live Session to view an authorized publisher. Choose a session when multiple streams are available, use the viewer controls to disconnect or reconnect, and open diagnostics for video statistics. Ending the session or revoking the browser on the phone closes access.
 
+The Live AI Interaction panel currently reports that conversation sharing is unavailable. Camera viewing authorization does not authorize conversation access. A separate permission flow and approved backend event contract are required before this panel can display phone questions or answers. Historical memory is not integrated.
+
 Browser authentication is held in memory. Reloading or signing out requires pairing again. Language and reduced motion settings are stored locally. WebRTC behavior across separate networks depends on the backend’s deployed ICE transport.
 
 ```powershell

@@ -116,6 +116,11 @@ function Validate-Configuration([string]$DetectionRuntime) {
     if ($env:WALKLIN_STT_ENGINE_TOKEN -and $env:WALKLIN_STT_ENGINE_TOKEN -ne $env:WALKLIN_AI_ENGINE_TOKEN) { Fail "WALKLIN_STT_ENGINE_TOKEN must match WALKLIN_AI_ENGINE_TOKEN for hybrid mode." }
     $env:WALKLIN_DETECTION_ENGINE_TOKEN = $env:WALKLIN_AI_ENGINE_TOKEN
     $env:WALKLIN_STT_ENGINE_TOKEN = $env:WALKLIN_AI_ENGINE_TOKEN
+    # Local trusted-LAN demo: native phones self-enroll with mobile-scoped tokens.
+    # Explicit 0 in ignored docker/.env.docker disables this even in hybrid mode.
+    if ([string]::IsNullOrWhiteSpace($env:WALKLIN_MOBILE_AUTO_ENROLL_ENABLED)) {
+        $env:WALKLIN_MOBILE_AUTO_ENROLL_ENABLED = "1"
+    }
     $env:WALKLIN_MULTIMEDIA_MODE = "real"
     if (-not $env:WALKLIN_MULTIMEDIA_EMBEDDINGS) { $env:WALKLIN_MULTIMEDIA_EMBEDDINGS = "0" }
     $env:DB_HOST = "127.0.0.1"; $env:DB_PORT = "5433"

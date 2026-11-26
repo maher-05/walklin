@@ -101,9 +101,55 @@ def test_handler_authorization_and_worker_errors_are_preserved(monkeypatch) -> N
 def test_routing_does_not_start_inference_until_called() -> None:
     assert ask._route("What objects do you see?") == "grounded"
     assert ask._route("Can you read the text?") == "grounded"
-    assert ask._route("Describe the scene") == "visual"
+    assert ask._route("Describe the scene") == "grounded"
+    assert ask._route("Describe the scene", cloud_consent=True) == "visual"
+    assert ask._route("What objects do you see?", cloud_consent=True) == "visual"
+    assert ask._route("Read the text in front of me") == "grounded"
     assert ask._route("Que voyez-vous ?") == "grounded"
 
 
 def test_unified_route_is_published_in_openapi() -> None:
     assert "/api/v1/sessions/{session_id}/ask" in app.openapi()["paths"]
+
+
+def test_consented_object_question_tries_gemini_instead_of_short_circuiting_to_yolo(monkeypatch) -> None:
+    visual = AsyncMock(return_value=result(provider="gemini", cloud_used=True, language="en"))
+    grounded = AsyncMock()
+    monkeypatch.setattr(ask, "visual_question", visual)
+    monkeypatch.setattr(ask, "answer_question", grounded)
+    response = invoke(ask.AskRequest(question="What objects do you see?", cloud_consent=True))
+    visual.assert_awaited_once()
+    grounded.assert_not_awaited()
+    assert visual.await_args.args[1].cloud_consent is True
+    assert response.provider == "gemini"
+    assert response.cloud_used is True
+    assert response.capability == "visual_question"
+
+
+def test_consented_ocr_question_can_fallback_to_local_ocr(monkeypatch) -> None:
+    visual = AsyncMock(return_value=result(provider="local_ocr", cloud_used=False, capability="ocr"))
+    monkeypatch.setattr(ask, "visual_question", visual)
+    response = invoke(ask.AskRequest(question="Read the text in front of me", cloud_consent=True))
+    assert visual.await_args.args[1].cloud_consent is True
+    assert response.capability == "ocr"
+    assert response.provider == "local_ocr"
+    assert response.cloud_used is False
+
+
+def test_consented_presence_question_can_fallback_to_yolo(monkeypatch) -> None:
+    visual = AsyncMock(return_value=result(provider="local_yolo", cloud_used=False))
+    monkeypatch.setattr(ask, "visual_question", visual)
+    response = invoke(ask.AskRequest(question="Is there a bottle?", cloud_consent=True))
+    assert response.capability == "object_detection"
+    assert response.cloud_used is False
+
+
+def test_unconsented_text_in_scene_uses_ocr_even_with_scene_phrase(monkeypatch) -> None:
+    grounded = AsyncMock(return_value=result(provider="local_ocr", capability="ocr", cloud_used=False))
+    visual = AsyncMock()
+    monkeypatch.setattr(ask, "answer_question", grounded)
+    monkeypatch.setattr(ask, "visual_question", visual)
+    response = invoke(ask.AskRequest(question="Read the text in front of me", cloud_consent=False))
+    grounded.assert_awaited_once()
+    visual.assert_not_awaited()
+    assert response.capability == "ocr"

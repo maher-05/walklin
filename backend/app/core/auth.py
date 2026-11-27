@@ -167,6 +167,49 @@ class PairingService:
             self._tokens[hashlib.sha256(token.encode()).hexdigest()] = client
             return token, client
 
+    def mobile_client_for(self, device_id: str) -> PairedClient | None:
+        """Find an authenticated, still-valid phone without disclosing its token."""
+        with self._lock:
+            now = datetime.now(timezone.utc)
+            return next(
+                (
+                    client for client in self._tokens.values()
+                    if client.client_type == "mobile"
+                    and client.device_id == device_id
+                    and now < client.expires_at
+                ),
+                None,
+            )
+
+    def issue_approved_dashboard_token(
+        self, dashboard: PairedClient
+    ) -> tuple[str, PairedClient]:
+        """Token for a dashboard already authorized by a mobile approval.
+
+        Never expose this operation as an independent unauthenticated API.
+        The access-request claim checks its high-entropy secret and existing
+        approved link before calling this method.
+        """
+        if dashboard.client_type != "dashboard":
+            raise HTTPException(403, "Only approved dashboards can claim credentials.")
+        with self._lock:
+            now = datetime.now(timezone.utc)
+            self._tokens = {
+                digest: item for digest, item in self._tokens.items()
+                if now < item.expires_at
+            }
+            if len(self._tokens) >= 256:
+                raise HTTPException(429, "Authentication token capacity reached.")
+            token = secrets.token_urlsafe(32)
+            issued = PairedClient(
+                device_id=dashboard.device_id,
+                device_name=dashboard.device_name,
+                client_type="dashboard",
+                expires_at=now + timedelta(hours=8),
+            )
+            self._tokens[hashlib.sha256(token.encode()).hexdigest()] = issued
+            return token, issued
+
     def authenticate(self, token: str) -> PairedClient:
         token_hash = hashlib.sha256(
             token.encode()

@@ -54,14 +54,18 @@ class DetectionFlightGate:
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[dict] | None = None
 
-    async def run(self, image: np.ndarray) -> dict:
+    async def run(
+        self, image: np.ndarray, timeout_seconds: float = TIMEOUT_SECONDS
+    ) -> dict:
         async with self._lock:
             if self._task is not None and not self._task.done():
                 raise AIEngineBusy("Detection engine is busy")
-            task = asyncio.create_task(asyncio.to_thread(detect_objects, image, TIMEOUT_SECONDS))
+            task = asyncio.create_task(
+                asyncio.to_thread(detect_objects, image, timeout_seconds)
+            )
             self._task = task
             task.add_done_callback(self._finished)
-        return await asyncio.wait_for(asyncio.shield(task), timeout=TIMEOUT_SECONDS)
+        return await asyncio.wait_for(asyncio.shield(task), timeout=timeout_seconds)
 
     def _finished(self, task: asyncio.Task[dict]) -> None:
         if not task.cancelled():
@@ -74,6 +78,9 @@ class DetectionFlightGate:
 
 
 _flight_gate = DetectionFlightGate()
+# Shared with the optional automatic analyzer.  Keeping one gate protects the
+# single CPU YOLO worker from overlapping manual/background inference.
+detection_flight_gate = _flight_gate
 
 
 @router.post("/{session_id}/objects", response_model=ObjectsResponse)

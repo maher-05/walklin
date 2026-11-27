@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from app.ai_engine.client import AIEngineAuthFailure, AIEngineFailure, AIEngineInvalidModel, AIEngineInvalidRequest, AIEngineRateLimited, AIEngineTimeout, AIEngineUnavailable
+from app.privacy.redaction import PrivacyProcessingError, redact_image
 
 
 _LOCAL_PROVIDER = "oll" + "ama"
@@ -28,7 +29,16 @@ def _ask_gemini(image_bgr: np.ndarray, question: str, language: str) -> dict:
     model = os.getenv("WALKLIN_GEMINI_MODEL", "").strip()
     if not model:
         raise AIEngineInvalidModel("WALKLIN_GEMINI_MODEL is not configured")
-    ok, encoded = cv2.imencode(".jpg", image_bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    try:
+        safe_image = redact_image(image_bgr)
+    except PrivacyProcessingError as exc:
+        logger.warning("Gemini request blocked: privacy processing unavailable")
+        raise AIEngineUnavailable("Safe cloud image processing is unavailable") from exc
+    try:
+        ok, encoded = cv2.imencode(".jpg", safe_image, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    except cv2.error as exc:
+        logger.error("Gemini image encoding failed class=%s", type(exc).__name__)
+        raise AIEngineFailure("Could not encode the camera frame") from exc
     if not ok:
         raise AIEngineFailure("Could not encode the camera frame")
     try:

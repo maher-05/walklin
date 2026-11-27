@@ -1,0 +1,50 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+
+test('YOLO Compose service is localhost-only with a read-only checkpoint and actual model health', () => {
+  const compose = source('docker-compose.yml');
+  const yolo = compose.match(/  yolo:\n([\s\S]*?)\n  stt:/)?.[1];
+  assert.ok(yolo, 'Docker Compose must declare YOLO');
+  assert.match(yolo, /docker\/Dockerfile\.yolo/);
+  assert.match(yolo, /127\.0\.0\.1:8091:8091/);
+  assert.match(yolo, /\.\/ai_engine\/models:\/app\/ai_engine\/models:ro/);
+  assert.match(yolo, /WALKLIN_DETECTION_ENGINE_TOKEN/);
+  assert.match(yolo, /127\.0\.0\.1:8091\/health/);
+});
+
+test('Docker image installs CPU-only torch and preserves the standalone detection worker', () => {
+  const dockerfile = source('docker/Dockerfile.yolo');
+  assert.match(dockerfile, /python:3\.11-slim/);
+  assert.match(dockerfile, /https:\/\/download\.pytorch\.org\/whl\/cpu/);
+  assert.match(dockerfile, /torch==2\.5\.1\+cpu/);
+  assert.match(dockerfile, /torchvision==0\.20\.1\+cpu/);
+  assert.match(dockerfile, /COPY ai_engine\/detection_worker\.py/);
+  assert.doesNotMatch(dockerfile, /COPY\s+ai_engine\/models/);
+  const worker = source('ai_engine/detection_worker.py');
+  assert.match(worker, /@app\.get\("\/health"\)/);
+  assert.match(worker, /@app\.post\("\/v1\/detect"\)/);
+  assert.match(worker, /device="cpu"/);
+});
+
+test('Hybrid launcher defaults to Docker YOLO, stops it, and supports explicit Windows fallback', () => {
+  const script = source('scripts/start-hybrid.ps1');
+  assert.match(script, /\[string\]\$YoloRuntime = "Docker"/);
+  assert.match(script, /ValidateSet\("Docker", "Windows"\)/);
+  assert.match(script, /Test-DockerYoloRunning/);
+  assert.match(script, /Invoke-Compose @\("stop", "ocr", "stt", "yolo", "web"\)/);
+  assert.match(script, /Invoke-Compose @\("up", "-d", "--no-build", "postgres", "ocr", "stt", "yolo", "web"\)/);
+  assert.match(script, /\$YoloRuntime -eq "Windows"/);
+  assert.match(script, /Wait-Http "http:\/\/127\.0\.0\.1:8091\/health"/);
+  assert.doesNotMatch(script, /\$pid\s*=/i, 'PowerShell read-only PID must not be assigned');
+});
+
+test('Backend keeps the same authenticated YOLO request path after containerization', () => {
+  const client = source('backend/app/ai_engine/client.py');
+  const script = source('scripts/start-hybrid.ps1');
+  assert.match(client, /127\.0\.0\.1:8091\/v1\/detect/);
+  assert.match(client, /X-Walklin-Engine-Token/);
+  assert.match(script, /127\.0\.0\.1:8091\/v1\/detect/);
+});

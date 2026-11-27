@@ -43,14 +43,60 @@ WALKLIN_DETECTION_ENGINE_URL=http://127.0.0.1:8091/v1/detect
 WALKLIN_STT_ENGINE_URL=http://127.0.0.1:8092/v1/transcribe
 WALKLIN_MULTIMEDIA_MODE=real
 WALKLIN_MULTIMEDIA_EMBEDDINGS=0
+WALKLIN_MULTIMEDIA_PYTHON=<optional absolute path to multimedia/.venv Python>
+WALKLIN_AUTO_ANALYSIS_ENABLED=0
+WALKLIN_AUTO_ANALYSIS_QUEUE_CAPACITY=4
+WALKLIN_AUTO_ANALYSIS_WORKERS=1
+WALKLIN_AUTO_ANALYSIS_MAX_CONCURRENT=1
+WALKLIN_AUTO_ANALYSIS_COOLDOWN_SECONDS=1.0
+WALKLIN_AUTO_ANALYSIS_TIMEOUT_SECONDS=20
 WALKLIN_WHISPER_MODEL=base
 WALKLIN_BACKEND_PROXY_TARGET=http://host.docker.internal:8000
 PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT=False
 ```
 
+The backend uses one OpenCV distribution (`opencv-python-headless`) and NumPy
+1.26.x for the face-redaction cascade compatibility validated by the
+multimedia package. Do not install `opencv-python` alongside the headless
+package in this environment. PaddleOCR and YOLO remain isolated in their own
+environments.
+
+For a local real-multimedia backend, create or update the backend environment
+from the repository root (PowerShell):
+
+```powershell
+py -3.11 -m venv backend/.venv
+backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt
+backend/.venv/Scripts/python.exe -m pip check
+```
+
+The direct multimedia package has a separate environment. Use it only when
+running the package or its optional OpenCLIP indexing tools directly; do not
+install its requirements into `backend/.venv`:
+
+```powershell
+py -3.11 -m venv multimedia/.venv
+multimedia/.venv/Scripts/python.exe -m pip install -r multimedia/requirements.txt
+multimedia/.venv/Scripts/python.exe -m pip check
+```
+
+The two environments intentionally use the same headless OpenCV 4.10.0.84 and
+NumPy 1.26-compatible line. PaddleOCR, YOLO/Torch and Faster-Whisper remain in
+their own worker environments.
+
 The hybrid script supplies `DB_HOST=127.0.0.1`, `DB_PORT=5433`, the YOLO
 checkpoint path, and worker URLs for the Windows backend. In the full Compose
 profile, service names and PostgreSQL port 5432 are used instead.
+
+OpenCLIP indexing is opt-in. After installing `multimedia/.venv`, set
+`WALKLIN_MULTIMEDIA_EMBEDDINGS=1` in the ignored hybrid environment file. The
+hybrid launcher preserves that explicit value; when it is absent, indexing stays
+disabled. The backend starts a reusable worker with
+`multimedia/.venv/Scripts/python.exe` (or the path in
+`WALKLIN_MULTIMEDIA_PYTHON`) and never installs OpenCLIP into `backend/.venv`.
+The first worker start may load/download the configured OpenCLIP weights into
+the multimedia user's model cache; verify disk space first and keep the cache
+outside Git.
 
 ## Gemini
 
@@ -79,3 +125,11 @@ Metro so the selected LAN address takes precedence.
 PostgreSQL credentials must match the actual role and database. Editing an
 environment file does not change an existing PostgreSQL user's password or
 volume; inspect the running container before changing credentials.
+
+Automatic OCR/YOLO analysis is opt-in. Leave `WALKLIN_AUTO_ANALYSIS_ENABLED=0`
+until Zeinab's face-redaction boundary is validated: `WALKLIN_MULTIMEDIA_MODE=real`
+already persists selected JPEGs independently of this flag. When explicitly
+enabled, stored frames are processed through bounded background queues and the
+results are written against the exact stored `frame_id`; Gemini is never called
+automatically. Queue capacity, worker count, cooldown and timeout values bound
+CPU work, and full/closed-session jobs are dropped rather than accumulated.

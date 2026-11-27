@@ -22,6 +22,7 @@ from app.api.questions import router as questions_router
 from app.api.visual_questions import router as visual_questions_router
 from app.api.transcribe import router as transcribe_router
 from app.api.multimedia import router as multimedia_router
+from app.api.ask import router as ask_router
 from app.core.auth import pairing_service
 from app.core.dashboard_links import dashboard_link_service
 from app.multimedia.runtime import multimedia_runtime
@@ -88,6 +89,7 @@ api_router.include_router(questions_router)
 api_router.include_router(visual_questions_router)
 api_router.include_router(transcribe_router)
 api_router.include_router(multimedia_router)
+api_router.include_router(ask_router)
 
 app.include_router(api_router)
 

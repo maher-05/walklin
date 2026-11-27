@@ -1,20 +1,34 @@
 FROM python:3.11-slim
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    YOLO_CONFIG_DIR=/tmp/ultralytics \
+    MPLCONFIGDIR=/tmp/matplotlib
 WORKDIR /app
+# OpenCV and Ultralytics need libGL, GLib and OpenMP in the slim image.
+RUN set -eux; \
+    apt-get update; \
+    . /etc/os-release; \
+    if [ "$VERSION_CODENAME" = "trixie" ]; then \
+        GLIB_PACKAGE=libglib2.0-0t64; \
+    else \
+        GLIB_PACKAGE=libglib2.0-0; \
+    fi; \
+    apt-get install -y --no-install-recommends libgl1 libgomp1 "$GLIB_PACKAGE"; \
+    rm -rf /var/lib/apt/lists/*
+
 COPY ai_engine/requirements-detection.txt /tmp/requirements.txt
-# Install the CPU wheels first from the official PyTorch index.  The shared
-# detection requirements remain unchanged for the Windows environment; the
-# filtered install below prevents pip from replacing these wheels with a
-# CUDA-enabled build while resolving Ultralytics' dependencies.
-RUN pip install --no-cache-dir \
-      --index-url https://download.pytorch.org/whl/cpu \
-      torch==2.5.1+cpu torchvision==0.20.1+cpu \
-    && grep -Ev '^(torch|torchvision)([<=>!~]|$)' /tmp/requirements.txt > /tmp/requirements-no-torch.txt \
-    && printf 'torch==2.5.1+cpu\ntorchvision==0.20.1+cpu\n' > /tmp/torch-cpu-constraints.txt \
-    && pip install --no-cache-dir \
-      -r /tmp/requirements-no-torch.txt \
-      -c /tmp/torch-cpu-constraints.txt \
-    && python -c "import torch, torchvision, ultralytics; assert not torch.cuda.is_available(); print('CPU torch', torch.__version__, 'torchvision', torchvision.__version__, 'ultralytics', ultralytics.__version__)"
+# Use verified CPU-only PyTorch wheels. The Windows requirements also declare
+# a separate torch stack; filter those declarations and constrain resolution so
+# pip cannot replace these CPU wheels with a GPU-enabled distribution.
+RUN set -eux; \
+    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+      torch==2.5.1+cpu torchvision==0.20.1+cpu; \
+    grep -Ev '^(torch|torchvision)([<=>!~]|$)' /tmp/requirements.txt > /tmp/requirements-no-torch.txt; \
+    printf 'torch==2.5.1+cpu\ntorchvision==0.20.1+cpu\n' > /tmp/torch-cpu-constraints.txt; \
+    pip install --no-cache-dir -r /tmp/requirements-no-torch.txt -c /tmp/torch-cpu-constraints.txt; \
+    python -c "import torch, torchvision, ultralytics, cv2; assert '+cpu' in torch.__version__; print('CPU torch:', torch.__version__, 'ultralytics:', ultralytics.__version__, 'cv2:', cv2.__version__)"
+
 COPY ai_engine/detection_worker.py /app/detection_worker.py
+# The YOLO checkpoint is mounted read-only at runtime, never baked into image.
 EXPOSE 8091
 CMD ["uvicorn", "detection_worker:app", "--host", "0.0.0.0", "--port", "8091"]

@@ -176,8 +176,36 @@ volume.
 
 The V1 package owns frame quality, JPEG writes, and PostgreSQL persistence.
 The Application Backend owns WebRTC sampling, queueing, session authorization,
-and lifecycle calls. Retention/deletion, embeddings, OCR, object detection, and
-public historical retrieval are deliberately outside this milestone.
+and lifecycle calls. Optional OpenCLIP indexing and automatic OCR/YOLO analysis
+consume the existing stored-frame callback and exact `frame_id`; they never
+create a second storage pipeline. Automatic analysis is disabled by default
+until Zeinab's face-redaction boundary is validated. Retention/deletion and
+public historical retrieval remain separately controlled features.
+
+## Privacy boundary (post-Phase 10)
+
+The storage boundary calls Zeinab's `multimedia.processing.face_redaction`
+implementation before JPEG encoding. The Gemini client applies the same
+redaction boundary before constructing a cloud request. Both paths fail closed:
+if the redaction processor is unavailable or returns an invalid image, the
+operation is rejected and no unredacted fallback is written or uploaded.
+
+This is a lightweight Haar-cascade blur, not an anonymity guarantee. Profiles,
+occlusion, low light, small faces, and detector failures still require review.
+No raw frames are logged. The live WebRTC viewer is intentionally unchanged, and
+automatic OCR/YOLO remains opt-in until the team approves redaction quality and
+retention policy.
+
+## Automatic OCR/YOLO analysis (opt-in)
+
+When `WALKLIN_AUTO_ANALYSIS_ENABLED=1`, the runtime submits each accepted,
+persisted `StoredFrame` to a bounded queue. Workers read that exact frame by
+ID, use the same OCR and YOLO flight gates as manual endpoints, and re-check
+session generation before every `store_ocr` or `store_object` write. Empty OCR
+and zero detections are valid; failures, timeouts, busy workers, queue drops,
+and closed sessions are counted without interrupting WebRTC. The cooldown and
+queue/worker limits in the environment template prevent unbounded CPU work.
+No automatic Gemini request is made.
 
 ## Validation status
 

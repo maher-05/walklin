@@ -24,6 +24,7 @@ app = FastAPI(title="Walklin private detection worker")
 _model: YOLO | None = None
 _model_load_ms: float | None = None
 _inference_lock = threading.Lock()
+_model_load_lock = threading.Lock()
 
 
 class DetectionRequest(BaseModel):
@@ -43,15 +44,30 @@ def _model_path() -> Path:
 
 def model() -> YOLO:
     global _model, _model_load_ms
+    # Docker readiness and inference can request the model concurrently.
     if _model is None:
-        path = _model_path()
-        if not path.is_file():
-            raise RuntimeError("Configured YOLO checkpoint is unavailable")
-        started = time.perf_counter()
-        _model = YOLO(str(path))
-        _model_load_ms = round((time.perf_counter() - started) * 1000, 2)
-        logger.info("YOLO model loaded in %.2f ms", _model_load_ms)
+        with _model_load_lock:
+            if _model is None:
+                path = _model_path()
+                if not path.is_file():
+                    raise RuntimeError("Configured YOLO checkpoint is unavailable")
+                started = time.perf_counter()
+                loaded = YOLO(str(path))
+                _model_load_ms = round((time.perf_counter() - started) * 1000, 2)
+                _model = loaded
+                logger.info("YOLO model loaded in %.2f ms", _model_load_ms)
     return _model
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    """Readiness is real checkpoint load, not just an available HTTP port."""
+    try:
+        model()
+    except Exception as exc:
+        logger.error("YOLO readiness failed: %s", type(exc).__name__)
+        raise HTTPException(503, "YOLO checkpoint is not ready") from exc
+    return {"status": "ok", "model": "yolo26n", "device": "cpu"}
 
 
 @app.post("/v1/detect")

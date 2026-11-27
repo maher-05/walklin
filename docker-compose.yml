@@ -30,19 +30,22 @@ services:
   yolo:
     build: { context: ., dockerfile: docker/Dockerfile.yolo }
     restart: unless-stopped
+    init: true
     environment:
       WALKLIN_DETECTION_ENGINE_TOKEN: ${WALKLIN_DETECTION_ENGINE_TOKEN:-${WALKLIN_AI_ENGINE_TOKEN:?Set WALKLIN_AI_ENGINE_TOKEN in docker/.env.docker}}
       WALKLIN_DETECTION_MODEL_PATH: /app/ai_engine/models/yolo26n.pt
+    # Worker is reachable by the local Windows FastAPI backend, not from LAN.
     ports: ["127.0.0.1:8091:8091"]
     volumes:
       - ./ai_engine/models:/app/ai_engine/models:ro
       - walklin_torch_cache:/root/.cache/torch
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/docs', timeout=3)"]
+      # /health loads the actual mounted checkpoint before marking ready.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health', timeout=10)"]
       interval: 20s
-      timeout: 5s
+      timeout: 15s
       retries: 10
-      start_period: 45s
+      start_period: 120s
 
   stt:
     build: { context: ., dockerfile: docker/Dockerfile.stt }

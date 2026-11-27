@@ -31,10 +31,12 @@ class PairingService:
         self._failed_attempts = 0
         self._attempt_window_start = datetime.now(timezone.utc)
         self._tokens: dict[str, PairedClient] = {}
+        self._mobile_enroll_times: dict[str, list[datetime]] = {}
 
     def start(self) -> None:
         with self._lock:
             self._tokens.clear()
+            self._mobile_enroll_times.clear()
             self._failed_attempts = 0
             self._attempt_window_start = datetime.now(timezone.utc)
             self._new_code_locked()
@@ -124,6 +126,45 @@ class PairingService:
             self._failed_attempts = 0
             self._new_code_locked()
 
+            return token, client
+
+    def enroll_mobile(self, device_name: str, peer_address: str) -> tuple[str, PairedClient]:
+        """Grant a fresh, mobile-only token to one trusted-LAN client.
+
+        This is not dashboard authentication. A client needs its own token
+        to create a phone session, and the existing dashboard approval rules
+        continue to restrict viewing anyone else's camera.
+        """
+        with self._lock:
+            now = datetime.now(timezone.utc)
+            self._mobile_enroll_times = {
+                address: [at for at in attempts if now - at < timedelta(minutes=1)]
+                for address, attempts in self._mobile_enroll_times.items()
+                if any(now - at < timedelta(minutes=1) for at in attempts)
+            }
+            recent = self._mobile_enroll_times.setdefault(peer_address, [])
+            if len(recent) >= 5 or sum(len(value) for value in self._mobile_enroll_times.values()) >= 30:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many mobile enrollment requests. Try again shortly.",
+                )
+            # Remove only expired credentials; active bearer tokens survive
+            # subsequent enrollment requests until their normal expiry.
+            self._tokens = {
+                key: item for key, item in self._tokens.items()
+                if item.expires_at > now
+            }
+            if len(self._tokens) >= 256:
+                raise HTTPException(429, "Mobile enrollment capacity reached.")
+            recent.append(now)
+            token = secrets.token_urlsafe(32)
+            client = PairedClient(
+                device_id=f"dev_{uuid4().hex}",
+                device_name=device_name,
+                client_type="mobile",
+                expires_at=now + timedelta(hours=8),
+            )
+            self._tokens[hashlib.sha256(token.encode()).hexdigest()] = client
             return token, client
 
     def authenticate(self, token: str) -> PairedClient:

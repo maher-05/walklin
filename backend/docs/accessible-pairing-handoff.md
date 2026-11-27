@@ -1,141 +1,236 @@
-# Walklin: automatic mobile enrollment; dashboard approval unchanged
+# Walklin code-free connection: backend handoff to Mario
 
-## Final design
+## Final user experience — no PINs, no six- or eight-digit codes
 
-**Phone:** Start Walklin without a pairing code or laptop operator. The native
-Android app connects to the configured private-LAN backend and automatically
-obtains a mobile-only bearer credential. The user still controls when the camera
-session begins; automatic enrollment must **not** turn on camera/microphone.
+**Phone:** On app launch, auto-enroll with the configured private-LAN backend
+using `POST /api/v1/pairing/mobile/auto-enroll`. This returns a mobile-only
+bearer token; no code or operator approval. It must **not** start the camera
+or microphone. The user starts an assistant session explicitly.
 
-**Dashboard:** Keep ALL existing pairing, authorization and revocation logic:
-- Browser's six-digit backend pairing exchange at
-  `POST /api/v1/pairing/exchange`, with `client_type: "dashboard"`.
-- Dashboard-generated eight-digit link approval code at
-  `POST /api/v1/dashboard/link-requests`.
-- Phone preview and explicit approval at
-  `POST /api/v1/mobile/dashboard-links/preview` and `/approve`.
-- Revocation at `DELETE /api/v1/mobile/dashboard-links/{link_id}`,
-  closing the dashboard's live viewer.
+**Dashboard:** The browser selects a nearby connected phone and presses
+"Request access." The phone announces or displays **"[Dashboard name] requests
+to view your camera. Approve or reject?"**. The phone's authenticated user
+can tap Approve/Reject, or **explicitly** approve/reject by voice. The dashboard
+shows "Waiting for phone approval" until it is approved. **No human enters
+a digit code anywhere.** Approval is per phone and does not bypass WebRTC
+authorization; the phone can revoke a dashboard at any time.
 
-This redesign **does not** auto-approve dashboards. Access to a phone's
-camera still requires an explicit approved dashboard link.
+A request does not start streaming. Only the phone's own Start Assistant action
+activates the camera; approved viewers see a feed only during an active session.
 
-## Backend phone API — ready for Mario
+## Backend contracts implemented on feature/maher-backend-ai
+
+### 1. Mobile code-free bootstrap (already working)
 
 `POST /api/v1/pairing/mobile/auto-enroll`
 
-JSON request (no bearer, code or operator action):
-
-```json
-{"device_name":"Walklin Samsung"}
-```
+JSON body: `{"device_name":"Walklin Samsung"}`
 
 Success HTTP 201:
-
 ```json
 {
-  "access_token": "<opaque-random-token>",
+  "access_token": "<mobile-token>",
   "token_type": "bearer",
   "expires_in_seconds": 28800,
-  "device_id": "dev_<random-id>"
+  "device_id": "dev_<opaque-id>"
 }
 ```
 
-Use the returned credentials **exactly as** the old `pairMobile()`
-exchange result in existing `createSession`, camera publisher, OCR, YOLO,
-`/ask`, speech and phone-side dashboard approvals. A token can never
-have `client_type=dashboard` from this endpoint.
+Store bearer token only in appropriate mobile session state, never logs.
+On 401 or expiry, clean up previous session, enroll again and **do not**
+automatically start new camera streaming.
 
-The backend still creates a distinct mobile token with an eight-hour
-expiration. Reuse an unexpired credential rather than repeatedly enrolling.
-When the backend restarts or returns 401, discard the old credential,
-clean up any old camera/WebRTC session safely, automatically enroll again,
-and let the user explicitly start a **new** camera session. Do not
-automatically restore a previous camera feed.
+### 2. Dashboard lists connected phones
 
-## Mario's required frontend integration
+`GET /api/v1/dashboard/available-phones`
 
-1. **Remove** the mandatory phone six-digit pairing modal and operator
-   approval screens. Do not modify the existing dashboard linking screens.
-2. On app launch or once the configured backend passes health and the API
-   connection is ready, use the new auto-enroll endpoint. If backend URL is
-   missing, open the accessible Backend Connection settings; save/reuse the
-   existing URL as implemented. No backend IP discovery is provided yet.
-3. Keep the mobile-only `access_token`, `device_id`, and expiration
-   in the existing session owner state. Never log token, send it to
-   dashboard, or expose it in UI. Guard simultaneous enroll requests to
-   one flight. Cancel/ignore stale replies on URL change or unmount.
-4. The Start Assistant action remains a deliberate button/wake action:
-   **enrolling the phone MUST NOT start streaming, camera or mic**.
-5. When voice feedback is enabled, announce a short localized
-   "Walklin is connected" once. On failure show/speak actionable
-   "Can't connect to the Walklin backend; check Wi-Fi and server".
-6. Retain all browser/dashboard pairing request, phone approval and
-   revocation code, and the server's role enforcement unchanged.
-7. Change frontend pairing tests to check auto-enrollment, expired
-   credentials, backend switch and preserved dashboard authorization.
+Returns:
+```json
+{"phones":[{"device_id":"dev_...","device_name":"Walklin Samsung","session_active":true}]}
+```
+No browser bearer token is required to request a connection. Only phone names,
+opaque IDs and whether a camera session is active are exposed on the trusted
+LAN. No frames, media or session IDs are exposed without approval.
 
-## Security boundary
+### 3. Dashboard sends a connection request
 
-Auto-enrollment is a **trusted-local-network** convenience, not proof that
-the caller is the legitimate device. Any native client on the same trusted
-Wi-Fi could request **its own** mobile credential. Its credential must not
-grant dashboard privileges or reveal another phone's media. Therefore:
+`POST /api/v1/dashboard/connection-requests`
+```json
+{"dashboard_name":"Mario Dashboard","mobile_device_id":"dev_..."}
+```
 
-- Backend default is disabled unless
-  `WALKLIN_MOBILE_AUTO_ENROLL_ENABLED=1`. The hybrid Windows launcher enables
-  this for a trusted LAN demo **only when the ignored config value is blank**.
-  Set `WALKLIN_MOBILE_AUTO_ENROLL_ENABLED=0` in
-  `docker/.env.docker` to explicitly disable it.
-- Enrollment accepts direct RFC1918 private IPv4 and loopback clients only,
-  rejecting public/reserved peers and requests with a browser Origin header.
-  It does not trust a forwarded client IP.
-- In-memory throttling: 5 enrollments per IP per minute, 30 global enrollments
-  per minute, 256 outstanding token entries. Tokens expire after eight hours.
-- Use only a trusted, isolated Wi-Fi network. Existing LAN HTTP transports
-  are **unencrypted**, so a person able to intercept LAN traffic could
-  obtain a mobile bearer token. For broader deployment, use trusted TLS and
-  stronger device enrollment rather than relying only on private-IP filtering.
-- Do not publicly expose port 8000 or put this enrollment route behind an
-  untrusted proxy; network address alone cannot strongly authenticate a phone.
-- Six-digit dashboard exchange continues during transition, including its
-  legacy `client_type: mobile` compatibility for older APKs. After Mario's
-  new APK passes acceptance tests, separately consider restricting that
-  endpoint to dashboard clients.
+Success HTTP 201:
+```json
+{
+  "request_id":"dar_<random>",
+  "claim_secret":"<high-entropy-secret>",
+  "status":"pending",
+  "expires_at":"<UTC time>"
+}
+```
+**No digit or pairing code.** `claim_secret` is an internal opaque secret
+the browser keeps privately, *not* something anyone reads, types, copies,
+speaks or displays. Do not put it in a query string, URL, notification, console
+log or persistent plaintext storage. Bind it to the current browser request
+and cancel/ignore stale requests when backend URL or selected phone changes.
 
-## Other Mario Settings changes (separate from pairing)
+For backend compatibility, a still-private request may be cancelled via
+`POST /api/v1/dashboard/connection-requests/{request_id}/cancel` with
+`{"claim_secret":"..."}`.
 
-- Gemini consent is persistent and configured **only in Settings**. Default
-  OFF, explain cloud transfer clearly, let the user revoke any time. When ON,
-  typed/manual/hands-free visual requests each send
-  `{"cloud_consent":true}` to unified `/ask`; no per-question consent toggle.
-  Backend tries Gemini first for each consented visual query and local YOLO/OCR
-  if cloud inference cannot complete; OFF never calls Gemini.
-- Hands-Free Mode is persistent and configured **only in Settings**. Default
-  OFF. ON arms local "Hey Walklin" only while an authenticated camera session
-  is active, the app is foregrounded, permissions are granted, and microphone
-  and speech are idle. Stop listening on stop, background and revocation.
-  Never capture media automatically just because the toggle is ON.
-- Keep Mario's entire `mobile/` and `web/` tree authoritative.
+### 4. Phone receives and decides
 
-## Testing
+The phone uses its **mobile bearer token** to poll:
+`GET /api/v1/mobile/dashboard-connection-requests`
 
-From repo root:
+Example response:
+```json
+{
+  "requests":[{
+    "request_id":"dar_<random>",
+    "dashboard_name":"Mario Dashboard",
+    "expires_at":"<UTC time>",
+    "status":"pending"
+  }]
+}
+```
+
+Poll around every 2 seconds while foregrounded/connected and stop when
+the app backgrounds, connection changes, or the user signs out.
+Requests expire after **2 minutes**. Don't silently approve, and don't
+repeat audio announcements on each poll. Show accessible Approve and Reject
+actions. The user may alternatively approve by voice when a request is
+**actually pending**.
+
+Authenticated decision endpoints (no request body):
+- `POST /api/v1/mobile/dashboard-connection-requests/{request_id}/approve`
+  returns HTTP 201 with the approved link information
+- `POST /api/v1/mobile/dashboard-connection-requests/{request_id}/reject`
+  returns HTTP 204
+
+Voice integration is Mario's responsibility. Require the current user to
+**explicitly** confirm the named dashboard request, such as "Hey Walklin,
+approve this dashboard" or "Reject this request"; for multiple pending
+requests, ask the user which dashboard first. Do not treat background speech
+or a generic "yes" outside the displayed/requested approval context as
+consent. The voice handler should call the **same HTTP approval/rejection
+endpoints** as the accessible buttons; it never sends a numeric code.
+
+Only the phone with the matching authenticated `device_id` can approve.
+Approval creates an existing revocable DashboardLink; an unrelated phone
+cannot authorize another phone's feed.
+
+### 5. Dashboard waits for confirmation and claims a token
+
+`POST /api/v1/dashboard/connection-requests/{request_id}/claim`
+with `{"claim_secret":"<browser-internal-secret>"}`.
+
+Before phone approval:
+```json
+{"status":"pending","credentials":null,"link_id":null}
+```
+
+After explicit approval, **one successful claim only**:
+```json
+{
+  "status":"approved",
+  "credentials":{
+    "access_token":"<dashboard-token>",
+    "token_type":"bearer",
+    "expires_in_seconds":28800,
+    "device_id":"dash_<opaque-id>"
+  },
+  "link_id":"link_<opaque-id>"
+}
+```
+
+A rejected, expired or cancelled request returns its state without credentials.
+The claim requires both the opaque internal browser secret and the original
+requesting LAN peer, and the server checks that the phone's approved link
+still exists. Subsequent claims of an already claimed request return 409.
+The dashboard receives **no usable viewing token before approval**.
+
+Use the received dashboard bearer token for existing:
+- `GET /api/v1/dashboard/active-sessions`
+- `GET /api/v1/dashboard/links`
+- `GET /api/v1/sessions/{session_id}`
+- `POST /api/v1/webrtc/offer` with `role:"viewer"`
+
+The existing server-side link check and WebRTC viewer revocation remain.
+
+### 6. Phone revokes access
+
+Keep `GET /api/v1/mobile/dashboard-links` and
+`DELETE /api/v1/mobile/dashboard-links/{link_id}`.
+Revocation removes the allowed link and closes the linked dashboard viewers.
+The dashboard's token may continue to identify the browser for its own
+state, but it **cannot** view that phone's sessions after revocation.
+
+## Migrating the existing frontend
+
+- **Remove both visible digit-code flows:** the mobile six-digit initial
+  pairing modal, browser six-digit login dialog, and eight-digit dashboard
+  linking/phone preview screens.
+- Replace the dashboard login/linking UX with phone picker -> request ->
+  pending -> approved/rejected -> active video; no PIN anywhere.
+- Replace the mobile dashboard link-code field with an accessible incoming
+  request card and optional speech-based Approve/Reject commands.
+- Keep user-controlled camera, WebRTC, existing session states, and revocation.
+- Browser and mobile need the same LAN backend URL; no automatic server IP
+  discovery is implemented yet.
+- Old `/pairing/exchange` and eight-digit link endpoints remain **temporarily
+  available for legacy frontend/tests**. They are NOT part of the new UX;
+  after Mario updates both apps and passes acceptance tests, retire them
+  in a separate compatibility cleanup.
+
+## Security / privacy constraints
+
+- Use on a **trusted isolated LAN only**. The backend's hybrid launcher enables
+  `WALKLIN_DASHBOARD_CODE_FREE_ENABLED=1` unless explicitly disabled by
+  `WALKLIN_DASHBOARD_CODE_FREE_ENABLED=0` in ignored `docker/.env.docker`.
+  Do not expose this feature to the public Internet.
+- LAN clients can see registered phone names/opaque IDs. Selection is **not**
+  authorization. Every requested viewer still requires explicit approval.
+- Requests expire after 2 minutes; per-peer, per-phone and global limits
+  limit notification spam. Claims require a private random secret and original
+  requesting peer; none are user-visible numeric codes.
+- Plain HTTP on LAN is **not encrypted**. For production, add HTTPS and
+  stronger trust/device identity protections. A local network attacker could
+  still attempt to intercept bearer credentials.
+- Don't let a phone approve when it cannot identify the dashboard request,
+  and don't auto-approve due to the existence of a previous trusted dashboard.
+
+## Two other frontend changes agreed
+
+**Persistent Gemini consent:** Settings-only, default OFF, persisted across app
+and session restarts; with consent ON all typed/manual-voice/hands-free camera
+questions use `POST /api/v1/sessions/{session_id}/ask` with
+`{"cloud_consent":true}`. Consent OFF means `false` and no Gemini call.
+Backend is Gemini-first when consented and falls back to local YOLO/OCR.
+
+**Persistent Hands-Free Mode:** Settings-only, default OFF; "Hey Walklin"
+automatically arms only while an authenticated camera session is active,
+the app is foregrounded, microphone permission is granted, and no competing
+recorder/speech operation is running. Disarm on stop, background, permission
+revocation or audio conflict. The user still starts camera streaming manually.
+
+The backend local question router is now task-based, not phrase-based: unknown
+general scene wordings return a truthful YOLO object summary; explicit OCR,
+count, supported presence and safety/identity limitations remain. Do not copy
+backend intent logic to the frontend.
+
+## Validation
+
+Run the Python tests on Maher's Windows laptop:
+
 ```powershell
 cd backend
 .\.venv\Scripts\python.exe -m pytest tests -q
 cd ..
+.\scripts\start-hybrid.ps1 -Mode Restart
 ```
 
-In a trusted hybrid Windows environment, start the services and run:
-```powershell
-$api = "http://127.0.0.1:8000/api/v1"
-$enrolled = Invoke-RestMethod -Method POST `
-  -Uri "$api/pairing/mobile/auto-enroll" `
-  -ContentType "application/json" `
-  -Body '{"device_name":"Walklin Backend Smoke Test"}'
-[PSCustomObject]@{ HasToken = [bool]$enrolled.access_token; DeviceId = $enrolled.device_id }
-```
-**Never paste or log the access token.** The test verifies mobile bootstrap,
-not the full Android integration. The existing APK still needs Mario's change
-before it can start without the old six-digit pairing UI.
+New regression coverage: `backend/tests/test_code_free_dashboard.py`.
+The backend source change is pushed but **physical Samsung and browser voice
+approval are not validated until Mario integrates the UI**. No server route
+listens continuously to ambient microphone audio.

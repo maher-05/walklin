@@ -129,10 +129,10 @@ def request_dashboard_connection(
 def claim_dashboard_connection(
     request_id: str, body: DashboardConnectClaimBody, connection: Request
 ) -> DashboardConnectResult:
-    _require_local_dashboard(connection)
+    peer = _require_local_dashboard(connection)
     try:
         state, token, dashboard, link_id = dashboard_access_service.claim(
-            request_id, body.claim_secret
+            request_id, body.claim_secret, peer
         )
     except LinkDomainError as error:
         raise domain_error(error) from error
@@ -152,9 +152,9 @@ def claim_dashboard_connection(
 def cancel_dashboard_connection(
     request_id: str, body: DashboardConnectClaimBody, connection: Request
 ) -> Response:
-    _require_local_dashboard(connection)
+    peer = _require_local_dashboard(connection)
     try:
-        dashboard_access_service.cancel(request_id, body.claim_secret)
+        dashboard_access_service.cancel(request_id, body.claim_secret, peer)
     except LinkDomainError as error:
         raise domain_error(error) from error
     return Response(status_code=204)

@@ -16,9 +16,11 @@ Requires the owning mobile client's bearer token:
 }
 ```
 
-`cloud_consent` defaults to `false`. A frame may be sent to the configured
-Gemini provider only when it is explicitly `true`. Object and text questions
-remain local and do not require cloud consent. No background inference is
+`cloud_consent` defaults to `false`. When set to `true`, every
+camera-based `/ask` request attempts Gemini **first** (when that provider is
+configured); if cloud inference fails, local YOLO/OCR is attempted. When
+`cloud_consent` is `false`, no image is sent to Gemini and the local
+intent router chooses a supported capability. No background inference is
 started merely because a session is active.
 
 Successful response:
@@ -40,10 +42,30 @@ Successful response:
 ```
 
 Capabilities are `object_detection`, `ocr`, `visual_question`,
-`local_fallback`, or `unsupported`. A cloud-denied general scene question is
-handled by the existing honest local fallback; it does not fabricate a VLM
-answer. Answers include uncertainty and must not be treated as navigation or
-safety guarantees.
+`local_fallback`, or `unsupported`.
+
+### Local intent policy
+
+The local router **does not match a growing list of full spoken questions**.
+It recognizes limited *tasks*:
+
+- Read visible writing: `local_ocr`.
+- Count or check the presence of a supported named object: `local_yolo`.
+- Other camera-scene questions, regardless of wording: **grounded YOLO
+  object summary**. This is the *default*, including questions like
+  "What's happening around me?" or "What can you see in front of me now?"
+- Safety, identity, navigation, distance and clearly nonvisual
+  knowledge requests are explicitly unsupported locally. They must not be
+  answered by inventing details from YOLO bounding boxes.
+
+A general scene reply only lists detected objects; it is **not** a visual
+language model interpretation and cannot establish actions, safety, identity,
+precise distance or navigation. The `uncertainty` field describes the evidence
+available, and `cloud_used` is accurate for each request.
+
+The app should persist the user's cloud consent choice in Settings (default
+OFF) and pass it for every typed, manual-voice or hands-free question; this
+frontend integration is Mario's responsibility.
 
 Common errors:
 

@@ -42,6 +42,7 @@ class DashboardAccessRequest:
     expires_at: datetime
     status: State = "pending"
     link_id: str | None = None
+    approved_at: datetime | None = None
 
 
 class DashboardAccessService:
@@ -64,6 +65,23 @@ class DashboardAccessService:
     def _cleanup_locked(self, now: datetime) -> None:
         for req in self._requests.values():
             if req.status == "pending" and now >= req.expires_at:
+                req.status = "expired"
+            if (
+                req.status == "approved" and req.approved_at is not None
+                and now >= req.approved_at + timedelta(minutes=2)
+            ):
+                # An abandoned browser must not leave an unused active link.
+                if req.link_id is not None:
+                    owner = PairedClient(
+                        device_id=req.target_mobile_id,
+                        device_name="phone",
+                        client_type="mobile",
+                        expires_at=now,
+                    )
+                    try:
+                        dashboard_link_service.revoke(owner, req.link_id)
+                    except LinkDomainError:
+                        pass  # The user might already have revoked it.
                 req.status = "expired"
         for key, req in list(self._requests.items()):
             if req.status != "pending" and now - req.created_at >= HISTORY_TTL:
@@ -143,6 +161,7 @@ class DashboardAccessService:
             req = self._target_pending_locked(mobile, request_id)
             link = dashboard_link_service.approve_without_code(mobile, req.dashboard)
             req.link_id = link.link_id
+            req.approved_at = self._now()
             req.status = "approved"
             return link
 

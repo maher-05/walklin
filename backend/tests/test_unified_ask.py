@@ -200,6 +200,10 @@ def test_unconsented_text_in_scene_uses_ocr_even_with_scene_phrase(monkeypatch) 
         ("Is there anything visible here?", "objects"),
         ("What is the weather?", "unsupported"),
         ("Who is that person?", "unsupported"),
+        ("What color is that car?", "unsupported"),
+        ("What is that person doing?", "unsupported"),
+        ("What should I do next?", "unsupported"),
+        ("What time is it?", "unsupported"),
         ("Is it safe to cross the road?", "unsupported"),
     ],
 )
@@ -285,6 +289,10 @@ def test_cloud_off_local_visual_fallback_uses_yolo_for_spoken_scene(monkeypatch,
     "Is it safe to cross the street?",
     "Who is that person?",
     "What's the weather today?",
+    "What color is that car?",
+    "What is that person doing?",
+    "What should I do next?",
+    "What time is it?",
 ])
 def test_sensitive_tasks_do_not_default_to_object_summary(question: str) -> None:
     from app.api.questions import _intent

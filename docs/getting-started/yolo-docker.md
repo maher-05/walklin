@@ -11,7 +11,7 @@ The normal hybrid launcher now uses:
 | **YOLO26n** | **Docker, CPU-only** | **127.0.0.1:8091** |
 | Faster-Whisper | Docker | 127.0.0.1:8092 |
 | Application Backend / WebRTC camera | Windows Python | 0.0.0.0:8000 |
-| Expo Metro | Windows Node | 8081 |
+| Expo Metro (optional, dev client only) | Windows Node | 8081 |
 
 Only the backend's existing detection engine call changes location; its
 `WALKLIN_DETECTION_ENGINE_URL=http://127.0.0.1:8091/v1/detect`, JSON contract,
@@ -42,14 +42,40 @@ Test-Path .\ai_engine\models\yolo26n.pt
 # Build the container once. The PyTorch CPU dependencies can be large.
 docker compose -f docker-compose.yml -f multimedia/docker-compose.yml --env-file docker/.env.docker build yolo
 
-# Normal hybrid launch (Docker YOLO is now the default).
+# Standalone Samsung APK: Docker YOLO by default, no Metro.
 .\scripts\start-hybrid.ps1 -Mode Start
+
+# Only when testing with an Expo development client:
+# .\scripts\start-hybrid.ps1 -Mode Restart -WithMetro
 ```
 
 If a stale Windows YOLO process still listens on port 8091 (for example,
 after an older launcher crashed and lost its state), the launcher refuses to
 kill that untracked process. Close the old YOLO terminal after confirming
 its identity, then retry. Do not indiscriminately `taskkill` port owners.
+
+## Metro and Samsung APKs
+
+If you installed the **standalone APK**, JavaScript is bundled in the app.
+There is no need to run Expo Metro on the laptop; it no longer launches by
+default. Keep the Samsung and backend on the same Wi-Fi and configure the
+backend LAN API URL in the app's connection settings.
+
+If using a **development client build** for live JavaScript development,
+enable Metro explicitly with:
+
+```powershell
+.\scripts\start-hybrid.ps1 -Mode Restart -WithMetro
+```
+
+This still defaults to Dockerized YOLO. You can combine it with
+`-YoloRuntime Windows` if the Docker YOLO image is not ready. The `Stop`
+command cleans up Metro if it was launched previously.
+
+`-YoloRuntime Windows` is an **explicit fallback**: it deliberately
+starts the old Windows Python detection worker. To use containerized YOLO,
+run `-Mode Restart` or specify `-YoloRuntime Docker`, after building
+the Docker image.
 
 ## Verify
 

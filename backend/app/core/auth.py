@@ -181,6 +181,15 @@ class PairingService:
                 None,
             )
 
+    def list_active_mobile_clients(self) -> list[PairedClient]:
+        """Trusted-LAN connection picker; exposes names and IDs, never tokens."""
+        with self._lock:
+            now = datetime.now(timezone.utc)
+            return [
+                client for client in self._tokens.values()
+                if client.client_type == "mobile" and now < client.expires_at
+            ][:32]
+
     def issue_approved_dashboard_token(
         self, dashboard: PairedClient
     ) -> tuple[str, PairedClient]:

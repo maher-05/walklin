@@ -122,6 +122,10 @@ function Validate-Configuration([string]$DetectionRuntime, [bool]$EnableMetro) {
     if ([string]::IsNullOrWhiteSpace($env:WALKLIN_MOBILE_AUTO_ENROLL_ENABLED)) {
         $env:WALKLIN_MOBILE_AUTO_ENROLL_ENABLED = "1"
     }
+    # LAN-only code-free dashboard requests still require explicit phone approval.
+    if ([string]::IsNullOrWhiteSpace($env:WALKLIN_DASHBOARD_CODE_FREE_ENABLED)) {
+        $env:WALKLIN_DASHBOARD_CODE_FREE_ENABLED = "1"
+    }
     $env:WALKLIN_MULTIMEDIA_MODE = "real"
     if (-not $env:WALKLIN_MULTIMEDIA_EMBEDDINGS) { $env:WALKLIN_MULTIMEDIA_EMBEDDINGS = "0" }
     $env:DB_HOST = "127.0.0.1"; $env:DB_PORT = "5433"

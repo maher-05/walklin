@@ -161,7 +161,11 @@ function Wait-Http([string]$Url, [int]$TimeoutSeconds = 30) {
     $false
 }
 function Start-Window([string]$Name, [string]$Work, [string]$Command) {
-    $fullCommand = "`$Host.UI.RawUI.WindowTitle = '$Name'; `$ErrorActionPreference = 'Continue'; $Command"
+    # Keep the repo path in the PowerShell command line for ownership checks.
+    # Without it, Metro's plain "npx expo start" command cannot be safely
+    # recognized and cleaned up by Stop-TrackedServices.
+    $escapedRepoRoot = $script:RepoRoot.Replace("'", "''")
+    $fullCommand = "`$Host.UI.RawUI.WindowTitle = 'Walklin $Name - $escapedRepoRoot'; `$ErrorActionPreference = 'Continue'; $Command"
     $process = Start-Process -FilePath "powershell.exe" -WorkingDirectory $Work -ArgumentList @("-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", $fullCommand) -PassThru
     if (-not $process) { Fail "Could not start $Name." }
     [pscustomobject]@{ Name = $Name; Pid = [int]$process.Id; StartedUtc = $process.StartTime.ToUniversalTime().ToString("o") }

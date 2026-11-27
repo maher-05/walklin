@@ -127,6 +127,8 @@ function Validate-Configuration([string]$DetectionRuntime, [bool]$EnableMetro) {
     $env:DB_HOST = "127.0.0.1"; $env:DB_PORT = "5433"
     $env:WALKLIN_AI_ENGINE_URL = "http://127.0.0.1:8090/v1/ocr"
     $env:WALKLIN_DETECTION_ENGINE_URL = "http://127.0.0.1:8091/v1/detect"
+    # CPU image processing: skip OpenCV OpenCL driver initialization on Windows.
+    $env:OPENCV_OPENCL_RUNTIME = "disabled"
     $env:WALKLIN_STT_ENGINE_URL = "http://127.0.0.1:8092/v1/transcribe"
     $env:WALKLIN_BACKEND_PROXY_TARGET = "http://host.docker.internal:8000"
     $env:WALKLIN_DETECTION_MODEL_PATH = Join-Path $script:AiRoot "models\yolo26n.pt"

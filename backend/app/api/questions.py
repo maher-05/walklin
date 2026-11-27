@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 import time
 from datetime import datetime, timezone
 from typing import Annotated
@@ -22,12 +23,33 @@ from app.streaming.manager import stream_manager
 
 router = APIRouter(prefix="/sessions", tags=["Grounded questions"])
 MAX_FRAME_AGE_SECONDS = 5.0
-GENERAL_OBJECT_QUESTION = re.compile(
-    r"what (?:objects )?(?:do|can) you see"
-    r"|(?:que|quels objets) (?:vois-tu|voyez-vous|tu vois|vous voyez)"
-    r"|qu'est-ce que (?:tu vois|vous voyez)"
-    r"|quels objets est-ce que (?:tu vois|vous voyez)"
+# Common spoken camera questions from Faster-Whisper, including contractions
+# and French phrases. These request a *list of detectable objects*, not a
+# free-form VLM explanation. Local answers must remain grounded in YOLO.
+_GENERAL_OBJECT_PATTERNS = (
+    r"\bwhat (?:objects?|items?|things?) (?:can|do|could) you see\b",
+    r"\bwhat (?:can|do|could) you see\b",
+    r"\bwhat(?: is| s) (?:there |right )?(?:in front of me|around me|near me|here|in (?:this|the) room)\b",
+    r"\b(?:tell me|show me|describe|list|name|identify) (?:the |all |some )?"
+    r"(?:objects?|things?|items?|scene|surroundings|environment|room|what you (?:can )?see|what(?: is| s) (?:in front of me|around me))\b",
+    r"\b(?:can|could|would) you (?:tell me|describe|list|name) "
+    r"(?:what you (?:can )?see|what(?: is| s) (?:in front of me|around me)|the (?:scene|objects?|surroundings))\b",
+    r"\b(?:can|do) you see (?:anything|something)\b",
+    r"\b(?:que vois tu|que voyez vous|que tu vois|que vous voyez)\b",
+    r"\bqu est ce que (?:tu vois|vous voyez)\b",
+    r"\bqu est ce qu il y a (?:devant moi|autour de moi|ici)\b",
+    r"\b(?:decris|decrivez|decrire|dis moi|dites moi) "
+    r"(?:ce que (?:tu vois|vous voyez)|la scene|les objets|mon environnement|autour de moi|devant moi)\b",
+    r"\b(?:quels objets|quelles choses|des objets)\b",
 )
+_GENERAL_OBJECT_QUESTION = tuple(re.compile(pattern) for pattern in _GENERAL_OBJECT_PATTERNS)
+
+
+def _normalize_question(question: str) -> str:
+    """Normalize Whisper punctuation, contractions and French accents."""
+    plain = unicodedata.normalize("NFKD", question.casefold().replace("’", "'"))
+    plain = "".join(char for char in plain if not unicodedata.combining(char))
+    return " ".join(re.sub(r"[^\w\s]", " ", plain).split())
 
 
 class QuestionRequest(BaseModel):
@@ -48,19 +70,21 @@ class QuestionResponse(BaseModel):
 
 
 def _intent(question: str) -> str:
-    text = " ".join(question.casefold().replace("’", "'").split())
-    if GENERAL_OBJECT_QUESTION.fullmatch(text.rstrip(" ?.!")):
-        return "objects"
-    if any(term in text for term in ("text", "read", "texte", "lire")):
+    text = _normalize_question(question)
+    # OCR wins even when the question also mentions the scene or surroundings.
+    if re.search(r"\b(?:text|read|reading|words|written|texte|lire|lis|lisez|ecrit|ecriture)\b", text):
         return "text"
-    if any(term in text for term in ("how many", "combien")):
+    if re.search(r"\b(?:how many|combien)\b", text):
         return "count"
-    if any(term in text for term in ("what objects", "what do you see", "describe", "objets")):
+    if any(pattern.search(text) for pattern in _GENERAL_OBJECT_QUESTION):
         return "objects"
-    if any(term in text for term in ("is there", "do you see", "can you see", "y a-t-il", "vois-tu")):
+    if re.search(r"\b(?:what objects|describe|decri\w*|objets)\b", text):
+        return "objects"
+    if re.search(
+        r"\b(?:is there|are there|do you see|can you see|y a t il|vois tu|voyez vous)\b",
+        text,
+    ):
         return "presence"
-    if any(term in text for term in ("what objects", "describe", "décri", "objets")):
-        return "objects"
     return "unsupported"
 
 

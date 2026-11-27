@@ -188,6 +188,44 @@ class DashboardLinkService:
             self._consume_request_locked(request, "approved")
             return link
 
+    def approve_without_code(
+        self, mobile: PairedClient, dashboard: PairedClient
+    ) -> DashboardLink:
+        """Grant camera access only after the owning phone explicitly approves.
+
+        Called only by the code-free dashboard request service, *not* by an
+        anonymous HTTP route. All viewer authorization and revocation remain
+        enforced by the existing link indexes.
+        """
+        self._require_role(mobile, "mobile")
+        self._require_role(dashboard, "dashboard")
+        with self._lock:
+            now = self._now()
+            pair = (mobile.device_id, dashboard.device_id)
+            if pair in self._link_by_pair:
+                raise LinkDomainError(
+                    "active_link_exists", "Dashboard already approved.", 409
+                )
+            if len(self._links) >= MAX_LINKS:
+                raise LinkDomainError(
+                    "link_capacity_reached",
+                    "Link capacity reached. Revoke an unused link first.",
+                    503,
+                )
+            link = DashboardLink(
+                link_id=f"link_{secrets.token_urlsafe(18)}",
+                mobile_device_id=mobile.device_id,
+                mobile_name=mobile.device_name,
+                dashboard_device_id=dashboard.device_id,
+                dashboard_name=dashboard.device_name,
+                approved_at=now,
+            )
+            self._links[link.link_id] = link
+            self._link_by_pair[pair] = link.link_id
+            self._mobile_links[mobile.device_id].add(link.link_id)
+            self._dashboard_links[dashboard.device_id].add(link.link_id)
+            return link
+
     def list_for_mobile(self, mobile: PairedClient) -> list[DashboardLink]:
         self._require_role(mobile, "mobile")
         return self._list_links(mobile.device_id, self._mobile_links)

@@ -4,7 +4,8 @@ param(
     [string]$Mode = "Start",
     [string]$LanIp,
     [ValidateSet("Docker", "Windows")]
-    [string]$YoloRuntime = "Docker"
+    [string]$YoloRuntime = "Docker",
+    [switch]$WithMetro
 )
 
 $ErrorActionPreference = "Stop"
@@ -107,7 +108,7 @@ function Import-LocalEnv([string]$Path) {
         }
     }
 }
-function Validate-Configuration([string]$DetectionRuntime) {
+function Validate-Configuration([string]$DetectionRuntime, [bool]$EnableMetro) {
     Import-LocalEnv $script:DockerEnvFile
     if ($env:DB_NAME -ne "walklin") { Fail "docker/.env.docker must set DB_NAME=walklin." }
     if (-not $env:DB_PASSWORD) { Fail "docker/.env.docker is missing DB_PASSWORD." }
@@ -134,7 +135,9 @@ function Validate-Configuration([string]$DetectionRuntime) {
     if ($DetectionRuntime -eq "Windows") {
         Require-File (Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe") "Windows YOLO Python interpreter"
     }
-    Require-File (Join-Path $script:MobileRoot "package.json") "Mobile package manifest"
+    if ($EnableMetro) {
+        Require-File (Join-Path $script:MobileRoot "package.json") "Mobile package manifest"
+    }
 }
 function Invoke-Compose([string[]]$Arguments) {
     if (-not (Get-Command docker.exe -ErrorAction SilentlyContinue)) { Fail "Docker is required for hybrid startup." }
@@ -212,7 +215,7 @@ try {
     if ($Mode -eq "Status") { Show-Status; exit 0 }
     if ($Mode -eq "Stop") { Stop-TrackedServices; Show-Status; exit 0 }
     if ($Mode -eq "Restart") { Stop-TrackedServices }
-    Validate-Configuration $YoloRuntime
+    Validate-Configuration $YoloRuntime $WithMetro.IsPresent
     $lanAddress = Resolve-LanIp $LanIp
     $dockerYolo = Test-DockerYoloRunning
     $yoloListeners = @(Get-ListeningPids 8091)
@@ -223,7 +226,12 @@ try {
     } elseif ($dockerYolo) {
         Fail "Docker YOLO is running. Use -Mode Restart -YoloRuntime Windows to switch runtimes safely."
     }
-    $runtimeServices = @($script:Services | Where-Object { $_.Name -ne "YOLO" -or $YoloRuntime -eq "Windows" })
+    # Only start Expo Metro for a development client. Installed standalone APKs
+    # contain their JavaScript bundle and do not need Metro.
+    $runtimeServices = @($script:Services | Where-Object {
+        ($_.Name -ne "YOLO" -or $YoloRuntime -eq "Windows") -and
+        ($_.Name -ne "Metro" -or $WithMetro.IsPresent)
+    })
     foreach ($service in $runtimeServices) {
         $existing = @(Get-ListeningPids $service.Port)
         $unknown = @($existing | Where-Object { -not (Test-OwnedProcess $_) })
@@ -270,7 +278,11 @@ try {
     if (-not (Wait-Http "http://127.0.0.1:8000/api/v1/health" 45)) { Fail "Windows FastAPI did not become ready." }
     Show-Status $lanAddress
     Write-Host "Hybrid services ready. Samsung API: http://${lanAddress}:8000/api/v1"
-    Write-Host "Expo Metro is using the LAN API URL and the existing native development client."
+    if ($WithMetro.IsPresent) {
+        Write-Host "Expo Metro is running for the native development client on port 8081."
+    } else {
+        Write-Host "Expo Metro not started (standalone APK mode). Use -WithMetro for the Expo development client."
+    }
 } catch {
     $failureMessage = $_.Exception.Message
     if ($started.Count -gt 0) {

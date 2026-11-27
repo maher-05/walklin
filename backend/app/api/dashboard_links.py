@@ -106,6 +106,7 @@ def dashboard_link_item(link: DashboardLink) -> LinkItem:
 
 @router.post(
     "/dashboard/link-requests",
+    deprecated=True,  # Legacy eight-digit linking for previous frontend builds.
     response_model=LinkRequestCreated,
     status_code=status.HTTP_201_CREATED,
     responses={403: {"model": ErrorDetail}, 429: {"model": ErrorDetail}},

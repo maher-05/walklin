@@ -19,7 +19,8 @@ from app.api.visual_questions import VisualQuestionRequest, visual_question
 from app.core.auth import PairedClient, get_current_client
 
 router = APIRouter(prefix="/sessions", tags=["Unified assistant"])
-logger = logging.getLogger("walklin.assistant")
+# Uvicorn config already enables this logger at INFO in the hybrid console.
+logger = logging.getLogger("uvicorn.error")
 
 
 class AskRequest(BaseModel):

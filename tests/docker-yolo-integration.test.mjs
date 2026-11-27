@@ -41,6 +41,19 @@ test('Hybrid launcher defaults to Docker YOLO, stops it, and supports explicit W
   assert.doesNotMatch(script, /\$pid\s*=/i, 'PowerShell read-only PID must not be assigned');
 });
 
+test('Hybrid standalone mode leaves Metro off, but -WithMetro enables Expo development', () => {
+  const script = source('scripts/start-hybrid.ps1');
+  assert.match(script, /\[switch\]\$WithMetro/);
+  assert.match(script, /\$WithMetro\.IsPresent/);
+  assert.match(script, /\$_.Name -ne "Metro" -or \$WithMetro\.IsPresent/);
+  assert.match(script, /Expo Metro not started \(standalone APK mode\)/);
+  assert.match(script, /npx\.cmd expo start --dev-client --port 8081/);
+  // Stopping the hybrid stack must also clean up Metro if it was started
+  // under the optional development mode.
+  assert.match(script, /function Stop-TrackedServices/);
+  assert.match(script, /taskkill\.exe \/PID \$trackedProcessId \/T \/F/);
+});
+
 test('Backend keeps the same authenticated YOLO request path after containerization', () => {
   const client = source('backend/app/ai_engine/client.py');
   const script = source('scripts/start-hybrid.ps1');

@@ -162,6 +162,13 @@ def test_unconsented_text_in_scene_uses_ocr_even_with_scene_phrase(monkeypatch) 
     ("transcript", "expected_intent"),
     [
         ("What can you see?", "objects"),
+        ("What can you see in front of me now?", "objects"),
+        ("What do you see in front of me right now?", "objects"),
+        ("What are you seeing right now?", "objects"),
+        ("What can I see in front of me?", "objects"),
+        ("What you can see in front of me now?", "objects"),
+        ("Can you see what's in front of me now?", "objects"),
+        ("Could you tell me what is in front of me?", "objects"),
         ("What do you see around me?", "objects"),
         ("Tell me what you can see.", "objects"),
         ("Can you tell me what you see?", "objects"),
@@ -198,6 +205,9 @@ def test_spoken_intent_classification(transcript: str, expected_intent: str) -> 
     "transcript",
     [
         "What can you see?",
+        "What can you see in front of me now?",
+        "What are you seeing right now?",
+        "Can you see what's in front of me now?",
         "Tell me what you can see.",
         "What's in front of me?",
         "Describe my surroundings.",
@@ -223,7 +233,12 @@ def test_spoken_object_question_reaches_yolo_without_gemini(
     assert response.cloud_used is False
 
 
-def test_cloud_off_local_visual_fallback_uses_yolo_for_spoken_scene(monkeypatch) -> None:
+@pytest.mark.parametrize("transcript", [
+    "What can you see around me?",
+    "What can you see in front of me now?",
+    "Can you see what's in front of me now?",
+])
+def test_cloud_off_local_visual_fallback_uses_yolo_for_spoken_scene(monkeypatch, transcript: str) -> None:
     """The visual-question endpoint also shares the corrected intent classifier."""
     from app.api import visual_questions
 
@@ -238,7 +253,7 @@ def test_cloud_off_local_visual_fallback_uses_yolo_for_spoken_scene(monkeypatch)
     answer = asyncio.run(
         visual_questions._local_fallback(
             image=__import__("numpy").zeros((8, 8, 3), dtype="uint8"),
-            question="What can you see around me?",
+            question=transcript,
             language="en",
         )
     )

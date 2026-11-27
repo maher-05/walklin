@@ -37,7 +37,9 @@ _UNSUPPORTED_TASK = re.compile(
     r"securite|dangereux|dangereuse|danger|traverser|"
     r"itineraire|distance|qui est|quel age|"
     r"weather|forecast|temperature|joke|capital|president|"
-    r"news|actualites|meteo|blague)\b"
+    r"news|actualites|meteo|blague|what time|quelle heure|"
+    r"color|colour|couleur|doing|activity|action|behavior|behaviour|"
+    r"should|ought|advice|conseil)\b"
 )
 _TEXT_TASK = re.compile(
     r"\b(?:text|read|reading|written|words|letter|letters|"

@@ -50,6 +50,8 @@ test('Hybrid standalone mode leaves Metro off, but -WithMetro enables Expo devel
   assert.match(script, /npx\.cmd expo start --dev-client --port 8081/);
   // Stopping the hybrid stack must also clean up Metro if it was started
   // under the optional development mode.
+  assert.match(script, /\$escapedRepoRoot = \$script:RepoRoot\.Replace/);
+  assert.match(script, /Walklin \$Name - \$escapedRepoRoot/);
   assert.match(script, /function Stop-TrackedServices/);
   assert.match(script, /taskkill\.exe \/PID \$trackedProcessId \/T \/F/);
 });

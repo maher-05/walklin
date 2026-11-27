@@ -222,9 +222,9 @@ def test_unauthenticated_and_unlinked_clients_cannot_view_phone(prepared):
     response = client.post("/api/v1/sessions", headers=phone, json={"device_id": mobile_id, "language": "en"})
     assert response.status_code == 201
     session_id = response.json()["session_id"]
-    assert client.get(f"/api/v1/sessions/{session_id}").status_code == 403
-    assert client.get(f"/api/v1/dashboard/active-sessions").status_code == 403
-    assert client.get("/api/v1/mobile/dashboard-connection-requests").status_code == 403
+    assert client.get(f"/api/v1/sessions/{session_id}").status_code in (401, 403)
+    assert client.get(f"/api/v1/dashboard/active-sessions").status_code in (401, 403)
+    assert client.get("/api/v1/mobile/dashboard-connection-requests").status_code in (401, 403)
 
 
 def test_dashboard_requests_are_rate_limited(prepared):

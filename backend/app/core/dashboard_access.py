@@ -36,6 +36,7 @@ class DashboardAccessRequest:
     request_id: str
     secret_hash: bytes
     target_mobile_id: str
+    requester_peer: str
     dashboard: PairedClient
     created_at: datetime
     expires_at: datetime
@@ -65,9 +66,7 @@ class DashboardAccessService:
             if req.status == "pending" and now >= req.expires_at:
                 req.status = "expired"
         for key, req in list(self._requests.items()):
-            if req.status != "pending" and req.status != "approved" and now - req.created_at >= HISTORY_TTL:
-                self._requests.pop(key, None)
-            elif req.status == "approved" and now - req.created_at >= HISTORY_TTL:
+            if req.status != "pending" and now - req.created_at >= HISTORY_TTL:
                 self._requests.pop(key, None)
         for peer, events in list(self._by_peer.items()):
             while events and now - events[0] >= WINDOW:
@@ -104,6 +103,7 @@ class DashboardAccessService:
                 request_id=f"dar_{secrets.token_urlsafe(18)}",
                 secret_hash=hashlib.sha256(secret.encode()).digest(),
                 target_mobile_id=mobile.device_id,
+                requester_peer=peer,
                 dashboard=PairedClient(
                     device_id=f"dash_{uuid4().hex}",
                     device_name=dashboard_name,
@@ -151,22 +151,22 @@ class DashboardAccessService:
             req = self._target_pending_locked(mobile, request_id)
             req.status = "rejected"
 
-    def _owned_locked(self, request_id: str, claim_secret: str) -> DashboardAccessRequest:
+    def _owned_locked(self, request_id: str, claim_secret: str, peer: str) -> DashboardAccessRequest:
         self._cleanup_locked(self._now())
         req = self._requests.get(request_id)
         if req is None:
             raise LinkDomainError("request_not_found", "Request not found or expired.", 404)
-        if not secrets.compare_digest(
+        if req.requester_peer != peer or not secrets.compare_digest(
             req.secret_hash, hashlib.sha256(claim_secret.encode()).digest()
         ):
             raise LinkDomainError("request_forbidden", "Invalid request credential.", 403)
         return req
 
     def claim(
-        self, request_id: str, claim_secret: str
+        self, request_id: str, claim_secret: str, peer: str
     ) -> tuple[State, str | None, PairedClient | None, str | None]:
         with self._lock:
-            req = self._owned_locked(request_id, claim_secret)
+            req = self._owned_locked(request_id, claim_secret, peer)
             if req.status != "approved":
                 if req.status == "claimed":
                     raise LinkDomainError("request_already_claimed", "Request already claimed.", 409)
@@ -180,9 +180,9 @@ class DashboardAccessService:
             req.status = "claimed"
             return "approved", token, issued, req.link_id
 
-    def cancel(self, request_id: str, claim_secret: str) -> None:
+    def cancel(self, request_id: str, claim_secret: str, peer: str) -> None:
         with self._lock:
-            req = self._owned_locked(request_id, claim_secret)
+            req = self._owned_locked(request_id, claim_secret, peer)
             if req.status != "pending":
                 raise LinkDomainError("request_not_pending", "Request is no longer pending.", 409)
             req.status = "cancelled"

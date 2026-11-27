@@ -48,8 +48,9 @@ _GROUNDED_INTENTS = {"objects", "presence", "count", "text"}
 def _route(question: str, cloud_consent: bool = False) -> str:
     """Explicit opt-in makes Gemini first for *every* current-frame question.
 
-    With cloud disabled, supported questions use the local YOLO/OCR path.
-    Other questions still reach the local-only honest visual fallback.
+    With cloud disabled, task-based routing uses OCR for reading, YOLO
+    for object/count/presence and any otherwise-unclassified scene question.
+    Explicitly unsupported categories still use the honest local refusal.
     """
     if cloud_consent:
         return "visual"

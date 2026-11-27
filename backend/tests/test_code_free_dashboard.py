@@ -177,6 +177,33 @@ def test_expired_request_is_not_approvable(prepared, monkeypatch):
     assert claim.json()["status"] == "expired"
 
 
+def test_abandoned_approved_request_expires_and_removes_unused_link(prepared, monkeypatch):
+    client, enroll = prepared
+    phone, mobile_id = enroll("Samsung")
+    created = request_connection(client, mobile_id).json()
+    approval = client.post(
+        f"/api/v1/mobile/dashboard-connection-requests/{created['request_id']}/approve",
+        headers=phone,
+    )
+    assert approval.status_code == 201
+    link_id = approval.json()["link_id"]
+    assert client.get(
+        "/api/v1/mobile/dashboard-links", headers=phone
+    ).json()["links"][0]["link_id"] == link_id
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(dashboard_access_service, "_now", lambda: now + timedelta(minutes=3))
+    claimed = client.post(
+        f"/api/v1/dashboard/connection-requests/{created['request_id']}/claim",
+        json={"claim_secret": created["claim_secret"]},
+    )
+    assert claimed.status_code == 200
+    assert claimed.json()["status"] == "expired"
+    assert claimed.json()["credentials"] is None
+    assert client.get(
+        "/api/v1/mobile/dashboard-links", headers=phone
+    ).json()["links"] == []
+
+
 def test_browser_can_cancel_pending_request(prepared):
     client, enroll = prepared
     phone, device_id = enroll("Samsung")

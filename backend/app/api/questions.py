@@ -41,10 +41,18 @@ _UNSUPPORTED_TASK = re.compile(
     r"color|colour|couleur|doing|activity|action|behavior|behaviour|"
     r"should|ought|advice|conseil)\b"
 )
+# A request to use "your own words" is NOT a request to read writing
+# from the camera. Only route "words"/"mots" to OCR in a text-on-surface
+# context; keep the other explicit reading indicators unchanged.
 _TEXT_TASK = re.compile(
-    r"\b(?:text|read|reading|written|words|letter|letters|"
-    r"texte|lire|lis|lisez|ecrit|ecriture|mots|panneau|"
-    r"sign says|says on|written on)\b"
+    r"\b(?:text|read|reading|written|letter|letters|"
+    r"texte|lire|lis|lisez|ecrit|ecriture|panneau|"
+    r"sign says|says on|written on|"
+    r"words? (?:on|in|from|under|above|printed|displayed|written)|"
+    r"words? (?:are|is) (?:written|printed|on|in|shown)|"
+    r"(?:printed|visible|displayed) words?|"
+    r"mots? (?:sur|dans|ecrits?|affiches?|imprimes?)|"
+    r"(?:quels|quel) mots?)\b"
 )
 _COUNT_TASK = re.compile(r"\b(?:how many|combien)\b")
 _PRESENCE_TASK = re.compile(

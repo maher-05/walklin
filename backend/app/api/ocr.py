@@ -18,6 +18,7 @@ from app.ai_engine.client import (
 from app.api.sessions import SessionStatus, lookup_session
 from app.core.auth import PairedClient, get_current_client
 from app.streaming.manager import stream_manager
+from app.multimedia.runtime import multimedia_runtime
 
 router = APIRouter(prefix="/sessions", tags=["OCR"])
 logger = logging.getLogger(__name__)
@@ -94,4 +95,8 @@ async def run_ocr(session_id: str, client: Annotated[PairedClient, Depends(get_c
     if lookup_session(session_id).status != SessionStatus.ACTIVE:
         raise HTTPException(409, "Session ended while OCR was processing")
     text = str(result.get("text", ""))
+    if text.strip():
+        multimedia_runtime.schedule_ocr_persistence(
+            session_id, sample.captured_at, text
+        )
     return OCRResponse(request_id=str(uuid4()), session_id=session_id, source_frame_captured_at=sample.captured_at, text=text, language=str(result.get("language", session.language)), processing_ms=round((time.perf_counter()-started)*1000,2), status="text_found" if text.strip() else "no_text")

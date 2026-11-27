@@ -86,7 +86,8 @@ export async function requestAi(sessionId: string, token: string, action: AiActi
       question: action.question.trim(),
       ...(action.kind === 'visual-questions' ? { cloud_consent: action.cloudConsent } : {}),
     });
-    if (action.kind === 'visual-questions') timeout = 50000;
+    // The backend can spend 45 seconds on Gemini, then 20 on local inference.
+    if (action.kind === 'visual-questions') timeout = 70000;
   }
   if (action.kind === 'transcribe') {
     body = transcriptionBody(action.uri);

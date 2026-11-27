@@ -12,15 +12,34 @@ function loadMobile(name, imports = {}, globals = {}) {
   const source = readFileSync(new URL(`../mobile/src/${name}`, import.meta.url), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const exports = {};
+  const wakeGuard = { releaseWakeAudio: async () => true };
+  imports = { './wakeAudioGuard': wakeGuard, '../services/wakeAudioGuard': wakeGuard, ...imports };
+  const resolvedImports = { ...imports };
+  if (name === 'services/walklinApi.ts') {
+    const lifetime = new AbortController();
+    resolvedImports['expo/fetch'] = { fetch: globals.fetch };
+    resolvedImports['./apiConfig'] = {
+      resolveApiBaseUrl: mobileUrl,
+      backendConnection: {
+        getUrl: () => mobileUrl((globals.process ?? { env: { EXPO_PUBLIC_API_BASE_URL: 'http://192.168.1.25/api/v1' } }).env.EXPO_PUBLIC_API_BASE_URL),
+        beginRequest: () => ({ signal: lifetime.signal, finish() {} }),
+        getSignal: () => lifetime.signal,
+        authorize: () => true,
+      },
+    };
+  }
+  if (!('expo-file-system' in resolvedImports)) {
+    resolvedImports['expo-file-system'] = { File: class { constructor(uri) { this.uri = uri; this.name = uri.split('/').at(-1); this.exists = true; this.size = 1; } } };
+  }
   vm.runInNewContext(code, { exports, require: key => {
-    if (!(key in imports)) throw new Error(`Unexpected test import: ${key}`);
-    return imports[key];
+    if (!(key in resolvedImports)) throw new Error(`Unexpected test import: ${key}`);
+    return resolvedImports[key];
   }, console, setTimeout, clearTimeout, setInterval, clearInterval, AbortController, URL, process: { env: { EXPO_PUBLIC_API_BASE_URL: 'http://backend.test/api/v1' } }, ...globals });
   return exports;
 }
 
 test('client URLs reject credentials and missing API prefix; mobile requires explicit configuration', () => {
-  assert.equal(mobileUrl(' http://backend.test:8000/api/v1/ '), 'http://backend.test:8000/api/v1');
+  assert.equal(mobileUrl(' http://192.168.1.25:8000/api/v1/ '), 'http://192.168.1.25:8000/api/v1');
   assert.equal(webUrl(), '/api/v1');
   assert.equal(webUrl('https://backend.test/api/v1/'), 'https://backend.test/api/v1');
   for (const value of ['ftp://host/api/v1', 'https://user:secret@host/api/v1', 'http://host', 'http://host/api/v1?token=secret']) {
@@ -55,6 +74,45 @@ test('mobile API never exposes a validation response containing credentials', as
     fetch: async () => ({ ok: false, status: 422, text: async () => '{"detail":"private-test-value"}' }),
   });
   await assert.rejects(api.pairMobile('123456'), error => error.status === 422 && !error.message.includes('private-test-value'));
+});
+
+test('mobile AI client uploads native audio as multipart and forwards per-request visual consent', async () => {
+  const calls = [];
+  class FileDouble {
+    constructor(uri) { this.uri = uri; this.name = uri.split('/').at(-1); this.exists = !uri.includes('missing'); this.size = uri.includes('empty') ? 0 : 42; this.type = 'audio/mp4'; }
+  }
+  class FormDataDouble {
+    entries = [];
+    append(name, value, filename) { this.entries.push([name, value, filename]); }
+  }
+  const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl }, 'expo-file-system': { File: FileDouble } }, {
+    FormData: FormDataDouble,
+    fetch: async (url, options) => {
+      calls.push({ url, options });
+      const requestBody = typeof options.body === 'string' ? JSON.parse(options.body) : null;
+      const body = url.includes('/transcribe')
+        ? { request_id: 'r', session_id: 's', text: 'bonjour', language: 'fr', model: 'whisper', processing_ms: 10, status: 'completed' }
+        : { request_id: 'r', session_id: 's', source_frame_captured_at: new Date().toISOString(), answer: 'A real answer', language: 'fr', provider: requestBody?.cloud_consent ? 'gemini' : 'local_yolo', model: 'model', processing_ms: 10, limitation: null, cloud_used: requestBody?.cloud_consent === true };
+      return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+    },
+  });
+  const localResult = await api.askVisualQuestion('s', 'token', 'Question', false);
+  assert.equal(localResult.cloud_used, false);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { question: 'Question', cloud_consent: false });
+  const transcription = await api.transcribeAudio('s', 'token', 'file:///recording.m4a');
+  assert.equal(transcription.language, 'fr');
+  assert.equal(calls[1].options.headers.Authorization, 'Bearer token');
+  assert.equal(calls[1].options.headers['Content-Type'], undefined);
+  const upload = calls[1].options.body.entries[0][1];
+  assert.ok(upload instanceof FileDouble);
+  assert.equal(calls[1].options.body.entries[0][2], 'walklin-recording.m4a');
+  await assert.rejects(api.transcribeAudio('s', 'token', 'file:///missing.m4a'), /missing or empty/);
+  await api.transcribeAudio('s', 'token', 'file:///recording.webm');
+  assert.equal(calls[2].options.body.entries[0][2], 'walklin-recording.webm');
+  await assert.rejects(api.transcribeAudio('s', 'token', 'file:///empty.ogg'), /missing or empty/);
+  const answer = await api.askVisualQuestion('s', 'token', 'Question', true);
+  assert.equal(answer.provider, 'gemini');
+  assert.deepEqual(JSON.parse(calls[3].options.body), { question: 'Question', cloud_consent: true });
 });
 
 test('pairing exchange recognizes only allowlisted rejection details without sending a bearer token', async () => {
@@ -105,7 +163,7 @@ test('mobile AI submits owner-authenticated OCR, objects and both question contr
   assert.equal((await send({ kind: 'questions', question: '  Décris les objets. ' })).language, 'fr');
   assert.equal((await send({ kind: 'visual-questions', question: 'Que vois-tu ?', cloudConsent: true })).cloudUsed, true);
   assert.deepEqual(calls.map(call => call.url), ['ocr', 'objects', 'questions', 'visual-questions']
-    .map(path => `http://backend.test/api/v1/sessions/session%2Fone/${path}`));
+    .map(path => `http://192.168.1.25/api/v1/sessions/session%2Fone/${path}`));
   assert.ok(calls.every(call => call.method === 'POST' && call.headers.Authorization === 'Bearer owner'));
   assert.equal(calls[0].body, undefined);
   assert.deepEqual(JSON.parse(calls[2].body), { question: 'Décris les objets.' });
@@ -146,7 +204,7 @@ test('mobile transcription serializes M4A with the Expo SDK 58 multipart encoder
   const send = uri => client.requestAi('s', 'owner', { kind: 'transcribe', uri }, new AbortController().signal);
   assert.equal((await send('file:///local/test.m4a')).text, '');
   const [call] = calls;
-  assert.equal(call.url, 'http://backend.test/api/v1/sessions/s/transcribe');
+  assert.equal(call.url, 'http://192.168.1.25/api/v1/sessions/s/transcribe');
   assert.equal(call.options.method, 'POST');
   assert.equal(call.options.headers.Authorization, 'Bearer owner');
   assert.equal(call.options.headers['Content-Type'], undefined);
@@ -187,7 +245,7 @@ test('mobile AI distinguishes timeout from user cancellation and allows a fresh 
   const controller = new AbortController();
   const send = signal => client.requestAi('s', 'owner', { kind: 'visual-questions', question: 'Describe.', cloudConsent: false }, signal);
   const first = send(controller.signal);
-  assert.equal(delay, 50000);
+  assert.equal(delay, 70000);
   controller.abort();
   await assert.rejects(first, client.RequestCancelledError);
   const second = send(new AbortController().signal);
@@ -297,6 +355,28 @@ test('TTS selects available French voices and cancellation prevents queued speec
   await pending; assert.equal(utterances.length, 1);
 });
 
+test('existing TTS waits for wake microphone release before starting native playback', async () => {
+  const release = Promise.withResolvers();
+  const spoken = [];
+  const speech = loadMobile('services/speechService.ts', {
+    './wakeAudioGuard': { releaseWakeAudio: () => release.promise },
+    'expo-speech': {
+      stop: async () => {},
+      getAvailableVoicesAsync: async () => [{ language: 'en-US', identifier: 'en' }],
+      speak: (_, options) => spoken.push(options),
+    },
+  });
+  const pending = speech.speak('Test answer');
+  assert.equal(speech.isSpeechActive(), true);
+  assert.deepEqual(spoken, []);
+  release.resolve(true);
+  await pending;
+  assert.equal(spoken.length, 1);
+  assert.equal(speech.isSpeechActive(), true);
+  spoken[0].onDone();
+  assert.equal(speech.isSpeechActive(), false);
+});
+
 test('transient OCR speech does not leave recognized text in local replay', async () => {
   const utterances = [];
   const speech = loadMobile('services/speechService.ts', { 'expo-speech': {
@@ -349,10 +429,43 @@ function mobileScreen(overrides = {}) {
     '../services/webrtcService': { captureCamera: overrides.capture ?? (async () => stream), createPublisherConnection: overrides.createPeer ?? (async () => peer), negotiatePublisher: async () => {} },
   }, { console: { log() {}, error() {} } }).useAssistantSession;
   let current;
-  function render(language = 'English', voiceFeedbackEnabled = false) { index = 0; effects = []; current = controller(language, voiceFeedbackEnabled); for (const effect of effects) effect(); }
+  function render(language = 'English', voiceFeedbackEnabled = false) { index = 0; effects = []; current = controller(language, voiceFeedbackEnabled, overrides.backend); for (const effect of effects) effect(); }
   async function pair() { render(); await new Promise(resolve => setImmediate(resolve)); render(); current.setPairingCode('123456'); render(); await current.handlePairDevice(); render(); }
   return { calls, peer, stream, render, pair, get current() { return current; }, background: () => appListeners.forEach(listener => listener('background')), unmount: () => cleanups.forEach(cleanup => cleanup?.()) };
 }
+
+test('backend switch guard blocks pairing and camera lifecycle operations in both directions', async () => {
+  let switching = false;
+  let credentialsCleared = 0;
+  const screen = mobileScreen({ backend: {
+    isSwitching: () => switching,
+    clearAuthorization: () => { credentialsCleared++; },
+  } });
+  try {
+    await screen.pair();
+    assert.equal(screen.current.canSwitchBackend(), true);
+    switching = true;
+    screen.current.setPairingCode('654321');
+    screen.render();
+    await screen.current.handlePairDevice();
+    await screen.current.handleMainPress();
+    assert.equal(screen.calls.paired, 1);
+    assert.equal(screen.calls.created, 0);
+    switching = false;
+    const starting = screen.current.handleMainPress();
+    assert.equal(screen.current.canSwitchBackend(), false);
+    await starting;
+    screen.render();
+    assert.equal(screen.current.canSwitchBackend(), false);
+    await screen.current.handleMainPress();
+    screen.render();
+    assert.equal(screen.current.canSwitchBackend(), true);
+    screen.current.resetBackendState();
+    screen.render();
+    assert.equal(screen.current.pairedDevice, null);
+    assert.equal(credentialsCleared, 1);
+  } finally { screen.unmount(); }
+});
 
 test('mobile Start lock prevents duplicate sessions and Stop releases tracks and ends the session', async () => {
   const screen = mobileScreen(); await screen.pair();

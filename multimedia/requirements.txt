@@ -2,3 +2,8 @@
 opencv-python
 numpy
 psycopg[binary]
+open-clip-torch==4.2.2
+torch==2.15.0
+Pillow==13.0.0
+
+python-dotenv

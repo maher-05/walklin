@@ -28,6 +28,11 @@ class AIEngineBusy(Exception):
 class AIEngineFailure(Exception):
     """The reachable private engine rejected or failed the inference."""
 
+
+class AIEngineInvalidRequest(AIEngineFailure):
+    """The provider rejected the request as invalid (HTTP 400)."""
+
+
 class AIEngineAuthFailure(AIEngineFailure):
     """Provider credentials were rejected."""
 

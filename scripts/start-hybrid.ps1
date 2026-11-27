@@ -1,0 +1,232 @@
+[CmdletBinding()]
+param(
+    [ValidateSet("Start", "Restart", "Stop", "Status")]
+    [string]$Mode = "Start",
+    [string]$LanIp
+)
+
+$ErrorActionPreference = "Stop"
+$script:RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+$script:ComposeFile = Join-Path $script:RepoRoot "docker-compose.yml"
+$script:DatabaseComposeFile = Join-Path $script:RepoRoot "multimedia\docker-compose.yml"
+$script:DockerEnvFile = Join-Path $script:RepoRoot "docker\.env.docker"
+$script:BackendRoot = Join-Path $script:RepoRoot "backend"
+$script:AiRoot = Join-Path $script:RepoRoot "ai_engine"
+$script:MobileRoot = Join-Path $script:RepoRoot "mobile"
+$script:StateRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Walklin" } else { Join-Path $env:TEMP "Walklin" }
+$script:StatePath = Join-Path $script:StateRoot "hybrid-state.json"
+$script:Services = @(
+    [pscustomobject]@{ Name = "YOLO"; Port = 8091; Health = "http://127.0.0.1:8091/docs"; Work = $script:AiRoot; Python = (Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe"); App = "detection_worker:app" },
+    [pscustomobject]@{ Name = "Backend"; Port = 8000; Health = "http://127.0.0.1:8000/api/v1/health"; Work = $script:BackendRoot; Python = (Join-Path $script:BackendRoot ".venv\Scripts\python.exe"); App = "app.main:app" },
+    [pscustomobject]@{ Name = "Metro"; Port = 8081; Health = "http://127.0.0.1:8081"; Work = $script:MobileRoot; Python = $null; App = $null }
+)
+
+function Fail([string]$Message) { throw $Message }
+function Require-File([string]$Path, [string]$Description) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Fail "$Description not found: $Path" }
+}
+function Ensure-StateDirectory {
+    if (-not (Test-Path -LiteralPath $script:StateRoot -PathType Container)) {
+        New-Item -ItemType Directory -Path $script:StateRoot -Force | Out-Null
+    }
+}
+function Read-State {
+    if (-not (Test-Path -LiteralPath $script:StatePath -PathType Leaf)) { return $null }
+    try { Get-Content -LiteralPath $script:StatePath -Raw | ConvertFrom-Json }
+    catch { Write-Warning "Ignoring unreadable hybrid state; stale processes will not be stopped automatically."; return $null }
+}
+function Write-State($Entries) {
+    Ensure-StateDirectory
+    $temporaryPath = "$($script:StatePath).$PID.tmp"
+    try {
+        [pscustomobject]@{ RepoRoot = $script:RepoRoot; CreatedUtc = [DateTime]::UtcNow.ToString("o"); Services = @($Entries) } |
+            ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $temporaryPath -Encoding UTF8
+        Move-Item -LiteralPath $temporaryPath -Destination $script:StatePath -Force
+    } finally {
+        if (Test-Path -LiteralPath $temporaryPath) { Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue }
+    }
+}
+function Remove-State { if (Test-Path -LiteralPath $script:StatePath) { Remove-Item -LiteralPath $script:StatePath -Force } }
+function Get-ListeningPids([int]$Port) {
+    try { @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique) }
+    catch { @(netstat -ano -p tcp | Select-String (":$Port\s+.*LISTENING\s+(\d+)$") | ForEach-Object { [int]$_.Matches[0].Groups[1].Value } | Select-Object -Unique) }
+}
+function Get-ProcessRecord([int]$ProcessId) {
+    try { Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction Stop }
+    catch { return $null }
+}
+function Test-OwnedProcess([int]$ProcessId) {
+    $record = Get-ProcessRecord $ProcessId
+    if (-not $record) { return $false }
+    $needle = $script:RepoRoot.TrimEnd('\')
+    [string]$record.CommandLine -like "*$needle*"
+}
+function Test-StateProcess([int]$ProcessId) {
+    $state = Read-State
+    if (-not $state -or -not $state.Services) { return $false }
+    $entry = @($state.Services | Where-Object { [int]$_.Pid -eq $ProcessId }) | Select-Object -First 1
+    if (-not $entry) { return $false }
+    Test-OwnedProcess $ProcessId
+}
+function Resolve-LanIp([string]$Requested) {
+    if ($Requested) {
+        $parsed = $null
+        if (-not [Net.IPAddress]::TryParse($Requested, [ref]$parsed) -or $parsed.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or $parsed.IPAddressToString -eq "0.0.0.0") {
+            Fail "LanIp must be a valid IPv4 address."
+        }
+        return $parsed.IPAddressToString
+    }
+    $virtualPattern = '(?i)(vmware|virtualbox|vbox|wsl|hyper-v|hyperv|docker|loopback|tailscale|zerotier|parallels|wireguard)'
+    $records = @(
+        Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPv4DefaultGateway -and $_.IPv4Address } |
+            ForEach-Object {
+                $alias = [string]$_.InterfaceAlias
+                $score = if ($alias -match $virtualPattern) { 0 } elseif ($alias -match '(?i)(wi-?fi|wireless|ethernet)') { 2 } else { 1 }
+                foreach ($address in @($_.IPv4Address | ForEach-Object { $_.IPAddress })) {
+                    if ($address -and $address -notlike '127.*' -and $address -notlike '169.254.*') { [pscustomobject]@{ Address = [string]$address; Alias = $alias; Score = $score } }
+                }
+            } | Group-Object Address | ForEach-Object { $_.Group | Sort-Object Score -Descending | Select-Object -First 1 }
+    )
+    $physical = @($records | Where-Object { $_.Score -gt 0 })
+    if ($physical.Count -eq 0) { Fail "No physical LAN IPv4 address found. Pass -LanIp explicitly." }
+    $bestScore = ($physical | Measure-Object Score -Maximum).Maximum
+    $best = @($physical | Where-Object { $_.Score -eq $bestScore })
+    if ($best.Count -ne 1) { Fail "Multiple physical LAN IPv4 addresses found. Pass -LanIp explicitly." }
+    $best[0].Address
+}
+function Import-LocalEnv([string]$Path) {
+    Require-File $Path "Hybrid environment file"
+    foreach ($line in Get-Content -LiteralPath $Path) {
+        if ($line -match '^\s*([^#=][^=]*)=(.*)$') {
+            $name = $matches[1].Trim(); $value = $matches[2].Trim()
+            if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) { $value = $value.Substring(1, $value.Length - 2) }
+            Set-Item -Path "Env:$name" -Value $value
+        }
+    }
+}
+function Validate-Configuration {
+    Import-LocalEnv $script:DockerEnvFile
+    if ($env:DB_NAME -ne "walklin") { Fail "docker/.env.docker must set DB_NAME=walklin." }
+    if (-not $env:DB_PASSWORD) { Fail "docker/.env.docker is missing DB_PASSWORD." }
+    if (-not $env:WALKLIN_AI_ENGINE_TOKEN) { Fail "docker/.env.docker is missing WALKLIN_AI_ENGINE_TOKEN." }
+    if ($env:WALKLIN_DETECTION_ENGINE_TOKEN -and $env:WALKLIN_DETECTION_ENGINE_TOKEN -ne $env:WALKLIN_AI_ENGINE_TOKEN) { Fail "WALKLIN_DETECTION_ENGINE_TOKEN must match WALKLIN_AI_ENGINE_TOKEN for hybrid mode." }
+    if ($env:WALKLIN_STT_ENGINE_TOKEN -and $env:WALKLIN_STT_ENGINE_TOKEN -ne $env:WALKLIN_AI_ENGINE_TOKEN) { Fail "WALKLIN_STT_ENGINE_TOKEN must match WALKLIN_AI_ENGINE_TOKEN for hybrid mode." }
+    $env:WALKLIN_DETECTION_ENGINE_TOKEN = $env:WALKLIN_AI_ENGINE_TOKEN
+    $env:WALKLIN_STT_ENGINE_TOKEN = $env:WALKLIN_AI_ENGINE_TOKEN
+    $env:WALKLIN_MULTIMEDIA_MODE = "real"
+    $env:WALKLIN_MULTIMEDIA_EMBEDDINGS = "0"
+    $env:DB_HOST = "127.0.0.1"; $env:DB_PORT = "5433"
+    $env:WALKLIN_AI_ENGINE_URL = "http://127.0.0.1:8090/v1/ocr"
+    $env:WALKLIN_DETECTION_ENGINE_URL = "http://127.0.0.1:8091/v1/detect"
+    $env:WALKLIN_STT_ENGINE_URL = "http://127.0.0.1:8092/v1/transcribe"
+    $env:WALKLIN_BACKEND_PROXY_TARGET = "http://host.docker.internal:8000"
+    $env:WALKLIN_DETECTION_MODEL_PATH = Join-Path $script:AiRoot "models\yolo26n.pt"
+    Require-File $env:WALKLIN_DETECTION_MODEL_PATH "YOLO checkpoint"
+    Require-File (Join-Path $script:BackendRoot ".venv\Scripts\python.exe") "Backend Python interpreter"
+    Require-File (Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe") "YOLO Python interpreter"
+    Require-File (Join-Path $script:MobileRoot "package.json") "Mobile package manifest"
+}
+function Invoke-Compose([string[]]$Arguments) {
+    if (-not (Get-Command docker.exe -ErrorAction SilentlyContinue)) { Fail "Docker is required for hybrid startup." }
+    & docker compose -f $script:ComposeFile -f $script:DatabaseComposeFile --env-file $script:DockerEnvFile @Arguments
+    if ($LASTEXITCODE -ne 0) { Fail "Docker Compose failed with exit code $LASTEXITCODE." }
+}
+function Wait-Http([string]$Url, [int]$TimeoutSeconds = 30) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        try { $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 3; if ($response.StatusCode -ge 200 -and $response.StatusCode -lt 500) { return $true } } catch { }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    $false
+}
+function Start-Window([string]$Name, [string]$Work, [string]$Command) {
+    $fullCommand = "`$Host.UI.RawUI.WindowTitle = '$Name'; `$ErrorActionPreference = 'Continue'; $Command"
+    $process = Start-Process -FilePath "powershell.exe" -WorkingDirectory $Work -ArgumentList @("-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", $fullCommand) -PassThru
+    if (-not $process) { Fail "Could not start $Name." }
+    [pscustomobject]@{ Name = $Name; Pid = [int]$process.Id; StartedUtc = $process.StartTime.ToUniversalTime().ToString("o") }
+}
+function Stop-TrackedServices {
+    $state = Read-State
+    if ($state -and $state.Services) {
+        foreach ($entry in @($state.Services)) {
+            $pid = [int]$entry.Pid
+            if ((Get-Process -Id $pid -ErrorAction SilentlyContinue) -and (Test-StateProcess $pid)) {
+                & taskkill.exe /PID $pid /T /F 2>$null | Out-Null
+            }
+        }
+    }
+    Remove-State
+    if (Get-Command docker.exe -ErrorAction SilentlyContinue) {
+        try { Invoke-Compose @("stop", "ocr", "stt", "web") } catch { Write-Warning $_.Exception.Message }
+    }
+}
+function Show-Status([string]$LanAddress) {
+    Write-Host "WALKLIN HYBRID STATUS"
+    if (Get-Command docker.exe -ErrorAction SilentlyContinue) {
+        try { Invoke-Compose @("ps", "postgres", "ocr", "stt", "web") } catch { Write-Warning $_.Exception.Message }
+    }
+    foreach ($service in $script:Services) {
+        $pids = @(Get-ListeningPids $service.Port)
+        $state = if ($pids.Count -eq 0) { "STOPPED" } elseif (@($pids | Where-Object { Test-OwnedProcess $_ }).Count -eq $pids.Count) { "READY (transport)" } else { "BLOCKED/UNKNOWN" }
+        $pidText = if ($pids.Count -gt 0) { " [PID $($pids -join ',')]" } else { "" }
+        Write-Host ("{0,-8} {1,-7} {2}{3}" -f $service.Name, $service.Port, $state, $pidText)
+    }
+    if ($LanAddress) { Write-Host "Samsung API: http://${LanAddress}:8000/api/v1" }
+}
+
+$mutex = New-Object Threading.Mutex($false, "Local\WalklinHybridManager")
+if (-not $mutex.WaitOne(0)) { Fail "Another hybrid service-manager invocation is already running." }
+$started = @()
+try {
+    if ($Mode -eq "Status") { Show-Status; exit 0 }
+    if ($Mode -eq "Stop") { Stop-TrackedServices; Show-Status; exit 0 }
+    if ($Mode -eq "Restart") { Stop-TrackedServices }
+    Validate-Configuration
+    $lanAddress = Resolve-LanIp $LanIp
+    foreach ($service in $script:Services) {
+        $existing = @(Get-ListeningPids $service.Port)
+        $unknown = @($existing | Where-Object { -not (Test-OwnedProcess $_) })
+        if ($unknown.Count -gt 0) { Fail "$($service.Name) port $($service.Port) is occupied by an unknown process. No hybrid services were started." }
+    }
+    Invoke-Compose @("up", "-d", "--no-build", "postgres", "ocr", "stt", "web")
+    if (-not (Wait-Http "http://127.0.0.1:8090/docs" 45)) { Fail "Docker PaddleOCR did not become ready." }
+    if (-not (Wait-Http "http://127.0.0.1:8092/docs" 30)) { Fail "Docker Speech did not become ready." }
+    foreach ($service in $script:Services) {
+        $existing = @(Get-ListeningPids $service.Port)
+        if ($existing.Count -gt 0) {
+            if (@($existing | Where-Object { -not (Test-OwnedProcess $_) }).Count -gt 0) { Fail "$($service.Name) port $($service.Port) is occupied by an unknown process." }
+            Write-Host "$($service.Name) is already running; reusing the owned listener."
+            continue
+        }
+        if ($service.Name -eq "YOLO") {
+            $command = "& '$($service.Python)' -m uvicorn '$($service.App)' --app-dir '$($service.Work)' --host 127.0.0.1 --port $($service.Port)"
+            $entry = Start-Window $service.Name $service.Work $command
+        } elseif ($service.Name -eq "Backend") {
+            $command = "& '$($service.Python)' -m uvicorn '$($service.App)' --app-dir '$($service.Work)' --host 0.0.0.0 --port $($service.Port)"
+            $entry = Start-Window $service.Name $service.Work $command
+        } else {
+            $env:EXPO_PUBLIC_API_BASE_URL = "http://${lanAddress}:8000/api/v1"
+            $command = "Remove-Item Env:WALKLIN_AI_ENGINE_TOKEN,Env:WALKLIN_DETECTION_ENGINE_TOKEN,Env:WALKLIN_STT_ENGINE_TOKEN,Env:DB_PASSWORD,Env:GEMINI_API_KEY -ErrorAction SilentlyContinue; & npx.cmd expo start --dev-client --port 8081"
+            $entry = Start-Window $service.Name $service.Work $command
+        }
+        $entry | Add-Member -NotePropertyName Port -NotePropertyValue $service.Port
+        $started += $entry
+        Write-State $started
+    }
+    if (-not (Wait-Http "http://127.0.0.1:8091/docs" 45)) { Fail "Windows YOLO did not become ready." }
+    if (-not (Wait-Http "http://127.0.0.1:8000/api/v1/health" 45)) { Fail "Windows FastAPI did not become ready." }
+    Show-Status $lanAddress
+    Write-Host "Hybrid services ready. Samsung API: http://${lanAddress}:8000/api/v1"
+    Write-Host "Expo Metro is using the LAN API URL and the existing native development client."
+} catch {
+    Write-Error ("Hybrid startup failed: {0}" -f $_.Exception.Message)
+    if ($started.Count -gt 0) {
+        foreach ($entry in $started) {
+            $pid = [int]$entry.Pid
+            if ((Get-Process -Id $pid -ErrorAction SilentlyContinue) -and (Test-StateProcess $pid)) { & taskkill.exe /PID $pid /T /F 2>$null | Out-Null }
+        }
+    }
+    Remove-State
+    exit 1
+} finally { $mutex.ReleaseMutex(); $mutex.Dispose() }

@@ -1,5 +1,10 @@
 # Secure phone-to-dashboard linking
 
+This is the backend API reference for the central
+[Walklin documentation index](../../docs/README.md). Use the repository
+[installation guide](../../docs/getting-started/installation.md) for setup;
+the contracts below are implementation-specific.
+
 Server pairing and phone-to-dashboard linking are separate controls.
 
 - Server pairing exchanges a six-digit server code for an eight-hour mobile or

@@ -1,0 +1,109 @@
+# Overlay for the existing database project. Use with the repository compose
+# file first so build contexts are the repository root. The explicit project
+# name preserves the existing multimedia_* volume and network names.
+name: multimedia
+services:
+  # Add readiness only; image, container name, volume and credentials remain
+  # owned by multimedia/docker-compose.yml.
+  postgres:
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  ocr:
+    build: { context: ., dockerfile: docker/Dockerfile.ocr }
+    restart: unless-stopped
+    environment:
+      PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT: "False"
+      WALKLIN_AI_ENGINE_TOKEN: ${WALKLIN_AI_ENGINE_TOKEN:?Set WALKLIN_AI_ENGINE_TOKEN in docker/.env.docker}
+    ports: ["127.0.0.1:8090:8090"]
+    volumes: [walklin_paddlex_cache:/root/.paddlex]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/docs', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+
+  yolo:
+    build: { context: ., dockerfile: docker/Dockerfile.yolo }
+    restart: unless-stopped
+    environment:
+      WALKLIN_DETECTION_ENGINE_TOKEN: ${WALKLIN_DETECTION_ENGINE_TOKEN:-${WALKLIN_AI_ENGINE_TOKEN:?Set WALKLIN_AI_ENGINE_TOKEN in docker/.env.docker}}
+      WALKLIN_DETECTION_MODEL_PATH: /app/ai_engine/models/yolo26n.pt
+    ports: ["127.0.0.1:8091:8091"]
+    volumes:
+      - ./ai_engine/models:/app/ai_engine/models:ro
+      - walklin_torch_cache:/root/.cache/torch
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/docs', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
+
+  stt:
+    build: { context: ., dockerfile: docker/Dockerfile.stt }
+    restart: unless-stopped
+    environment:
+      WALKLIN_STT_ENGINE_TOKEN: ${WALKLIN_STT_ENGINE_TOKEN:-${WALKLIN_AI_ENGINE_TOKEN:?Set WALKLIN_AI_ENGINE_TOKEN in docker/.env.docker}}
+      WALKLIN_WHISPER_MODEL: ${WALKLIN_WHISPER_MODEL:-base}
+    ports: ["127.0.0.1:8092:8092"]
+    volumes: [walklin_huggingface_cache:/root/.cache/huggingface]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/docs', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 45s
+
+  backend:
+    profiles: ["full"]
+    build: { context: ., dockerfile: docker/Dockerfile.backend }
+    restart: unless-stopped
+    environment:
+      WALKLIN_AI_ENGINE_URL: http://ocr:8090/v1/ocr
+      WALKLIN_DETECTION_ENGINE_URL: http://yolo:8091/v1/detect
+      WALKLIN_STT_ENGINE_URL: http://stt:8092/v1/transcribe
+      WALKLIN_AI_ENGINE_TOKEN: ${WALKLIN_AI_ENGINE_TOKEN:?Set WALKLIN_AI_ENGINE_TOKEN in docker/.env.docker}
+      WALKLIN_DETECTION_ENGINE_TOKEN: ${WALKLIN_DETECTION_ENGINE_TOKEN:-${WALKLIN_AI_ENGINE_TOKEN}}
+      WALKLIN_STT_ENGINE_TOKEN: ${WALKLIN_STT_ENGINE_TOKEN:-${WALKLIN_AI_ENGINE_TOKEN}}
+      WALKLIN_MULTIMEDIA_MODE: ${WALKLIN_MULTIMEDIA_MODE:-real}
+      WALKLIN_MULTIMEDIA_EMBEDDINGS: ${WALKLIN_MULTIMEDIA_EMBEDDINGS:-0}
+      WALKLIN_VLM_PROVIDER: ${WALKLIN_VLM_PROVIDER:-gemini}
+      WALKLIN_GEMINI_MODEL: ${WALKLIN_GEMINI_MODEL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-walklin}
+      DB_USER: ${DB_USER:-walklin_user}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in docker/.env.docker}
+    ports: ["8000:8000/tcp", "8000:8000/udp"]
+    volumes: [./multimedia/storage/frames:/app/multimedia/storage/frames]
+    depends_on:
+      postgres: { condition: service_healthy }
+      ocr: { condition: service_healthy }
+      yolo: { condition: service_healthy }
+      stt: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  web:
+    build: { context: ., dockerfile: docker/Dockerfile.web }
+    restart: unless-stopped
+    environment:
+      WALKLIN_BACKEND_PROXY_TARGET: ${WALKLIN_BACKEND_PROXY_TARGET:-http://host.docker.internal:8000}
+    ports: ["5173:5173"]
+    depends_on:
+      ocr: { condition: service_healthy }
+
+volumes:
+  walklin_paddlex_cache:
+  walklin_torch_cache:
+  walklin_huggingface_cache:

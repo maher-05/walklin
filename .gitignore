@@ -231,6 +231,7 @@ __marimo__/
 .env
 .env.*
 !.env.example
+!docker/.env.docker.example
 *.pt
 *.pth
 *.onnx
@@ -267,3 +268,9 @@ backend/.venv312/
 
 # Local service-manager state (contains only process IDs and timestamps)
 /.walklin-state/
+
+# Local semantic search test images
+/multimedia/tests/semantic_images/
+
+# Local retention cleanup test images
+/multimedia/tests/retention_test_files/

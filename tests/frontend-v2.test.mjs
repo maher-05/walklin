@@ -221,19 +221,16 @@ test('English/French changes preserve the peer and localize current statuses and
   assert.equal(screen.viewers.length, 1); screen.unmount();
 });
 
-test('manual diagnostics edits a draft without requests and applies a token only on confirmation', async () => {
+test('live session keeps its authenticated token and does not expose manual token entry', async () => {
   const received = [];
   const screen = browser({ linkedPhones: async token => { received.push(token); return [phone]; } }); await screen.flush();
-  for (const value of ['n', 'ne', 'new-dashboard-token']) {
-    screen.nodes().find(node => node.type === 'input' && node.props.type === 'password').props.onChange({ target: { value } });
-    await screen.flush();
-    assert.equal(screen.props.dashboardToken, 'dashboard-only'); assert.equal(received.length, 1);
-    assert.equal(screen.viewers[0].closed, false);
-  }
-  screen.button('Apply dashboard token').onClick(); await screen.flush();
-  assert.equal(screen.props.dashboardToken, 'new-dashboard-token'); assert.equal(screen.viewers[0].closed, true);
-  assert.deepEqual(received, ['dashboard-only', 'new-dashboard-token']);
-  assert.equal(screen.nodes().find(node => node.type === 'input' && node.props.type === 'password').props.value, '');
+  assert.equal(screen.nodes().some(node => node.type === 'input' && node.props.type === 'password'), false);
+  assert.equal(screen.nodes().some(node => /Apply dashboard token/i.test(screen.text(node))), false);
+  assert.equal(screen.props.dashboardToken, 'dashboard-only');
+  assert.deepEqual(received, ['dashboard-only']);
+  assert.equal(screen.viewers[0].closed, false);
+  assert.match(screen.text(), /Live AI Interaction/);
+  assert.match(screen.text(), /conversation sharing requires separate permission/i);
   screen.unmount();
 });
 

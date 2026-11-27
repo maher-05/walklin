@@ -22,6 +22,7 @@ from app.ai_engine.client import (
 from app.api.sessions import SessionStatus, lookup_session
 from app.core.auth import PairedClient, get_current_client
 from app.streaming.manager import stream_manager
+from app.multimedia.runtime import multimedia_runtime
 
 router = APIRouter(prefix="/sessions", tags=["Object detection"])
 logger = logging.getLogger(__name__)
@@ -111,6 +112,14 @@ async def detect_session_objects(
         raise HTTPException(502, "Object detection failed")
     if lookup_session(session_id).status != SessionStatus.ACTIVE:
         raise HTTPException(409, "Session ended while object detection was processing")
+    detections = [Detection.model_validate(item) for item in result.get("detections", [])]
+    multimedia_runtime.schedule_object_persistence(
+        session_id,
+        sample.captured_at,
+        int(result.get("image_width", image.shape[1])),
+        int(result.get("image_height", image.shape[0])),
+        [item.model_dump() for item in detections],
+    )
     return ObjectsResponse(
         request_id=str(uuid4()),
         session_id=session_id,
@@ -118,6 +127,6 @@ async def detect_session_objects(
         model=str(result.get("model", "yolo26n")),
         image_width=int(result.get("image_width", image.shape[1])),
         image_height=int(result.get("image_height", image.shape[0])),
-        detections=[Detection.model_validate(item) for item in result.get("detections", [])],
+        detections=detections,
         processing_ms=round((time.perf_counter() - started) * 1000, 2),
     )

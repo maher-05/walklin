@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [ValidateSet("Start", "Restart", "Stop", "Status")]
-    [string]$Mode = "Start"
+    [string]$Mode = "Start",
+    [switch]$Phone,
+    [string]$LanIp
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,12 +14,14 @@ $localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:TEMP }
 $script:StateRoot = Join-Path $localAppData "Walklin"
 $script:StatePath = Join-Path $script:StateRoot "service-state.json"
 $script:FallbackStateRoot = Join-Path $script:RepoRoot ".walklin-state"
+$script:PhoneMode = [bool]$Phone
 $script:ServiceDefinitions = @(
     [pscustomobject]@{ Name = "Backend"; Port = 8000; Path = (Join-Path $script:BackendRoot ".venv\Scripts\python.exe"); Work = $script:BackendRoot; App = "app.main:app"; Health = "http://127.0.0.1:8000/api/v1/health" },
     [pscustomobject]@{ Name = "PaddleOCR"; Port = 8090; Path = (Join-Path $script:AiRoot ".venv\Scripts\python.exe"); Work = $script:AiRoot; App = "app:app"; Health = "http://127.0.0.1:8090/docs" },
     [pscustomobject]@{ Name = "YOLO"; Port = 8091; Path = $null; Work = $script:AiRoot; App = "detection_worker:app"; Health = "http://127.0.0.1:8091/docs" },
     [pscustomobject]@{ Name = "Speech"; Port = 8092; Path = (Join-Path $script:AiRoot ".venv_stt\Scripts\python.exe"); Work = $script:AiRoot; App = "stt_worker:app"; Health = "http://127.0.0.1:8092/docs" }
 )
+$script:MetroDefinition = [pscustomobject]@{ Name = "Metro"; Port = 8081; Path = "npx.cmd"; Work = (Join-Path $script:RepoRoot "mobile"); App = ""; Health = "http://127.0.0.1:8081" }
 
 function Fail([string]$Message) { throw $Message }
 function Require-File([string]$Path, [string]$Description) { if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Fail "$Description not found: $Path" } }
@@ -34,6 +38,14 @@ function Ensure-StateDirectory {
 function Read-State {
     if (-not (Test-Path -LiteralPath $script:StatePath -PathType Leaf)) { return $null }
     try { return (Get-Content -LiteralPath $script:StatePath -Raw | ConvertFrom-Json) } catch { Write-Warning "Ignoring unreadable service state: $script:StatePath"; return $null }
+}
+function Get-ActiveServiceDefinitions {
+    $definitions = @($script:ServiceDefinitions)
+    $state = Read-State
+    $stateHasMetro = $false
+    if ($state -and $state.Services) { $stateHasMetro = @($state.Services | Where-Object { $_.Name -eq "Metro" }).Count -gt 0 }
+    if ($script:PhoneMode -or $stateHasMetro) { $definitions += $script:MetroDefinition }
+    @($definitions)
 }
 function Write-State($Services) {
     Ensure-StateDirectory
@@ -95,7 +107,7 @@ function Describe-Pids([int[]]$Pids) {
     foreach ($processId in $Pids) { $record = Get-ProcessRecord $processId; if ($record) { "PID ${processId}: $($record.Name) | $($record.CommandLine)" } else { "PID ${processId}: no longer exists" } }
 }
 function Get-PortReport {
-    foreach ($definition in $script:ServiceDefinitions) {
+    foreach ($definition in (Get-ActiveServiceDefinitions)) {
         $pids = @(Get-ListeningPids $definition.Port)
         $owners = @($pids | Where-Object { Test-RepoProcess $_ })
         [pscustomobject]@{ Definition = $definition; Pids = $pids; OwnedPids = $owners }
@@ -129,12 +141,63 @@ function New-SharedToken {
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
     [Convert]::ToBase64String($bytes)
 }
-function Open-ServiceWindow($Definition, [string]$Python) {
+function Open-ServiceWindow($Definition, [string]$Python, [string]$HostAddress = "127.0.0.1") {
     Require-File $Python "$($Definition.Name) Python interpreter"
-    $command = "`$Host.UI.RawUI.WindowTitle = '$($Definition.Name)'; & '$Python' -m uvicorn '$($Definition.App)' --app-dir '$($Definition.Work)' --host 127.0.0.1 --port $($Definition.Port)"
+    $command = "`$Host.UI.RawUI.WindowTitle = '$($Definition.Name)'; & '$Python' -m uvicorn '$($Definition.App)' --app-dir '$($Definition.Work)' --host $HostAddress --port $($Definition.Port)"
     $process = Start-Process -FilePath "powershell.exe" -WorkingDirectory $Definition.Work -ArgumentList @("-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", $command) -PassThru
     if ($null -eq $process) { Fail "Could not obtain the process handle for $($Definition.Name)." }
     return $process
+}
+function Open-MetroWindow($Definition, [string]$ApiBaseUrl) {
+    if (-not (Get-Command npx.cmd -ErrorAction SilentlyContinue)) { Fail "Expo Metro requires npx.cmd, but it was not found on PATH." }
+    Require-File (Join-Path $Definition.Work "package.json") "Mobile package manifest"
+    $command = "`$Host.UI.RawUI.WindowTitle = 'Metro'; `$env:EXPO_PUBLIC_API_BASE_URL = '$ApiBaseUrl'; & npx.cmd expo start --dev-client --port $($Definition.Port)"
+    $process = Start-Process -FilePath "powershell.exe" -WorkingDirectory $Definition.Work -ArgumentList @("-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", $command) -PassThru
+    if ($null -eq $process) { Fail "Could not obtain the process handle for Metro." }
+    return $process
+}
+function Resolve-PhoneLanIp([string]$Requested) {
+    if ($Requested) {
+        $parsed = $null
+        if (-not [System.Net.IPAddress]::TryParse($Requested, [ref]$parsed) -or $parsed.AddressFamily -ne [System.Net.Sockets.AddressFamily]::InterNetwork -or $parsed.IPAddressToString -eq "0.0.0.0") {
+            Fail "LanIp must be a valid non-zero IPv4 address, for example 192.168.1.25."
+        }
+        return $parsed.IPAddressToString
+    }
+    $virtualPattern = '(?i)(vmware|virtualbox|vbox|wsl|hyper-v|hyperv|docker|loopback|tailscale|zerotier|parallels|wireguard)'
+    $records = @(
+        Get-NetIPConfiguration -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPv4DefaultGateway -and $_.IPv4Address } |
+            ForEach-Object {
+                $alias = [string]$_.InterfaceAlias
+                $addresses = @($_.IPv4Address | ForEach-Object { $_.IPAddress })
+                $isVirtual = $alias -match $virtualPattern
+                $isPreferred = $alias -match '(?i)(wi-?fi|wireless|ethernet)'
+                foreach ($address in $addresses) {
+                    if ($address -and $address -notlike '127.*' -and $address -notlike '169.254.*') {
+                        [pscustomobject]@{
+                            Address = [string]$address
+                            Alias = $alias
+                            Score = if ($isVirtual) { 0 } elseif ($isPreferred) { 2 } else { 1 }
+                        }
+                    }
+                }
+            } |
+            Group-Object Address |
+            ForEach-Object {
+                $best = $_.Group | Sort-Object Score -Descending | Select-Object -First 1
+                $best
+            }
+    )
+    if ($records.Count -eq 0) { Fail "Phone mode could not find an active physical LAN IPv4 address. Pass -LanIp <address> explicitly." }
+    $physical = @($records | Where-Object { $_.Score -gt 0 })
+    if ($physical.Count -eq 0) { Fail "Phone mode found only virtual or tunneled adapters ($($records.Alias -join ', ')). Pass -LanIp <address> explicitly." }
+    $bestScore = ($physical | Measure-Object Score -Maximum).Maximum
+    $best = @($physical | Where-Object { $_.Score -eq $bestScore })
+    if ($best.Count -gt 1) {
+        Fail "Phone mode found multiple active physical LAN IPv4 addresses: $(($best | ForEach-Object { "$($_.Address) [$($_.Alias)]" }) -join ', '). Pass -LanIp <address> explicitly."
+    }
+    $best[0].Address
 }
 function Resolve-YoloPython {
     $preferred = Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe"
@@ -163,6 +226,7 @@ function Show-Status {
     }
     $provider = if ($env:WALKLIN_VLM_PROVIDER) { $env:WALKLIN_VLM_PROVIDER } else { "gemini" }; $model = if ($env:WALKLIN_GEMINI_MODEL) { $env:WALKLIN_GEMINI_MODEL } else { "<not configured>" }
     Write-Host "Vision provider: $provider"; Write-Host "Vision model: $model"
+    if ($script:PhoneMode) { Write-Host "Phone mode: enabled" }
 }
 
 $mutex = New-Object Threading.Mutex($false, "Local\WalklinServiceManager")
@@ -170,6 +234,10 @@ if (-not $mutex.WaitOne(0)) { Fail "Another Walklin service-manager invocation i
 $started = @()
 $stateWritten = $false
 try {
+    $existingState = Read-State
+    if (-not $Phone -and $existingState -and $existingState.Services -and $Mode -in @("Stop", "Restart", "Status")) {
+        if (@($existingState.Services | Where-Object { $_.Name -eq "Metro" }).Count -gt 0) { $script:PhoneMode = $true; $Phone = $true }
+    }
     if ($Mode -eq "Status") { Show-Status; exit 0 }
     if ($Mode -eq "Stop") { Assert-NoUnknownPorts; if (Stop-OwnedServices) { Show-Status }; exit 0 }
     if ($Mode -eq "Restart") { Assert-NoUnknownPorts; if (-not (Stop-OwnedServices)) { Fail "Restart aborted because owned services did not stop cleanly." } }
@@ -178,17 +246,35 @@ try {
         if (@($occupied | Where-Object { $_.OwnedPids.Count -lt $_.Pids.Count }).Count -gt 0) { Assert-NoUnknownPorts }
         if ($occupied.Count -gt 0) { Write-Warning "Walklin ports are already occupied by this checkout; use -Mode Restart to rotate the internal token safely."; Show-Status; exit 0 }
     }
+    $phoneLanIp = $null
+    if ($Phone) {
+        $phoneLanIp = Resolve-PhoneLanIp $LanIp
+        Write-Host "Phone mode LAN address: $phoneLanIp"
+        Write-Host "Samsung backend URL: http://${phoneLanIp}:8000/api/v1"
+        Write-Host "Expo Metro: open the existing native development build and use the Metro dev-client link on port 8081."
+    }
+    if ($Phone -and -not (Get-Command npx.cmd -ErrorAction SilentlyContinue)) { Fail "Phone mode requires npx.cmd for Expo Metro, but it was not found on PATH." }
     $token = New-SharedToken; $env:WALKLIN_AI_ENGINE_TOKEN = $token; $env:WALKLIN_DETECTION_ENGINE_TOKEN = $token; $env:WALKLIN_STT_ENGINE_TOKEN = $token; $env:PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT = "False"
     if (-not $env:WALKLIN_VLM_PROVIDER) { $env:WALKLIN_VLM_PROVIDER = "gemini" }
     $env:WALKLIN_AI_ENGINE_URL = "http://127.0.0.1:8090/v1/ocr"; $env:WALKLIN_DETECTION_ENGINE_URL = "http://127.0.0.1:8091/v1/detect"; $env:WALKLIN_STT_ENGINE_URL = "http://127.0.0.1:8092/v1/transcribe"
     if (-not $env:GEMINI_API_KEY -and $env:WALKLIN_VLM_PROVIDER -eq "gemini") { $secureKey = Read-Host "Optional Gemini API key (Enter to keep Gemini unavailable)" -AsSecureString; $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey); try { $env:GEMINI_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) } }
     if (-not $env:WALKLIN_GEMINI_MODEL -and $env:WALKLIN_VLM_PROVIDER -eq "gemini") { $env:WALKLIN_GEMINI_MODEL = Read-Host "Gemini image-capable model (Enter to keep Gemini unavailable)" }
-    foreach ($definition in $script:ServiceDefinitions) {
+    foreach ($definition in (Get-ActiveServiceDefinitions)) {
+        if ($definition.Name -eq "Metro") {
+            $process = Open-MetroWindow $definition "http://${phoneLanIp}:8000/api/v1"
+            $processId = [int]$process.Id
+            $processStart = $process.StartTime
+            if ($null -eq $processStart -or $processStart -isnot [DateTime]) { $actualType = if ($null -eq $processStart) { "<null>" } else { $processStart.GetType().FullName }; throw "Process metadata for Metro did not contain a DateTime StartTime (actual type: $actualType)." }
+            $entry = [pscustomobject]@{ Name = "Metro"; Port = 8081; Pid = $processId; StartedUtc = $processStart.ToUniversalTime().ToString("o") }
+            $started += $entry; Write-State $started; $stateWritten = $true; Write-Host "Metro starting (PID $($process.Id))..."
+            continue
+        }
         $python = $definition.Path
         if ($definition.Name -eq "YOLO") { $python = Resolve-YoloPython; if (-not $python) { Write-Warning "YOLO skipped: no compatible environment found."; continue } }
         if ($definition.Name -eq "Speech" -and -not (Test-Path -LiteralPath $python -PathType Leaf)) { Write-Warning "Speech skipped: ai_engine\.venv_stt is not installed."; continue }
         if ($definition.Name -eq "Speech") { & $python -c "import faster_whisper" 2>$null; if ($LASTEXITCODE -ne 0) { Write-Warning "Speech skipped: faster-whisper is unavailable."; continue } }
-        $process = Open-ServiceWindow $definition $python
+        $hostAddress = if ($Phone -and $definition.Name -eq "Backend") { "0.0.0.0" } else { "127.0.0.1" }
+        $process = Open-ServiceWindow $definition $python $hostAddress
         $processId = [int]$process.Id
         $processStart = $process.StartTime
         if ($null -eq $processStart -or $processStart -isnot [DateTime]) { $actualType = if ($null -eq $processStart) { "<null>" } else { $processStart.GetType().FullName }; throw "Process metadata for $($definition.Name) did not contain a DateTime StartTime (actual type: $actualType)." }
@@ -200,10 +286,13 @@ try {
     }
     Write-State $started
     $failures = @()
-    foreach ($entry in $started) { $definition = $script:ServiceDefinitions | Where-Object { $_.Name -eq $entry.Name } | Select-Object -First 1; if ($null -eq $definition) { throw "No service definition exists for started service '$($entry.Name)'." }; $result = Wait-Ready $definition ([int]$entry.Pid); Write-Host ("{0,-12} {1,-7} {2}" -f $definition.Name, $definition.Port, $result); if ($result -eq "FAILED") { $failures += [string]$definition.Name } }
+    foreach ($entry in $started) { $definition = Get-ActiveServiceDefinitions | Where-Object { $_.Name -eq $entry.Name } | Select-Object -First 1; if ($null -eq $definition) { throw "No service definition exists for started service '$($entry.Name)'." }; $result = Wait-Ready $definition ([int]$entry.Pid); Write-Host ("{0,-12} {1,-7} {2}" -f $definition.Name, $definition.Port, $result); if ($result -eq "FAILED") { $failures += [string]$definition.Name } }
     Show-Status
     if ($failures.Count -gt 0) { throw "Startup failed for: $($failures -join ', ')." }
-    Write-Host "Walklin is ready: http://localhost:8000/dev/webrtc-test"
+    if ($Phone) {
+        Write-Host "Walklin phone services are ready. Samsung API: http://${phoneLanIp}:8000/api/v1"
+        Write-Host "Keep the phone and laptop on the same private Wi-Fi; allow only private-network access to port 8000 if Windows Firewall prompts."
+    } else { Write-Host "Walklin is ready: http://localhost:8000/dev/webrtc-test" }
 } catch {
     $failure = $_
     $line = $failure.InvocationInfo.ScriptLineNumber

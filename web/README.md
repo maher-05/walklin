@@ -1,75 +1,22 @@
-# React + TypeScript + Vite
+# Walklin web dashboard
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Run the dashboard with the locked Node dependencies.
 
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```powershell
+Set-Location web
+npm.cmd ci
+npm.cmd run dev
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+Vite proxies `/api/v1` to `http://127.0.0.1:8000` by default. For a different development backend set `WALKLIN_BACKEND_PROXY_TARGET` in the shell before starting Vite. A deployment can proxy `/api/v1` on the dashboard’s HTTPS origin or use an explicit HTTPS `VITE_API_BASE_URL` ending in `/api/v1`. For a separate origin, configure the Application Backend to authorize the dashboard origin. Keep tokens and provider keys out of Vite environment configuration.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+Pair the browser with the six-digit backend code. Open Device Linking and generate the temporary eight-digit approval code. The phone owner previews and approves it, then starts a session on the phone. Open Live Session to view an authorized publisher. Choose a session when multiple streams are available, use the viewer controls to disconnect or reconnect, and open diagnostics for video statistics. Ending the session or revoking the browser on the phone closes access.
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+The Live AI Interaction panel currently reports that conversation sharing is unavailable. Camera viewing authorization does not authorize conversation access. A separate permission flow and approved backend event contract are required before this panel can display phone questions or answers. Historical memory is not integrated.
 
+Browser authentication is held in memory. Reloading or signing out requires pairing again. Language and reduced motion settings are stored locally. WebRTC behavior across separate networks depends on the backend’s deployed ICE transport.
+
+```powershell
+npm.cmd run lint
+npm.cmd run build
 ```

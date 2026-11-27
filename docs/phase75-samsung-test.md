@@ -12,12 +12,12 @@ installable Android APK. An authorized Expo project member can run
 
 ## Start the laptop services
 
-Use the [Windows setup](../README.md#windows-setup) to install the backend
+Use the [Windows setup](../README.md#fresh-installation-windows-powershell) to install the backend
 and worker requirements into their own environments. For this smoke test,
 set multimedia mode to `disabled` as shown below. This exercises live
 streaming and AI with in-memory samples.
 
-The [repository setup](../README.md#windows-setup) creates the worker
+The [repository setup](../README.md#fresh-installation-windows-powershell) creates the worker
 environments. PaddleOCR needs readable cached or downloadable
 `PP-OCRv5_mobile_det` and `latin_PP-OCRv5_mobile_rec` models. Put the official
 YOLO26n weights in `ai_engine/models/yolo26n.pt` or set
@@ -145,9 +145,8 @@ Gemini needs no local worker process. The backend needs outbound HTTPS to
 Google and a key with quota for the configured model. Keep the key out of
 client environment variables, shell history, screenshots, and logs. Clear
 the shell copy with `Remove-Item Env:GEMINI_API_KEY` when testing ends.
-For Ollama, start its local service, install the chosen image-capable model,
-and set `WALKLIN_VLM_PROVIDER=ollama`, `WALKLIN_VLM_MODEL`, and
-`WALKLIN_VLM_URL=http://127.0.0.1:11434/api/chat` in the backend shell.
+The visual question route uses local OCR or YOLO when it skips Gemini or
+the Gemini request fails.
 
 `GET /api/v1/health` checks the Application Backend only. The private AI
 workers have no inference-readiness health routes. For Gemini, check model
@@ -167,11 +166,11 @@ specific request. Grounded object questions and OCR use the private workers.
 
 | Visual response | What to check |
 | --- | --- |
-| 403 consent required | Enable consent for this request only and submit explicitly. |
-| 503 unavailable | Check the selected provider, SDK installation, and whether the key is present in the backend process. For Ollama, check its process and URL. |
-| 502 provider authentication or model error | Check key permissions and the model ID. See the backend's sanitized diagnostic class. |
+| 200 local fallback | Without consent, the backend uses local perception only. If a consented Gemini request fails, it attempts local fallback once. Check `cloud_used` and `fallback_reason`. |
+| 503 unavailable | Local inference is unavailable. If Gemini was also attempted, check SDK installation, key permissions and the model ID. See the backend's sanitized diagnostic class. |
+| 502 inference error | Inspect local worker and application logs for the failed operation. |
 | 429 busy or rate limited | Let the current request finish or check provider quota before resubmitting with consent. |
-| 504 timeout | Wait before submitting again. The backend gives visual inference 45 seconds, and a timed-out operation may still be running. |
+| 504 timeout | Wait before submitting again. The backend gives Gemini up to 45 seconds and local fallback up to 20 seconds. The app waits 70 seconds. A timed-out operation may still be running. |
 
 ## On the Samsung phone
 
@@ -192,12 +191,13 @@ specific request. Grounded object questions and OCR use the private workers.
    **Ask about objects or text**. Expect labels from the latest YOLO sample
    at confidence 0.5 or above, or an empty or low-confidence result.
 5. If Gemini was set up, type `Describe this scene` and submit once with
-   **Allow Gemini for this request** off. Verify the app asks for consent.
+   **Allow Gemini for this request** off. Verify any returned answer has
+   `cloud_used=false`.
    Turn it on, tap **Ask the visual model**, and confirm the answer and
    Gemini indication. Verify the switch resets. Enable consent again and
    tap **Describe the scene with the visual model**. Use a non-sensitive
-   test scene for these calls. With a configured local provider, leave the
-   consent switch off and verify the local visual answer.
+   test scene for these calls. With consent off, ask a supported object or
+   text question to verify the local fallback.
 6. Tap **Open recording tools**, **Start recording**, and allow microphone
    access. Say “What objects do you see?” then tap **Stop recording**.
    Close the tools. Tap **Transcribe recording**, verify the transcript,

@@ -12,7 +12,12 @@ import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from app.ai_engine.client import AIEngineAuthFailure, AIEngineBusy, AIEngineFailure, AIEngineInvalidModel, AIEngineRateLimited, AIEngineTimeout, AIEngineUnavailable
+from app.ai_engine.client import AIEngineBusy, AIEngineFailure, AIEngineTimeout, AIEngineUnavailable
+from app.api.objects import _flight_gate as detection_flight_gate
+from app.api.ocr import _flight_gate as ocr_flight_gate
+from app.api.questions import _asked_label, _intent
+from app.perception.grounded import FRENCH_LABELS, summary
+from app.perception.orchestrator import run_gemini_first
 from app.ai_engine.visual_client import ask_local_vision
 from app.api.sessions import SessionStatus, lookup_session
 from app.core.auth import PairedClient, get_current_client
@@ -63,6 +68,69 @@ class VisualQuestionResponse(BaseModel):
     processing_ms: float
     limitation: str
     cloud_used: bool
+    fallback_used: bool = False
+    fallback_reason: str | None = None
+    detections: list[dict] = Field(default_factory=list)
+    ocr_text: str | None = None
+    uncertainty: str = "model_answer"
+
+
+async def _local_fallback(image: np.ndarray, question: str, language: str) -> dict:
+    """Answer supported questions with the existing local engines only."""
+    intent = _intent(question)
+    if intent == "text":
+        result = await ocr_flight_gate.run(image, language, 20.0)
+        text = str(result.get("text", ""))
+        return {
+            "answer": text or ("Je ne peux lire aucun texte." if language == "fr" else "I cannot read any text."),
+            "provider": "local_ocr",
+            "model": "paddleocr",
+            "cloud_used": False,
+            "ocr_text": text or None,
+            "uncertainty": "text_found" if text else "no_text",
+        }
+    if intent not in {"objects", "presence", "count"}:
+        return {
+            "answer": ("La question dépasse les capacités locales actuelles." if language == "fr" else "This question is outside the current local perception capabilities."),
+            "provider": "local_fallback",
+            "model": "none",
+            "cloud_used": False,
+            "uncertainty": "not_available",
+        }
+    result = await detection_flight_gate.run(image)
+    detections = list(result.get("detections", []))
+    if intent == "objects":
+        answer, uncertainty = summary(detections, language)
+    else:
+        label = _asked_label(question, language)
+        if label is None:
+            answer = ("Je ne peux vérifier que les objets pris en charge." if language == "fr" else "I can only verify supported detected objects.")
+            uncertainty = "unsupported_object"
+        else:
+            matching = [item for item in detections if item.get("label") == label]
+            count = sum(1 for item in matching if float(item.get("confidence", 0)) >= 0.5)
+            display = FRENCH_LABELS.get(label, label) if language == "fr" else label
+            if intent == "presence":
+                if count:
+                    answer = f"Oui, je détecte {display}." if language == "fr" else f"Yes, I detect a {display}."
+                    uncertainty = "confirmed_detection"
+                elif matching:
+                    answer = f"Je vois peut-être {display}, mais la confiance est faible." if language == "fr" else f"I may detect {display}, but the confidence is low."
+                    uncertainty = "low_confidence"
+                else:
+                    answer = f"Je n'ai pas de preuve suffisante pour confirmer {display}." if language == "fr" else f"I do not have enough evidence to confirm {display}."
+                    uncertainty = "insufficient_evidence"
+            else:
+                answer = f"Je détecte {count} {display}." if language == "fr" else f"I detect {count} {display}{'' if count == 1 else 's'}."
+                uncertainty = "detections"
+    return {
+        "answer": answer,
+        "provider": "local_yolo",
+        "model": str(result.get("model", "yolo26n")),
+        "cloud_used": False,
+        "detections": detections,
+        "uncertainty": uncertainty,
+    }
 
 
 @router.post("/{session_id}/visual-questions", response_model=VisualQuestionResponse)
@@ -71,9 +139,7 @@ async def visual_question(session_id: str, request: VisualQuestionRequest, clien
     session = lookup_session(session_id)
     if client.client_type != "mobile" or client.device_id != session.device_id:
         raise HTTPException(403, "Only the owning mobile device can ask visual questions")
-    provider = os.getenv("WALKLIN_VLM_PROVIDER", "gemini")
-    if provider == "gemini" and not request.cloud_consent:
-        raise HTTPException(403, "Explicit cloud consent is required for Gemini visual inference")
+    provider = os.getenv("WALKLIN_VLM_PROVIDER", "gemini").strip().lower()
     if session.status != SessionStatus.ACTIVE:
         raise HTTPException(409, "Session has ended")
     samples = stream_manager.get_samples(session_id)
@@ -85,31 +151,24 @@ async def visual_question(session_id: str, request: VisualQuestionRequest, clien
     image: np.ndarray = sample.image_bgr.copy()
     started = time.perf_counter()
     try:
-        result = await _flight.run(image, request.question, session.language)
+        result, fallback_used, fallback_reason = await run_gemini_first(
+            provider=provider,
+            cloud_consent=request.cloud_consent,
+            cloud_runner=lambda: _flight.run(image, request.question, session.language),
+            local_runner=lambda: _local_fallback(image, request.question, session.language),
+        )
     except asyncio.TimeoutError:
-        logger.warning("visual failure request_id=%s class=TimeoutError status=timeout", request_id)
-        raise HTTPException(504, "Visual model timed out")
+        raise HTTPException(504, "Visual and local perception timed out")
     except AIEngineBusy:
-        logger.warning("visual failure request_id=%s class=AIEngineBusy status=busy", request_id)
-        raise HTTPException(429, "Visual model is busy")
+        raise HTTPException(429, "Local perception engine is busy")
     except AIEngineTimeout:
-        logger.warning("visual failure request_id=%s class=AIEngineTimeout status=timeout", request_id)
-        raise HTTPException(504, "Visual model request timed out")
-    except AIEngineAuthFailure:
-        logger.warning("visual failure request_id=%s class=AIEngineAuthFailure status=auth", request_id)
-        raise HTTPException(502, "Visual provider authentication failed")
-    except AIEngineInvalidModel:
-        logger.warning("visual failure request_id=%s class=AIEngineInvalidModel status=model", request_id)
-        raise HTTPException(502, "Configured visual model is unavailable")
-    except AIEngineRateLimited:
-        logger.warning("visual failure request_id=%s class=AIEngineRateLimited status=rate_limited", request_id)
-        raise HTTPException(429, "Visual provider quota or rate limit reached")
+        raise HTTPException(504, "Local perception engine timed out")
     except AIEngineUnavailable:
-        logger.warning("visual failure request_id=%s class=AIEngineUnavailable status=unavailable", request_id)
-        raise HTTPException(503, "Visual model is unavailable")
+        raise HTTPException(503, "Visual provider and local perception are unavailable")
     except AIEngineFailure:
-        logger.warning("visual failure request_id=%s class=AIEngineFailure status=inference", request_id)
-        raise HTTPException(502, "Visual model inference failed")
+        raise HTTPException(502, "Visual provider and local perception failed")
+    if fallback_used:
+        logger.warning("visual fallback request_id=%s reason=%s", request_id, fallback_reason)
     if lookup_session(session_id).status != SessionStatus.ACTIVE:
         raise HTTPException(409, "Session ended while visual question was processing")
-    return VisualQuestionResponse(request_id=request_id, session_id=session_id, source_frame_captured_at=sample.captured_at, answer=result["answer"], language=session.language, provider=result["provider"], model=result["model"], processing_ms=round((time.perf_counter()-started)*1000,2), limitation="Image-grounded answer only; it cannot establish safety, distance, navigation, or identity.", cloud_used=bool(result.get("cloud_used", False)))
+    return VisualQuestionResponse(request_id=request_id, session_id=session_id, source_frame_captured_at=sample.captured_at, answer=result["answer"], language=session.language, provider=result["provider"], model=result["model"], processing_ms=round((time.perf_counter()-started)*1000,2), limitation="Image-grounded answer only; it cannot establish safety, distance, navigation, or identity.", cloud_used=bool(result.get("cloud_used", False)), fallback_used=fallback_used, fallback_reason=fallback_reason, detections=list(result.get("detections", [])), ocr_text=result.get("ocr_text"), uncertainty=str(result.get("uncertainty", "model_answer")))

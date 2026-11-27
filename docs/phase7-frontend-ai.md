@@ -11,13 +11,13 @@ transcription requires an active session but does not use a camera frame.
 | `/ocr` | No body | Recognized text or empty state, with local Expo Speech in the response language when enabled | Private PaddleOCR worker, Latin OCR models and shared engine token |
 | `/objects` | No body | Accessible label and model-confidence list, or empty state | Private YOLO worker, model weights and shared engine token |
 | `/questions` | JSON `question`, 1–300 characters | Grounded answer about text or supported objects, including general English/French object-list prompts and deterministic object descriptions | OCR or YOLO, depending on the question |
-| `/visual-questions` | JSON `question` and per-request `cloud_consent` | Visual answer or scene description with image-only limitations | Configured local visual provider/model, or Gemini SDK, key, model and explicit per-request consent |
+| `/visual-questions` | JSON `question` and per-request `cloud_consent` | Visual answer or local perception fallback with image-only limitations | Gemini SDK, key, model and explicit per-request consent for cloud inference. Local fallback uses OCR or YOLO for supported questions. |
 | `/transcribe` | Multipart `audio`, native M4A sent as `audio/mp4` | Transcript or no-speech state. Copy into the question field, edit, and submit separately | Private Faster-Whisper worker, decodable audio, model and shared engine token |
 
 The mobile view shares the existing camera session and local recorder.
 Instance identity, request identity, bearer ownership, session identity
 and background handling fence late results. Requests have client deadlines
-of 25 seconds for OCR, objects and grounded questions, 50 seconds for
+of 25 seconds for OCR, objects and grounded questions, 70 seconds for
 visual inference and 60 seconds for transcription, including upload.
 Cancellation stops the client from waiting. Retries are explicit. Visual
 requests resubmit through their action buttons so Gemini consent is

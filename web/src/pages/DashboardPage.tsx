@@ -80,21 +80,15 @@ export default function DashboardPage({
     <div className="page-stack">
       {/* Welcome */}
       <section className="welcome-card">
-        <p className="eyebrow">WALKLIN</p>
-
         <h3>{t.welcome}</h3>
         <p>{t.welcomeDesc}</p>
 
-        <button
-          type="button"
-          className="primary-button"
-          onClick={onOpenLiveSession}
-        >
-          {t.openLive} →
-        </button>
+        <div className="dashboard-actions">
+          <button type="button" className="primary-button" onClick={onOpenLiveSession}>{t.openLive}</button>
+          <button type="button" className="secondary-button" onClick={onOpenLinking}>{french ? 'Associer un téléphone' : 'Link your phone'}</button>
+        </div>
       </section>
 
-      <button className="secondary-button" onClick={onOpenLinking}>{french ? 'Associer un téléphone' : 'Link your phone'}</button>
       {/* Device status */}
       <section
         className="stats-grid"
@@ -109,21 +103,23 @@ export default function DashboardPage({
 
         <StatusCard
           title={french ? 'Téléphones autorisés' : 'Authorized phones'}
-          status={String(paired ? overview?.phones ?? 0 : 0)}
+          status={paired && overview?.online ? String(overview.phones.length) : '—'}
           description={french ? 'Autorisations accordées par le téléphone' : 'Permissions granted on the phone'}
           icon="▣"
         />
 
         <StatusCard
           title={french ? 'Sessions actives' : 'Active sessions'}
-          status={String(paired ? overview?.sessions ?? 0 : 0)}
-          description={french ? 'Ouvrez Caméra pour voir les flux prêts' : 'Open Live Session to view ready streams'}
+          status={paired && overview?.online ? String(overview.sessions) : '—'}
+          description={paired && overview?.online
+            ? (french ? `Flux disponibles · ${overview.streams}` : `Available streams · ${overview.streams}`)
+            : (french ? 'En attente des données autorisées' : 'Waiting for authorized session data')}
           icon="◉"
         />
       </section>
 
       {/* Phone pairing */}
-      <section className="content-card pairing-card">
+      {!paired && <section className="content-card pairing-card">
         <div className="pairing-heading">
           <div>
             <p className="eyebrow">{t.connectionManagement}</p>
@@ -211,36 +207,13 @@ export default function DashboardPage({
             </div>
           </div>
 
-          <div className="pairing-device-preview">
-            <span
-              className="pairing-phone-icon"
-              aria-hidden="true"
-            >
-              ▣
-            </span>
 
-            <h4>{french ? 'Tableau de bord' : 'Dashboard'}</h4>
-            <p>{paired ? (french ? 'Navigateur appairé' : 'Browser paired') : t.disconnected}</p>
-
-
-          </div>
         </div>
 
         <p className="muted-note">
           {french ? 'Appairez séparément le téléphone. Le jeton du navigateur reste en mémoire jusqu’au rechargement.' : 'Pair the phone separately. The browser token stays in memory until reload.'}
         </p>
-      </section>
-
-      {/* System information */}
-      <section className="content-card">
-        <p className="eyebrow">WALKLIN SYSTEM</p>
-        <h3>{french ? 'Votre première connexion' : 'Your first connection'}</h3>
-        <ol className="setup-steps">
-          <li>{french ? 'Appairez le navigateur et le téléphone séparément avec les codes du serveur.' : 'Pair this browser and your phone separately using fresh server codes.'}</li>
-          <li>{french ? 'Ouvrez Session en direct, générez un code à huit chiffres, puis autorisez le navigateur sur le téléphone.' : 'Open Live Session, generate an eight-digit code, then review and approve the browser on your phone.'}</li>
-          <li>{french ? 'Démarrez l’assistant. Une seule session prête se connecte automatiquement.' : 'Start the assistant. A single ready session connects automatically.'}</li>
-        </ol>
-      </section>
+      </section>}
     </div>
   );
 }

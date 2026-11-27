@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import HTTPException
 
 from app.api import ask
@@ -153,3 +154,70 @@ def test_unconsented_text_in_scene_uses_ocr_even_with_scene_phrase(monkeypatch) 
     grounded.assert_awaited_once()
     visual.assert_not_awaited()
     assert response.capability == "ocr"
+
+
+# Spoken-question regression coverage: Whisper often returns a natural phrase
+# rather than the exact typed "What objects do you see?" wording.
+@pytest.mark.parametrize(
+    ("transcript", "expected_intent"),
+    [
+        ("What can you see?", "objects"),
+        ("What do you see around me?", "objects"),
+        ("Tell me what you can see.", "objects"),
+        ("Can you tell me what you see?", "objects"),
+        ("What's in front of me?", "objects"),
+        ("What’s around me?", "objects"),
+        ("Can you see anything?", "objects"),
+        ("What objects can you see?", "objects"),
+        ("Describe the scene.", "objects"),
+        ("Describe my surroundings.", "objects"),
+        ("Que voyez-vous ?", "objects"),
+        ("Qu'est-ce que tu vois ?", "objects"),
+        ("Qu’est-ce qu’il y a devant moi ?", "objects"),
+        ("Décris la scène.", "objects"),
+        ("Is there a bottle?", "presence"),
+        ("Can you see a chair?", "presence"),
+        ("How many bottles do you see?", "count"),
+        ("Combien de bouteilles vois-tu ?", "count"),
+        ("Read the text in front of me.", "text"),
+        ("Lisez le texte devant moi.", "text"),
+        ("What is happening around me?", "unsupported"),
+        ("Is it safe to cross the road?", "unsupported"),
+    ],
+)
+def test_spoken_intent_classification(transcript: str, expected_intent: str) -> None:
+    from app.api.questions import _intent
+
+    assert _intent(transcript) == expected_intent
+    expected_route = "visual" if expected_intent == "unsupported" else "grounded"
+    assert ask._route(transcript, cloud_consent=False) == expected_route
+    assert ask._route(transcript, cloud_consent=True) == "visual"
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "What can you see?",
+        "Tell me what you can see.",
+        "What's in front of me?",
+        "Describe my surroundings.",
+        "Qu'est-ce que tu vois ?",
+    ],
+)
+def test_spoken_object_question_reaches_yolo_without_gemini(
+    monkeypatch, transcript: str
+) -> None:
+    grounded = AsyncMock(return_value=result(
+        provider="local_yolo", capability="object_detection", language="en",
+        answer="I can detect: laptop, bottle.",
+    ))
+    visual = AsyncMock()
+    monkeypatch.setattr(ask, "answer_question", grounded)
+    monkeypatch.setattr(ask, "visual_question", visual)
+
+    response = invoke(ask.AskRequest(question=transcript, cloud_consent=False))
+    grounded.assert_awaited_once()
+    visual.assert_not_awaited()
+    assert response.capability == "object_detection"
+    assert response.provider == "local_yolo"
+    assert response.cloud_used is False

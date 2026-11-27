@@ -221,3 +221,29 @@ def test_spoken_object_question_reaches_yolo_without_gemini(
     assert response.capability == "object_detection"
     assert response.provider == "local_yolo"
     assert response.cloud_used is False
+
+
+def test_cloud_off_local_visual_fallback_uses_yolo_for_spoken_scene(monkeypatch) -> None:
+    """The visual-question endpoint also shares the corrected intent classifier."""
+    from app.api import visual_questions
+
+    yolo = AsyncMock(return_value={
+        "model": "yolo26n",
+        "detections": [{"label": "laptop", "confidence": 0.94, "bbox_xyxy": [1, 2, 3, 4]}],
+    })
+    ocr = AsyncMock()
+    monkeypatch.setattr(visual_questions.detection_flight_gate, "run", yolo)
+    monkeypatch.setattr(visual_questions.ocr_flight_gate, "run", ocr)
+
+    answer = asyncio.run(
+        visual_questions._local_fallback(
+            image=__import__("numpy").zeros((8, 8, 3), dtype="uint8"),
+            question="What can you see around me?",
+            language="en",
+        )
+    )
+    yolo.assert_awaited_once()
+    ocr.assert_not_awaited()
+    assert answer["provider"] == "local_yolo"
+    assert answer["cloud_used"] is False
+    assert "laptop" in answer["answer"]

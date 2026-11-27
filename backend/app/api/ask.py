@@ -6,6 +6,7 @@ flight gates remain the single implementation of inference.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -18,6 +19,7 @@ from app.api.visual_questions import VisualQuestionRequest, visual_question
 from app.core.auth import PairedClient, get_current_client
 
 router = APIRouter(prefix="/sessions", tags=["Unified assistant"])
+logger = logging.getLogger("walklin.assistant")
 
 
 class AskRequest(BaseModel):
@@ -60,7 +62,11 @@ async def ask(
     client: Annotated[PairedClient, Depends(get_current_client)],
 ) -> AskResponse:
     question = request.question.strip()
-    if _route(question, request.cloud_consent) == "grounded":
+    intent = _intent(question)
+    route = _route(question, request.cloud_consent)
+    # Only log the intent and selected engine. Spoken text and visual data stay private.
+    logger.info("ask routing intent=%s route=%s cloud_consent=%s", intent, route, request.cloud_consent)
+    if route == "grounded":
         result = await answer_question(session_id, QuestionRequest(question=question), client)
         capability: Literal["object_detection", "ocr", "visual_question", "local_fallback", "unsupported"] = (
             "ocr" if result.capability == "ocr"

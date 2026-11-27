@@ -23,35 +23,32 @@ from app.streaming.manager import stream_manager
 
 router = APIRouter(prefix="/sessions", tags=["Grounded questions"])
 MAX_FRAME_AGE_SECONDS = 5.0
-# Common spoken camera questions from Faster-Whisper, including contractions
-# and French phrases. These request a *list of detectable objects*, not a
-# free-form VLM explanation. Local answers must remain grounded in YOLO.
-_GENERAL_OBJECT_PATTERNS = (
-    r"\bwhat (?:objects?|items?|things?) (?:can|do|could) you see\b",
-    r"\bwhat (?:can|do|could) you see\b",
-    # Flexible word orders that speech recognition often returns.
-    r"\bwhat (?:are you seeing|can i see|is visible)\b",
-    r"\bwhat you (?:can|do|could) see\b",
-    r"\b(?:can|could|would) you see what(?: is| s) (?:in front of me|around me|near me|here)\b",
-    r"\b(?:can|could|would) you (?:tell me|show me) what(?: is| s) (?:in front of me|around me|near me|here)\b",
-    r"\b(?:could|can) you tell me (?:the )?(?:things?|objects?|items?) (?:you see|in front of me|around me)\b",
-    r"\bwhat (?:is|are) (?:you )?(?:seeing|visible) (?:in front of me|around me|here|now|right now)\b",
-    r"\b(?:what is|what s|what are) (?:right )?(?:in front of me|around me) (?:now|right now)?\b",
-    r"\b(?:show|tell) me (?:what you see|what is in front of me|what is around me)\b",
-    r"\bwhat(?: is| s) (?:there |right )?(?:in front of me|around me|near me|here|in (?:this|the) room)\b",
-    r"\b(?:tell me|show me|describe|list|name|identify) (?:the |all |some )?"
-    r"(?:objects?|things?|items?|scene|surroundings|environment|room|what you (?:can )?see|what(?: is| s) (?:in front of me|around me))\b",
-    r"\b(?:can|could|would) you (?:tell me|describe|list|name) "
-    r"(?:what you (?:can )?see|what(?: is| s) (?:in front of me|around me)|the (?:scene|objects?|surroundings))\b",
-    r"\b(?:can|do) you see (?:anything|something)\b",
-    r"\b(?:que vois tu|que voyez vous|que tu vois|que vous voyez)\b",
-    r"\bqu est ce que (?:tu vois|vous voyez)\b",
-    r"\bqu est ce qu il y a (?:devant moi|autour de moi|ici)\b",
-    r"\b(?:decris|decrivez|decrire|dis moi|dites moi) "
-    r"(?:ce que (?:tu vois|vous voyez)|la scene|les objets|mon environnement|autour de moi|devant moi)\b",
-    r"\b(?:quels objets|quelles choses|des objets)\b",
+# Deliberately classify *tasks*, not memorized question sentences.
+# Most unclassified camera questions fall back to a grounded YOLO object
+# summary. Local YOLO cannot infer identity, actions, navigation or safety.
+#
+# Block questions that would turn a list of objects into unsafe conclusions
+# or that clearly ask for knowledge not present in the current image.
+_UNSUPPORTED_TASK = re.compile(
+    r"\b(?:safe|safely|safety|unsafe|danger|dangerous|hazard|"
+    r"cross(?:ing)?|traffic|navigate|navigation|directions|"
+    r"distance|how far|how fast|speed|identity|identify (?:the )?person|"
+    r"who is|who are|how old|age of|emotion|feelings|"
+    r"securite|dangereux|dangereuse|danger|traverser|"
+    r"itineraire|distance|qui est|quel age|"
+    r"weather|forecast|temperature|joke|capital|president|"
+    r"news|actualites|meteo|blague)\b"
 )
-_GENERAL_OBJECT_QUESTION = tuple(re.compile(pattern) for pattern in _GENERAL_OBJECT_PATTERNS)
+_TEXT_TASK = re.compile(
+    r"\b(?:text|read|reading|written|words|letter|letters|"
+    r"texte|lire|lis|lisez|ecrit|ecriture|mots|panneau|"
+    r"sign says|says on|written on)\b"
+)
+_COUNT_TASK = re.compile(r"\b(?:how many|combien)\b")
+_PRESENCE_TASK = re.compile(
+    r"\b(?:is there|are there|do you see|can you see|"
+    r"y a t il|vois tu|voyez vous)\b"
+)
 
 
 def _normalize_question(question: str) -> str:
@@ -79,22 +76,23 @@ class QuestionResponse(BaseModel):
 
 
 def _intent(question: str) -> str:
+    """Select a local *capability*, independent of how a question is phrased.
+
+    A camera-scene request with no recognizable task should report only
+    detections, never invent visual reasoning. Guarded requests are refused.
+    """
     text = _normalize_question(question)
-    # OCR wins even when the question also mentions the scene or surroundings.
-    if re.search(r"\b(?:text|read|reading|words|written|texte|lire|lis|lisez|ecrit|ecriture)\b", text):
+    if _UNSUPPORTED_TASK.search(text):
+        return "unsupported"
+    if _TEXT_TASK.search(text):
         return "text"
-    if re.search(r"\b(?:how many|combien)\b", text):
+    if _COUNT_TASK.search(text):
         return "count"
-    if any(pattern.search(text) for pattern in _GENERAL_OBJECT_QUESTION):
-        return "objects"
-    if re.search(r"\b(?:what objects|describe|decri\w*|objets)\b", text):
-        return "objects"
-    if re.search(
-        r"\b(?:is there|are there|do you see|can you see|y a t il|vois tu|voyez vous)\b",
-        text,
-    ):
+    # A yes/no detector check only makes sense with a named supported object.
+    # "Can you see anything?" should produce a general object summary.
+    if _PRESENCE_TASK.search(text) and _asked_label(question, "en") is not None:
         return "presence"
-    return "unsupported"
+    return "objects"
 
 
 def _asked_label(question: str, language: str) -> str | None:

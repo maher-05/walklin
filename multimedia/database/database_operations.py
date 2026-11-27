@@ -1,6 +1,10 @@
 
+import logging
+
 from .connection import get_connection
 from .retention_lock import RETENTION_LOCK_KEY
+
+logger = logging.getLogger("walklin.multimedia")
 
 
 def create_session(session_id):
@@ -378,7 +382,7 @@ def save_embedding(frame_id, embedding):
 
             if result is not None:
                 embedding_id = result[0]
-                print("New embedding saved!")
+                logger.debug("New OpenCLIP embedding saved for frame_id=%s", frame_id)
 
             else:
                 # 4. Retrieve existing embedding ID

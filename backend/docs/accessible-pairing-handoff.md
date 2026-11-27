@@ -149,6 +149,9 @@ The claim requires both the opaque internal browser secret and the original
 requesting LAN peer, and the server checks that the phone's approved link
 still exists. Subsequent claims of an already claimed request return 409.
 The dashboard receives **no usable viewing token before approval**.
+Once the phone approves, the browser should claim promptly. Unclaimed
+approvals expire after **2 minutes** and the unused authorized link is
+automatically revoked; a later request needs fresh phone consent.
 
 Use the received dashboard bearer token for existing:
 - `GET /api/v1/dashboard/active-sessions`

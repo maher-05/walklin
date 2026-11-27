@@ -29,6 +29,15 @@ MAX_FRAME_AGE_SECONDS = 5.0
 _GENERAL_OBJECT_PATTERNS = (
     r"\bwhat (?:objects?|items?|things?) (?:can|do|could) you see\b",
     r"\bwhat (?:can|do|could) you see\b",
+    # Flexible word orders that speech recognition often returns.
+    r"\bwhat (?:are you seeing|can i see|is visible)\b",
+    r"\bwhat you (?:can|do|could) see\b",
+    r"\b(?:can|could|would) you see what(?: is| s) (?:in front of me|around me|near me|here)\b",
+    r"\b(?:can|could|would) you (?:tell me|show me) what(?: is| s) (?:in front of me|around me|near me|here)\b",
+    r"\b(?:could|can) you tell me (?:the )?(?:things?|objects?|items?) (?:you see|in front of me|around me)\b",
+    r"\bwhat (?:is|are) (?:you )?(?:seeing|visible) (?:in front of me|around me|here|now|right now)\b",
+    r"\b(?:what is|what s|what are) (?:right )?(?:in front of me|around me) (?:now|right now)?\b",
+    r"\b(?:show|tell) me (?:what you see|what is in front of me|what is around me)\b",
     r"\bwhat(?: is| s) (?:there |right )?(?:in front of me|around me|near me|here|in (?:this|the) room)\b",
     r"\b(?:tell me|show me|describe|list|name|identify) (?:the |all |some )?"
     r"(?:objects?|things?|items?|scene|surroundings|environment|room|what you (?:can )?see|what(?: is| s) (?:in front of me|around me))\b",

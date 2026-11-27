@@ -1,4 +1,10 @@
 
+# Walklin's hybrid backend processes frames on CPU. Disable OpenCV's
+# opportunistic OpenCL initialization BEFORE importing CV2 through other
+# modules; this avoids driver-dependent Windows GPU context warnings.
+import os
+os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
+
 from contextlib import asynccontextmanager
 from pathlib import Path
 

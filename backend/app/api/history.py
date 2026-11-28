@@ -64,6 +64,19 @@ def _history_owner(client: PairedClient) -> str:
     return client.history_id
 
 
+def _indexing_available() -> bool:
+    indexer = multimedia_runtime.embedding_indexer
+    if indexer is None:
+        return False
+    check_paths = getattr(indexer, "_paths", None)
+    if callable(check_paths):
+        try:
+            return check_paths() is not None
+        except (OSError, ValueError):
+            return False
+    return True
+
+
 @router.get("/settings", response_model=HistorySettingsResponse)
 async def history_settings(
     client: Annotated[PairedClient, Depends(get_current_client)]
@@ -76,7 +89,7 @@ async def history_settings(
     except Exception as exc:
         raise HTTPException(503, "History settings database is unavailable.") from exc
     return HistorySettingsResponse(
-        enabled=enabled, available=multimedia_runtime.embedding_indexer is not None
+        enabled=enabled, available=_indexing_available()
     )
 
 
@@ -86,7 +99,7 @@ async def set_history_settings(
     client: Annotated[PairedClient, Depends(get_current_client)],
 ) -> HistorySettingsResponse:
     owner = _history_owner(client)
-    if body.enabled and multimedia_runtime.embedding_indexer is None:
+    if body.enabled and not _indexing_available():
         raise HTTPException(503, "Multimedia storage/indexing is unavailable.")
     try:
         enabled = await asyncio.to_thread(history_store.set_enabled, owner, body.enabled)
@@ -102,7 +115,7 @@ async def set_history_settings(
             if item.device_id == client.device_id:
                 multimedia_runtime.disallow_history_indexing(item.session_id)
     return HistorySettingsResponse(
-        enabled=enabled, available=multimedia_runtime.embedding_indexer is not None
+        enabled=enabled, available=_indexing_available()
     )
 
 

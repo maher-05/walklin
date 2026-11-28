@@ -31,6 +31,8 @@ DASHBOARD = PairedClient(
 @pytest.mark.parametrize("question", [
     "Where did I last see my bottle?",
     "What did I see earlier?",
+    "Show me the previous scene.",
+    "Where was the laptop in my last image?",
     "Do you remember the scene from before?",
     "What was here yesterday?",
     "Qu'est-ce que j'ai vu hier ?",

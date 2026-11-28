@@ -158,6 +158,13 @@ class HistoryStore:
                     "INSERT INTO walklin_history_sessions(session_id,identity_id) VALUES (%s,%s) ON CONFLICT (session_id) DO NOTHING",
                     (session_id, identity_id),
                 )
+                cursor.execute(
+                    "SELECT identity_id FROM walklin_history_sessions WHERE session_id=%s",
+                    (session_id,),
+                )
+                bound = cursor.fetchone()
+                if bound is None or str(bound[0]) != str(identity_id):
+                    raise HTTPException(409, "Session is already assigned to another history identity.")
             conn.commit()
 
     def owns_frame(self, identity_id: str, frame_id: str) -> bool:

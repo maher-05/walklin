@@ -163,6 +163,24 @@ Use a spoken answer such as:
 Do not infer a room, person's identity, possession, precise position,
 safety, or a definitive "last seen" fact from semantic similarity alone.
 
+## Optional import of a previously created *provably owned* session
+
+`POST /api/v1/mobile/history/import-known-session`
+```json
+{"session_id":"<previous-session-id>"}
+```
+
+This is explicitly user initiated, requires Image Retrieval ON and the same
+owning phone's authenticated `device_id` still present in the live backend's
+session registry. The server validates that the session belongs to that phone
+**before** binding it to the durable history identity. The endpoint returns
+`{"status":"imported","session_id":"..."}`.
+
+This can bring in earlier frames that already have embeddings or YOLO/OCR
+evidence. It cannot safely import sessions from before a backend restart,
+because their previous in-memory ownership proof is gone. Do not create an
+"import any session ID" UI or auto-claim unowned legacy data.
+
 ## 4. Fetch actual historical JPEG
 
 `GET /api/v1/mobile/history/frames/{frame_id}/image`

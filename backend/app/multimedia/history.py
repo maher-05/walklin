@@ -71,7 +71,11 @@ class HistoryStore:
             if self._schema_ready:
                 return
             with conn.cursor() as cursor:
-                cursor.execute(_SCHEMA)
+                # Execute individual DDL statements for psycopg3 compatibility:
+                # a prepared query must contain a single SQL command.
+                for statement in _SCHEMA.split(";"):
+                    if statement.strip():
+                        cursor.execute(statement)
             conn.commit()
             self._schema_ready = True
 

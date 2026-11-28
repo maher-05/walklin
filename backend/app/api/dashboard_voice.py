@@ -73,8 +73,8 @@ async def _transcribe(audio: UploadFile, language: str) -> dict:
 async def interpret_dashboard_voice(
     request_id: str,
     audio: Annotated[UploadFile, File(...)],
+    client: Annotated[PairedClient, Depends(get_current_client)],
     language: Annotated[Literal["en", "fr"], Form()] = "en",
-    client: Annotated[PairedClient, Depends(get_current_client)] = None,
 ) -> VoiceIntentResponse:
     """First explicit utterance, *never* an authorization decision."""
     try:
@@ -111,8 +111,8 @@ async def confirm_dashboard_voice(
     request_id: str,
     audio: Annotated[UploadFile, File(...)],
     confirmation_id: Annotated[str, Form(min_length=16, max_length=128)],
+    client: Annotated[PairedClient, Depends(get_current_client)],
     language: Annotated[Literal["en", "fr"], Form()] = "en",
-    client: Annotated[PairedClient, Depends(get_current_client)] = None,
 ) -> VoiceConfirmationResponse:
     """Second independent, matching utterance; then a one-time phone decision."""
     try:

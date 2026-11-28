@@ -17,6 +17,7 @@ class PairedClient:
     device_name: str
     client_type: str
     expires_at: datetime
+    history_id: str | None = None
 
 
 class PairingService:
@@ -128,7 +129,7 @@ class PairingService:
 
             return token, client
 
-    def enroll_mobile(self, device_name: str, peer_address: str) -> tuple[str, PairedClient]:
+    def enroll_mobile(self, device_name: str, peer_address: str, history_id: str | None = None) -> tuple[str, PairedClient]:
         """Grant a fresh, mobile-only token to one trusted-LAN client.
 
         This is not dashboard authentication. A client needs its own token
@@ -163,6 +164,7 @@ class PairingService:
                 device_name=device_name,
                 client_type="mobile",
                 expires_at=now + timedelta(hours=8),
+                history_id=history_id,
             )
             self._tokens[hashlib.sha256(token.encode()).hexdigest()] = client
             return token, client

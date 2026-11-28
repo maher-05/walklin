@@ -51,8 +51,8 @@ _GROUNDED_INTENTS = {"objects", "presence", "count", "text"}
 
 # Broad temporal task indicators, not a list of complete spoken questions.
 _HISTORY_TIME = re.compile(
-    r"\b(?:earlier|previously|before|yesterday|ago|remember|"
-    r"last (?:time|seen|saw)|when did|where did|what did|"
+    r"\b(?:earlier|previous|previously|before|yesterday|ago|remember|"
+    r"last (?:time|seen|saw|scene|frame|picture|image|night|week|month|year)|when did|where did|what did|"
     r"have i (?:ever )?seen|used to|"
     r"hier|auparavant|avant|dernierement|la derniere fois|"
     r"quand (?:est ce que )?j ai|ou (?:est ce que )?j ai)\b"

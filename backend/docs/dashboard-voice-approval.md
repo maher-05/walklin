@@ -92,7 +92,7 @@ substring; e.g., "don't approve this dashboard request" is NOT approval.
   - `language`: same `en` or `fr` as first recording.
   - `confirmation_id`: opaque value returned from step 1. It is not
     human-readable, and the user never types/speaks it.
-- Confirmation expires after **30 seconds**.
+- Confirmation expires after **60 seconds** to accommodate CPU speech-recognition latency.
 - Only explicit matching statements count:
   - Approval: "Confirm dashboard approval", "Confirm approval",
     "Je confirme l'autorisation".

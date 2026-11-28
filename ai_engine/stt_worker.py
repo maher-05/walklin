@@ -42,10 +42,30 @@ def transcribe(request: TranscriptionRequest, x_walklin_engine_token: str | None
             segments, info = _model.transcribe(str(path), language=request.language, task="transcribe", vad_filter=True)
             if info.duration is not None and info.duration > 120:
                 raise HTTPException(413, "Recording is too long")
-            text = " ".join(segment.text.strip() for segment in segments).strip()
+            # Materialize the generator exactly once so voice authorization
+            # can evaluate recognition quality. These are *heuristic evidence*,
+            # not a calibrated confidence percentage or speaker verification.
+            recognized = list(segments)
+            text = " ".join(segment.text.strip() for segment in recognized).strip()
+            avg_logprobs = [float(segment.avg_logprob) for segment in recognized]
+            no_speech_probs = [float(segment.no_speech_prob) for segment in recognized]
+            compression_ratios = [float(segment.compression_ratio) for segment in recognized]
         finally:
             path.unlink(missing_ok=True)
-        return {"text": text, "language": info.language, "model": os.getenv("WALKLIN_WHISPER_MODEL", "base"), "processing_ms": round((time.perf_counter()-started)*1000, 2), "status": "text_found" if text else "no_speech"}
+        return {
+            "text": text,
+            "language": info.language,
+            "model": os.getenv("WALKLIN_WHISPER_MODEL", "base"),
+            "processing_ms": round((time.perf_counter()-started)*1000, 2),
+            "status": "text_found" if text else "no_speech",
+            "recognition_evidence": {
+                "segment_count": len(recognized),
+                "min_avg_logprob": min(avg_logprobs) if avg_logprobs else None,
+                "max_no_speech_prob": max(no_speech_probs) if no_speech_probs else None,
+                "max_compression_ratio": max(compression_ratios) if compression_ratios else None,
+                "duration_seconds": float(info.duration) if info.duration is not None else None,
+            },
+        }
     except HTTPException:
         raise
     except av.error.FFmpegError as exc:

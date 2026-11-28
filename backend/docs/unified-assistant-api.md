@@ -67,6 +67,24 @@ The app should persist the user's cloud consent choice in Settings (default
 OFF) and pass it for every typed, manual-voice or hands-free question; this
 frontend integration is Mario's responsibility.
 
+### Previous scenes / Image Retrieval
+
+Historical temporal questions such as "Where did I last see my bottle?"
+or "What did I see earlier?" are handled **before** Gemini/live-frame
+routing. Responses use `capability="history_search"`,
+`provider="local_history"`, `cloud_used=false`,
+`uncertainty="confirmed|uncertain|no_evidence"` and a
+`history_results` array with protected historical JPEG paths.
+
+This requires the phone's persistent **Image Retrieval** Settings toggle
+to be enabled and the authenticated phone to own indexed earlier sessions.
+It does **not** consult an unrelated phone's frames. When the camera/session
+is inactive, clients should use `POST /api/v1/mobile/history/search` instead.
+
+See [Image Retrieval contract](image-memory-handoff.md).
+Only new opt-in sessions are automatically indexed; legacy data remains
+unowned unless explicitly verified and imported.
+
 Common errors:
 
 - `401`: bearer token missing, expired, or invalid.

@@ -153,6 +153,25 @@ class HistoryStore:
                 )
             conn.commit()
 
+    def owns_frame(self, identity_id: str, frame_id: str) -> bool:
+        """Authorization is checked in PostgreSQL before loading any image."""
+        if not frame_id.isdigit():
+            return False
+        with self._connection() as conn:
+            self._ensure_schema(conn)
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT 1
+                    FROM walklin_history_sessions h
+                    JOIN frames f ON f.session_id=h.session_id
+                    WHERE h.identity_id=%s AND f.frame_id=%s
+                    LIMIT 1
+                    """,
+                    (identity_id, int(frame_id)),
+                )
+                return cursor.fetchone() is not None
+
     def search(
         self, identity_id: str, embedding: list[float] | None, query: str, limit: int = 3,
         *, latest_first: bool = False

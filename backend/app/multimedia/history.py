@@ -154,17 +154,22 @@ class HistoryStore:
             conn.commit()
 
     def search(
-        self, identity_id: str, embedding: list[float], query: str, limit: int = 3,
+        self, identity_id: str, embedding: list[float] | None, query: str, limit: int = 3,
         *, latest_first: bool = False
     ) -> list[dict]:
-        if len(embedding) != 512 or any(
-            not isinstance(v, (int, float)) or isinstance(v, bool)
-            or not math.isfinite(v) for v in embedding
+        if embedding is not None and (
+            len(embedding) != 512 or any(
+                not isinstance(v, (int, float)) or isinstance(v, bool)
+                or not math.isfinite(v) for v in embedding
+            )
         ):
             raise ValueError("Invalid query embedding.")
         if not 1 <= limit <= 10:
             raise ValueError("Invalid search limit.")
-        vector = "[" + ",".join(str(float(v)) for v in embedding) + "]"
+        vector = (
+            "[" + ",".join(str(float(v)) for v in embedding) + "]"
+            if embedding is not None else None
+        )
         with self._connection() as conn:
             self._ensure_schema(conn)
             with conn.cursor() as cursor:

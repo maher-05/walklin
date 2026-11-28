@@ -108,13 +108,24 @@ Authenticated decision endpoints (no request body):
 - `POST /api/v1/mobile/dashboard-connection-requests/{request_id}/reject`
   returns HTTP 204
 
-Voice integration is Mario's responsibility. Require the current user to
-**explicitly** confirm the named dashboard request, such as "Hey Walklin,
-approve this dashboard" or "Reject this request"; for multiple pending
-requests, ask the user which dashboard first. Do not treat background speech
-or a generic "yes" outside the displayed/requested approval context as
-consent. The voice handler should call the **same HTTP approval/rejection
-endpoints** as the accessible buttons; it never sends a numeric code.
+**Voice approval/rejection is now implemented separately in the backend.**
+See [Dashboard voice approval contract](dashboard-voice-approval.md).
+It works without a camera or assistant session:
+- `POST /api/v1/mobile/dashboard-connection-requests/{request_id}/voice/interpret`
+  (multipart audio + `language=en|fr`, mobile bearer required): only yields
+  `awaiting_confirmation` or `uncertain` and never grants access.
+- `POST /api/v1/mobile/dashboard-connection-requests/{request_id}/voice/confirm`
+  (fresh multipart audio + `confirmation_id` + `language`): requires a
+  second independent, explicit command matching the first action with
+  sufficient Whisper evidence; only then grants/rejects.
+- Missing quality metrics, low confidence evidence, unrelated speech, generic
+  "yes"/"no", wrong phone, expired request or confirmation: **fail closed**.
+  Keep accessible Accept/Reject buttons as the touch fallback.
+
+Mario must implement the deliberate microphone capture, announce the named
+request, prompt the user for the matching second spoken confirmation, and use
+the new endpoints; there is **no ambient audio auto-approval**. Do not call
+session transcription for dashboard permissions.
 
 Only the phone with the matching authenticated `device_id` can approve.
 Approval creates an existing revocable DashboardLink; an unrelated phone
@@ -233,7 +244,17 @@ cd ..
 .\scripts\start-hybrid.ps1 -Mode Restart
 ```
 
-New regression coverage: `backend/tests/test_code_free_dashboard.py`.
+Regression coverage:
+`backend/tests/test_code_free_dashboard.py` and
+`backend/tests/test_dashboard_voice.py`.
+
+**STT image rebuild is required** after pulling these changes because the
+Whisper worker now supplies `recognition_evidence`:
+```powershell
+docker compose -f docker-compose.yml -f multimedia/docker-compose.yml --env-file docker/.env.docker build stt
+.\scripts\start-hybrid.ps1 -Mode Restart
+```
+Old worker images intentionally fail closed for voice authorization.
 The backend source change is pushed but **physical Samsung and browser voice
 approval are not validated until Mario integrates the UI**. No server route
 listens continuously to ambient microphone audio.

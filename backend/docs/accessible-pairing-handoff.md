@@ -233,6 +233,28 @@ general scene wordings return a truthful YOLO object summary; explicit OCR,
 count, supported presence and safety/identity limitations remain. Do not copy
 backend intent logic to the frontend.
 
+## Phone Settings — Image Retrieval (new)
+
+Mario must add a third persistent Settings toggle: **Image Retrieval**,
+default OFF, independent of Gemini consent and Hands-Free Mode.
+
+The backend implements `GET/PATCH /api/v1/mobile/history/settings`.
+It saves the phone's setting in PostgreSQL, **not an environment variable**,
+and enables OpenCLIP indexing only for new opted-in sessions. On enrollment
+the backend returns a persistent `history_id` and one-time
+`history_secret`; persist them securely on the phone and supply them on
+subsequent auto-enrollments so history survives backend restarts.
+
+Cross-session history questions are now routed by `/ask` to local history
+search. The phone can also search while the camera is off using
+`POST /api/v1/mobile/history/search`, and load an authorized historical JPEG
+using `GET /api/v1/mobile/history/frames/{frame_id}/image`.
+Only the owning mobile client can retrieve its scenes. **Legacy unowned
+frames cannot be automatically claimed.**
+
+See [Image Retrieval frontend/backend handoff](image-memory-handoff.md)
+for exact request/response examples, recovery rules and privacy requirements.
+
 ## Validation
 
 Run the Python tests on Maher's Windows laptop:

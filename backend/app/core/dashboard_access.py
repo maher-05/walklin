@@ -156,6 +156,15 @@ class DashboardAccessService:
             raise LinkDomainError("request_not_pending", "This request is no longer pending.", 409)
         return req
 
+    def require_pending(self, mobile: PairedClient, request_id: str) -> DashboardAccessRequest:
+        """Phone-authenticated, session-independent request validation.
+
+        Also used before and after voice transcription so a slow recording
+        cannot act on a request belonging to another phone or already ended.
+        """
+        with self._lock:
+            return self._target_pending_locked(mobile, request_id)
+
     def approve(self, mobile: PairedClient, request_id: str) -> DashboardLink:
         with self._lock:
             req = self._target_pending_locked(mobile, request_id)

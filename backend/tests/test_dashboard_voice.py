@@ -62,7 +62,7 @@ def speak(client, request_id, headers, *, text: str, stage="interpret", extra=No
     return client.post(
         f"/api/v1/mobile/dashboard-connection-requests/{request_id}/voice/{stage}",
         headers=headers, data=data,
-        files={"audio": ("utterance.webm", b"mock-audio", "audio/webm")},
+        files={"audio": ("utterance.webm", b"confirm-audio" if stage == "confirm" else b"intent-audio", "audio/webm")},
     )
 
 
@@ -176,6 +176,29 @@ def test_mismatched_confirmation_does_not_authorize(setup_phone, monkeypatch):
         f"/api/v1/dashboard/connection-requests/{item['request_id']}/claim",
         json={"claim_secret": item["claim_secret"]},
     ).json()["credentials"] is None
+
+
+def test_confirmation_rejects_same_audio_recording_replay(setup_phone, monkeypatch):
+    client, enroll, request = setup_phone
+    owner, device_id = enroll()
+    item = request(device_id)
+    words = iter(["approve this dashboard request", "confirm dashboard approval"])
+    monkeypatch.setattr("app.api.dashboard_voice.transcribe_audio", lambda *args: recognized(next(words)))
+    first = speak(client, item["request_id"], owner, text="unused").json()
+    replay = client.post(
+        f"/api/v1/mobile/dashboard-connection-requests/{item['request_id']}/voice/confirm",
+        headers=owner,
+        data={"language": "en", "confirmation_id": first["confirmation_id"]},
+        files={"audio": ("replay.webm", b"intent-audio", "audio/webm")},
+    )
+    assert replay.status_code == 200
+    assert replay.json()["status"] == "uncertain"
+    assert replay.json()["reason"] == "reused_audio"
+    state = client.post(
+        f"/api/v1/dashboard/connection-requests/{item['request_id']}/claim",
+        json={"claim_secret": item["claim_secret"]},
+    ).json()
+    assert state["status"] == "pending" and state["credentials"] is None
 
 
 def test_wrong_phone_and_unauthed_request_fail_before_stt(setup_phone, monkeypatch):

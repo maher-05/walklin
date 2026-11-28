@@ -147,6 +147,13 @@ class HistoryStore:
         with self._connection() as conn:
             self._ensure_schema(conn)
             with conn.cursor() as cursor:
+                # The multimedia coordinator only inserts 'sessions' when
+                # the FIRST frame is persisted. Create the parent row now,
+                # otherwise the owner foreign key would reject this mapping.
+                cursor.execute(
+                    "INSERT INTO sessions(session_id) VALUES (%s) ON CONFLICT (session_id) DO NOTHING",
+                    (session_id,),
+                )
                 cursor.execute(
                     "INSERT INTO walklin_history_sessions(session_id,identity_id) VALUES (%s,%s) ON CONFLICT (session_id) DO NOTHING",
                     (session_id, identity_id),

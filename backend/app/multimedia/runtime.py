@@ -389,6 +389,10 @@ class MultimediaRuntime:
         """Only invoked after a verified history owner bound this session."""
         self._history_index_sessions.add(session_id)
 
+    def disallow_history_indexing(self, session_id: str) -> None:
+        """Block future embedding submissions after the user turns it OFF."""
+        self._history_index_sessions.discard(session_id)
+
     def _submit_history_embedding(self, stored: StoredFrame) -> bool:
         if (
             stored.session_id not in self._history_index_sessions

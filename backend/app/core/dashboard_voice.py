@@ -24,7 +24,7 @@ from app.core.dashboard_links import DashboardLink, LinkDomainError
 
 VoiceAction = Literal["approve", "reject"]
 VoiceStatus = Literal["awaiting_confirmation", "uncertain", "approved", "rejected"]
-CONFIRM_TTL = timedelta(seconds=30)
+CONFIRM_TTL = timedelta(seconds=60)
 ATTEMPT_WINDOW = timedelta(minutes=1)
 MAX_ATTEMPTS_PER_PHONE = 6
 

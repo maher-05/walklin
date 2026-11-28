@@ -532,6 +532,7 @@ class MultimediaRuntime:
                 await asyncio.to_thread(self.embedding_indexer.close)
         self.embedding_indexer = None
         self.coordinator = None
+        self._history_index_sessions.clear()
 
     @staticmethod
     def _positive_int(name: str, default: int) -> int:

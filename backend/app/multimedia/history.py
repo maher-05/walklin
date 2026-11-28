@@ -228,6 +228,7 @@ class HistoryStore:
                       FROM frame_ocr WHERE frame_id=f.frame_id
                     ) ocr ON TRUE
                     WHERE owner.identity_id=%s
+                      AND f.captured_at IS NOT NULL
                       AND (e.embedding IS NOT NULL
                            OR COALESCE(array_length(obj.labels,1),0)>0
                            OR COALESCE(array_length(ocr.texts,1),0)>0)

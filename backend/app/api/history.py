@@ -119,6 +119,44 @@ async def set_history_settings(
     )
 
 
+class HistoryImportRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=100)
+
+
+class HistoryImportResponse(BaseModel):
+    status: Literal["imported"] = "imported"
+    session_id: str
+
+
+@router.post("/import-known-session", response_model=HistoryImportResponse)
+async def import_known_session(
+    body: HistoryImportRequest,
+    client: Annotated[PairedClient, Depends(get_current_client)],
+) -> HistoryImportResponse:
+    """Explicitly adopt a previous session ONLY if still provably phone-owned.
+
+    Legacy sessions from before restart cannot be claimed this way because
+    their in-memory bearer owner no longer exists. Never accept the claimed
+    session ID as proof on its own.
+    """
+    owner = _history_owner(client)
+    from app.api.sessions import lookup_session, SessionStatus
+    session = lookup_session(body.session_id)
+    if session.device_id != client.device_id:
+        raise HTTPException(404, "Session not found.")
+    try:
+        if not await asyncio.to_thread(history_store.enabled, owner):
+            raise HTTPException(403, "Enable Image Retrieval before importing a session.")
+        await asyncio.to_thread(history_store.bind_session, body.session_id, owner)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "Could not import historical session.") from exc
+    if session.status == SessionStatus.ACTIVE:
+        multimedia_runtime.allow_history_indexing(body.session_id)
+    return HistoryImportResponse(session_id=body.session_id)
+
+
 @router.get("/frames/{frame_id}/image", response_class=Response)
 async def get_historical_image(
     frame_id: str,

@@ -162,6 +162,39 @@ def test_history_ask_rejects_unrelated_phone_session(monkeypatch):
     asyncio.run(check())
 
 
+def test_explicit_legacy_import_requires_live_phone_ownership(monkeypatch):
+    from app.api.sessions import SessionStatus
+    monkeypatch.setattr(history.history_store, "enabled", lambda _: True)
+    binding = Mock()
+    monkeypatch.setattr(history.history_store, "bind_session", binding)
+    monkeypatch.setattr(
+        "app.api.sessions.lookup_session",
+        lambda _: SimpleNamespace(device_id=OWNER.device_id, status=SessionStatus.ENDED),
+    )
+    result = asyncio.run(
+        history.import_known_session(history.HistoryImportRequest(session_id="prior"), OWNER)
+    )
+    assert result.status == "imported"
+    binding.assert_called_once_with("prior", OWNER.history_id)
+
+
+def test_legacy_import_cannot_claim_another_phones_session(monkeypatch):
+    monkeypatch.setattr(
+        "app.api.sessions.lookup_session",
+        lambda _: SimpleNamespace(device_id=OTHER.device_id)
+    )
+    binding = Mock()
+    monkeypatch.setattr(history.history_store, "bind_session", binding)
+    async def check():
+        with pytest.raises(HTTPException) as err:
+            await history.import_known_session(
+                history.HistoryImportRequest(session_id="other-phone"), OWNER
+            )
+        assert err.value.status_code == 404
+        binding.assert_not_called()
+    asyncio.run(check())
+
+
 def test_no_historical_frame_leak_when_toggle_off(monkeypatch):
     monkeypatch.setattr(history.history_store, "enabled", lambda _: False)
     monkeypatch.setattr(history.history_store, "owns_frame", Mock())

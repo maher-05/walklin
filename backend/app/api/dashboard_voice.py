@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -42,7 +43,7 @@ class VoiceConfirmationResponse(BaseModel):
     status: Literal["approved", "rejected", "uncertain"]
     recognized_action: VoiceAction | None = None
     link_id: str | None = None
-    reason: Literal["low_evidence", "unrecognized", "mismatched_confirmation"] | None = None
+    reason: Literal["low_evidence", "unrecognized", "mismatched_confirmation", "reused_audio"] | None = None
     transcript: str = ""
 
 
@@ -57,10 +58,14 @@ async def _transcribe(audio: UploadFile, language: str) -> dict:
     # to validate the real container. Never log or persist speech or tokens.
     async with MAX_STT_CONCURRENCY:
         try:
-            return await asyncio.to_thread(
+            result = await asyncio.to_thread(
                 transcribe_audio, data, media_type, "dashboard-decision.webm",
                 language, 25.0
             )
+            if not isinstance(result, dict):
+                raise HTTPException(502, "Invalid voice recognition response.")
+            result["_voice_audio_digest"] = hashlib.sha256(data).hexdigest()
+            return result
         except AIEngineTimeout as exc:
             raise HTTPException(504, "Voice recognition timed out.") from exc
         except AIEngineUnavailable as exc:
@@ -95,7 +100,9 @@ async def interpret_dashboard_voice(
             transcript=transcript,
         )
     try:
-        challenge = dashboard_voice_service.begin(client, request_id, action, language)
+        challenge = dashboard_voice_service.begin(
+            client, request_id, action, language, result["_voice_audio_digest"]
+        )
     except LinkDomainError as exc:
         raise domain_error(exc) from exc
     return VoiceIntentResponse(
@@ -127,6 +134,11 @@ async def confirm_dashboard_voice(
     if not sufficient_evidence(result, language):
         return VoiceConfirmationResponse(
             request_id=request_id, status="uncertain", reason="low_evidence",
+            transcript=transcript,
+        )
+    if result["_voice_audio_digest"] == pending.first_audio_digest:
+        return VoiceConfirmationResponse(
+            request_id=request_id, status="uncertain", reason="reused_audio",
             transcript=transcript,
         )
     action = classify(transcript, stage="confirmation", language=language)

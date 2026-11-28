@@ -87,7 +87,8 @@ substring; e.g., "don't approve this dashboard request" is NOT approval.
 - Content-Type: `multipart/form-data`.
 - Multipart fields:
   - `audio`: **new** recording of a matching confirmation command,
-    1 byte to 4 MiB.
+    1 byte to 4 MiB. The exact same audio bytes as the first command
+    are rejected as `reused_audio` (this is not full replay protection).
   - `language`: same `en` or `fr` as first recording.
   - `confirmation_id`: opaque value returned from step 1. It is not
     human-readable, and the user never types/speaks it.
@@ -127,9 +128,10 @@ confirmation **after** speech recognition, then calls the existing atomic
 `approve` or `reject` method. Dashboard access is created only after
 the second strong, matching utterance.
 
-If confirmation is ambiguous or does not match the first decision, it
-returns HTTP 200 `status="uncertain"` with `reason` equal to
-`low_evidence`, `unrecognized`, or `mismatched_confirmation`. No
+If confirmation is ambiguous, is byte-identical to the original audio or
+does not match the first decision, it returns HTTP 200
+`status="uncertain"` with `reason` equal to `low_evidence`,
+`unrecognized`, `mismatched_confirmation`, or `reused_audio`. No
 authorization or rejection occurs. The user may retry while the challenge
 remains valid or use accessible Approve/Reject controls.
 

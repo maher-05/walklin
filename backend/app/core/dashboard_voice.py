@@ -133,6 +133,7 @@ class Confirmation:
     device_id: str
     action: VoiceAction
     language: str
+    first_audio_digest: str
     confirmation_id: str
     expires_at: datetime
 
@@ -164,7 +165,7 @@ class DashboardVoiceService:
                 raise LinkDomainError("voice_rate_limited", "Too many voice attempts. Try again soon.", 429)
             events.append(now)
 
-    def begin(self, mobile: PairedClient, request_id: str, action: VoiceAction, language: str) -> Confirmation:
+    def begin(self, mobile: PairedClient, request_id: str, action: VoiceAction, language: str, first_audio_digest: str) -> Confirmation:
         dashboard_access_service.require_pending(mobile, request_id)
         with self._lock:
             now = self._now()
@@ -173,6 +174,7 @@ class DashboardVoiceService:
                 device_id=mobile.device_id,
                 action=action,
                 language=language,
+                first_audio_digest=first_audio_digest,
                 confirmation_id=f"vc_{secrets.token_urlsafe(24)}",
                 expires_at=now + CONFIRM_TTL,
             )

@@ -1,4 +1,6 @@
 
+import asyncio
+import logging
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Literal
@@ -18,6 +20,9 @@ from app.core.auth import (
 )
 from app.core.dashboard_links import dashboard_link_service
 from app.multimedia.runtime import multimedia_runtime
+from app.multimedia.history import history_store
+
+logger = logging.getLogger("walklin.history")
 from app.streaming.manager import stream_manager
 
 
@@ -102,6 +107,21 @@ async def create_session(
 
     sessions[session.session_id] = session
     await multimedia_runtime.session_created(session.session_id)
+
+    # Only an explicitly enabled, recoverable phone identity can ever index
+    # or search this session. Bind after session creation, not from a client-
+    # submitted arbitrary session ID. Storage/network failure never breaks
+    # the accessible camera session, but memory stays disabled.
+    if client.history_id and multimedia_runtime.embedding_indexer is not None:
+        try:
+            opted_in = await asyncio.to_thread(history_store.enabled, client.history_id)
+            if opted_in:
+                await asyncio.to_thread(
+                    history_store.bind_session, session.session_id, client.history_id
+                )
+                multimedia_runtime.allow_history_indexing(session.session_id)
+        except Exception as exc:
+            logger.warning("Image history unavailable for new session (%s)", type(exc).__name__)
 
     return session
 

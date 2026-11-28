@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.core.auth import PairedClient, get_current_client
@@ -36,6 +37,7 @@ class HistorySearchRequest(BaseModel):
 
 class HistoryScene(BaseModel):
     frame_id: str
+    image_path: str | None = None
     session_id: str
     captured_at: datetime
     similarity: float | None = None
@@ -104,6 +106,45 @@ async def set_history_settings(
     )
 
 
+@router.get("/frames/{frame_id}/image", response_class=Response)
+async def get_historical_image(
+    frame_id: str,
+    client: Annotated[PairedClient, Depends(get_current_client)],
+) -> Response:
+    owner = _history_owner(client)
+    try:
+        enabled = await asyncio.to_thread(history_store.enabled, owner)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "History settings unavailable.") from exc
+    if not enabled:
+        raise HTTPException(403, "Image Retrieval is OFF.")
+    try:
+        permitted = await asyncio.to_thread(history_store.owns_frame, owner, frame_id)
+    except Exception as exc:
+        raise HTTPException(503, "Historical image permission check unavailable.") from exc
+    if not permitted:
+        # Same response for an unknown frame and another phone's frame.
+        raise HTTPException(404, "Historical frame not found.")
+    coordinator = multimedia_runtime.coordinator
+    if coordinator is None:
+        raise HTTPException(503, "Stored image retrieval unavailable.")
+    try:
+        import cv2
+        retrieved = await asyncio.to_thread(coordinator.repository.get_frame, frame_id)
+        ok, encoded = await asyncio.to_thread(cv2.imencode, ".jpg", retrieved.image_bgr)
+        if not ok:
+            raise RuntimeError("Stored frame cannot be encoded.")
+    except Exception as exc:
+        raise HTTPException(404, "Stored image is no longer available.") from exc
+    return Response(
+        content=encoded.tobytes(),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.post("/search", response_model=HistorySearchResponse)
 async def search_history(
     body: HistorySearchRequest,
@@ -139,7 +180,13 @@ async def search_history(
         )
     except Exception as exc:
         raise HTTPException(503, "Historical scene search is unavailable.") from exc
-    results = [HistoryScene(**row) for row in rows]
+    results = [
+        HistoryScene(
+            **row,
+            image_path=f"/api/v1/mobile/history/frames/{row['frame_id']}/image"
+        )
+        for row in rows
+    ]
     if any(item.verified for item in results):
         return HistorySearchResponse(
             status="confirmed", results=results,

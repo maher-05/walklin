@@ -37,6 +37,9 @@ _STOP = frozenset({
     "see", "saw", "earlier", "before", "last", "time", "find", "was", "were",
     "have", "has", "seen", "remember", "look", "for", "tell", "me", "about",
     "yesterday", "today", "image", "scene", "scenes", "pictures",
+    "at", "on", "in", "of", "to", "from", "and", "or", "with",
+    "is", "are", "there", "that", "this", "it", "do", "does", "put",
+    "left", "lost", "something", "somewhere", "again", "now",
     "je", "tu", "vous", "ai", "vu", "ou", "quand", "dernier", "avant",
     "retrouve", "souviens", "moi", "de", "la", "le", "les", "un", "une",
 })

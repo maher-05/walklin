@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -90,6 +91,7 @@ async def ask(
     # Only log the intent and selected engine. Spoken text and visual data stay private.
     logger.info("ask routing intent=%s route=%s cloud_consent=%s", intent, route, request.cloud_consent)
     if route == "history":
+        started = time.perf_counter()
         session = lookup_session(session_id)
         if client.client_type != "mobile" or session.device_id != client.device_id:
             raise HTTPException(403, "Only the owning phone can search its visual history.")
@@ -123,7 +125,7 @@ async def ask(
             provider="local_history",
             uncertainty=found.status,
             cloud_used=False,
-            processing_ms=0.0,
+            processing_ms=round((time.perf_counter() - started) * 1000, 2),
             source_frame_captured_at=first.captured_at if first else None,
             history_results=[item.model_dump(mode="json") for item in found.results],
         )

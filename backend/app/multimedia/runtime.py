@@ -294,6 +294,8 @@ class MultimediaRuntime:
     def __init__(self) -> None:
         self.coordinator: MultimediaCoordinator | None = None
         self.embedding_indexer: EmbeddingIndexer | None = None
+        # Only sessions explicitly linked to an opt-in phone history are indexed.
+        self._history_index_sessions: set[str] = set()
         self.automatic_analysis: AutomaticAnalysis | None = None
         self._analysis_tasks: set[asyncio.Task[None]] = set()
 
@@ -355,17 +357,18 @@ class MultimediaRuntime:
             )
             await self.automatic_analysis.start()
             logger.info("Automatic OCR/YOLO analysis enabled")
-        indexing_enabled = os.getenv("WALKLIN_MULTIMEDIA_EMBEDDINGS", "0").strip().lower() in {
-            "1", "true", "yes", "on"
-        }
+        # The Image Retrieval phone toggle determines which sessions may be
+        # indexed. No env edit or restart is necessary to enable a new session.
+        # Constructing the indexer does not start OpenCLIP until a permitted
+        # frame or search is submitted.
         callbacks = []
-        if indexing_enabled and mode == "real":
+        if mode == "real":
             self.embedding_indexer = EmbeddingIndexer(
                 repository,
                 max_pending=self._positive_int("WALKLIN_MULTIMEDIA_EMBEDDING_QUEUE", 8),
             )
-            callbacks.append(self.embedding_indexer.submit)
-            logger.info("OpenCLIP multimedia indexing enabled (lazy process worker)")
+            callbacks.append(self._submit_history_embedding)
+            logger.info("History-indexing capability ready; phone opt-in required")
         if self.automatic_analysis is not None:
             callbacks.append(self.automatic_analysis.submit)
         if callbacks:
@@ -382,11 +385,24 @@ class MultimediaRuntime:
                     logger.exception("Optional frame post-processing hook failed")
         return notify
 
+    def allow_history_indexing(self, session_id: str) -> None:
+        """Only invoked after a verified history owner bound this session."""
+        self._history_index_sessions.add(session_id)
+
+    def _submit_history_embedding(self, stored: StoredFrame) -> bool:
+        if (
+            stored.session_id not in self._history_index_sessions
+            or self.embedding_indexer is None
+        ):
+            return False
+        return self.embedding_indexer.submit(stored)
+
     async def session_created(self, session_id: str) -> None:
         if self.coordinator is not None:
             await self.coordinator.session_created(session_id)
 
     async def session_ended(self, session_id: str) -> None:
+        self._history_index_sessions.discard(session_id)
         if self.coordinator is not None:
             await self.coordinator.end_session(session_id)
 

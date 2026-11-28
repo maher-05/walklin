@@ -21,6 +21,7 @@ from app.api.sessions import (
 from app.api.dashboard_links import router as dashboard_links_router
 from app.api.dashboard_access import router as dashboard_access_router
 from app.api.dashboard_voice import router as dashboard_voice_router
+from app.api.history import router as history_router
 from app.api.webrtc import (
     router as webrtc_router,
 )
@@ -96,6 +97,7 @@ api_router.include_router(sessions_router)
 api_router.include_router(dashboard_links_router)
 api_router.include_router(dashboard_access_router)
 api_router.include_router(dashboard_voice_router)
+api_router.include_router(history_router)
 api_router.include_router(webrtc_router)
 api_router.include_router(ocr_router)
 api_router.include_router(objects_router)

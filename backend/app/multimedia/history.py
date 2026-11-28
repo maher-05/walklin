@@ -261,7 +261,8 @@ class HistoryStore:
             candidates = [item for item in candidates if item["verified"]]
             candidates.sort(key=lambda item: item["captured_at"], reverse=True)
         else:
-            candidates.sort(key=lambda item: item["combined_score"], reverse=True)
+            # Prefer independently verified evidence over semantic-only guesses.
+            candidates.sort(key=lambda item: (item["verified"], item["combined_score"]), reverse=True)
         return candidates[:limit]
 
 

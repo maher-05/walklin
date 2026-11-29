@@ -6,16 +6,18 @@ from datetime import datetime, timezone
 import threading
 import time
 
+import numpy as np
 import pytest
 
 from app.multimedia import embedding_indexer as module
-from app.multimedia.contracts import StoredFrame
+from app.multimedia.contracts import FrameEvaluation, StoredFrame
+from app.multimedia.coordinator import MultimediaCoordinator
 
 
-def stored(frame_id: str = "frame-1") -> StoredFrame:
+def stored(frame_id: str = "frame-1", session_id: str = "session-1") -> StoredFrame:
     return StoredFrame(
         frame_id,
-        "session-1",
+        session_id,
         datetime(2026, 1, 1, tzinfo=timezone.utc),
         "storage/frames/test.jpg",
         16,
@@ -73,6 +75,13 @@ def wait_for(event: threading.Event, timeout: float = 2) -> None:
     assert event.wait(timeout), "background embedding operation did not complete"
 
 
+def wait_for_saved_count(repository: FakeRepository, count: int, timeout: float = 2) -> None:
+    deadline = time.monotonic() + timeout
+    while len(repository.saved) < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(repository.saved) >= count, "background embedding operations did not complete"
+
+
 def test_missing_dedicated_environment_drops_without_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     indexer = module.EmbeddingIndexer(FakeRepository())
     monkeypatch.setattr(indexer, "_paths", lambda: None)
@@ -107,6 +116,92 @@ def test_successful_image_embedding_is_stored_once(monkeypatch: pytest.MonkeyPat
     wait_for(indexer.repository.saved_event)
     assert indexer.repository.saved == [("frame-1", [0.1] * 512)]
     indexer.close()
+
+
+def test_owner_eligibility_rejects_disabled_and_unowned_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = FakeWorker()
+    enabled = {"owner-a"}
+    owners = {"session-a": "owner-a", "session-b": "owner-b", "legacy": None}
+    indexer = module.EmbeddingIndexer(
+        FakeRepository(),
+        is_eligible=lambda frame: owners.get(frame.session_id) in enabled,
+    )
+    monkeypatch.setattr(module, "_EmbeddingWorker", lambda *args, **kwargs: worker)
+    monkeypatch.setattr(module.EmbeddingIndexer, "_paths", staticmethod(lambda: (object(), object())))
+    monkeypatch.setattr(module.Path, "is_file", lambda _path: True)
+    assert indexer.submit(stored("frame-a", "session-a")) is True
+    assert indexer.submit(stored("frame-b", "session-b")) is False
+    assert indexer.submit(stored("frame-legacy", "legacy")) is False
+    wait_for(indexer.repository.saved_event)
+    assert [frame_id for frame_id, _ in indexer.repository.saved] == ["frame-a"]
+    indexer.close()
+
+
+def test_queued_frame_is_dropped_when_owner_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = FakeWorker()
+    enabled = {"owner-a"}
+    owners = {"session-a": "owner-a"}
+    repository = FakeRepository()
+    indexer = module.EmbeddingIndexer(
+        repository,
+        is_eligible=lambda frame: owners.get(frame.session_id) in enabled,
+    )
+    monkeypatch.setattr(module, "_EmbeddingWorker", lambda *args, **kwargs: worker)
+    monkeypatch.setattr(module.EmbeddingIndexer, "_paths", staticmethod(lambda: (object(), object())))
+    monkeypatch.setattr(module.Path, "is_file", lambda _path: True)
+    assert indexer.submit(stored("frame-a", "session-a")) is True
+    enabled.clear()
+    deadline = time.monotonic() + 2
+    while indexer._pending and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert repository.saved == []
+    indexer.close()
+
+
+def test_stored_frame_remains_indexable_after_normal_session_close(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A committed frame may finish OpenCLIP after the camera session ends."""
+
+    class Repository(FakeRepository):
+        def evaluate_frame(self, candidate):
+            return FrameEvaluation(candidate, candidate.image_bgr, 1.0, True)
+
+        def store_frame(self, evaluation):
+            return StoredFrame(
+                "frame-after-close",
+                evaluation.candidate.session_id,
+                evaluation.candidate.captured_at,
+                "storage/frames/test.jpg",
+                16,
+                16,
+            )
+
+    worker = FakeWorker()
+    repository = Repository()
+    monkeypatch.setattr(module, "_EmbeddingWorker", lambda *args, **kwargs: worker)
+    monkeypatch.setattr(module.EmbeddingIndexer, "_paths", staticmethod(lambda: (object(), object())))
+    monkeypatch.setattr(module.Path, "is_file", lambda _path: True)
+    indexer = module.EmbeddingIndexer(repository)
+
+    async def scenario() -> None:
+        coordinator = MultimediaCoordinator(repository, on_frame_stored=indexer.submit)
+        await coordinator.start()
+        await coordinator.session_created("session-after-close")
+        captured_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        assert coordinator.submit_sample(
+            "session-after-close", captured_at, np.zeros((16, 16, 3), dtype=np.uint8)
+        )
+        await coordinator.queue.join()
+        await coordinator.end_session("session-after-close")
+        await asyncio.to_thread(wait_for, repository.saved_event)
+        assert [frame_id for frame_id, _ in repository.saved] == ["frame-after-close"]
+        await coordinator.shutdown()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        indexer.close()
 
 
 def test_invalid_embedding_dimensions_never_reach_repository(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,7 +251,7 @@ def test_simultaneous_frame_and_text_requests_are_bounded(monkeypatch: pytest.Mo
 
     result = asyncio.run(scenario())
     assert len(result) == 512
-    wait_for(indexer.repository.saved_event)
+    wait_for_saved_count(indexer.repository, 2)
     assert {item[0] for item in indexer.repository.saved} == {"frame-1", "frame-2"}
     indexer.close()
 

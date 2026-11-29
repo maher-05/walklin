@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Callable, TypeVar
 
@@ -354,6 +354,7 @@ class MultimediaCoordinator:
                         or stored.captured_at != candidate.captured_at
                     ):
                         raise RepositoryError("Repository returned a mismatched source frame.")
+                    stored = replace(stored, generation=candidate.generation)
                     source = SourceFrameReference(
                         session_id=candidate.session_id,
                         captured_at=candidate.captured_at,

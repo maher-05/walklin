@@ -160,12 +160,15 @@ class StoredFrame:
     width: int
     height: int
     quality: Mapping[str, float | bool | str] = field(default_factory=dict)
+    generation: int = 0
 
     def __post_init__(self) -> None:
         if not self.frame_id or not self.session_id:
             raise InvalidFrameError("Stored frame identifiers must not be empty.")
         if self.width < 1 or self.height < 1:
             raise InvalidFrameError("Stored frame dimensions must be positive.")
+        if self.generation < 0:
+            raise InvalidFrameError("Stored frame generation must not be negative.")
         key = PurePosixPath(self.media_key)
         if key.is_absolute() or ".." in key.parts or not self.media_key:
             raise InvalidFrameError("media_key must be a safe relative path.")

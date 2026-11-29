@@ -220,7 +220,13 @@ def test_openclip_and_automatic_callbacks_both_receive_stored_frame():
         source = coordinator.get_source_frame("fanout", captured)
         assert source is not None
         value = repository.get_frame(source.frame_id).stored
-        assert received == [value] and automatic == [value]
+        # Generation is an in-memory lifecycle fence added by the coordinator;
+        # the repository's read-back contract intentionally does not persist it.
+        assert received[0].frame_id == value.frame_id
+        assert received[0].session_id == value.session_id
+        assert received[0].captured_at == value.captured_at
+        assert received[0].generation == 1
+        assert automatic[0] == received[0]
         await coordinator.shutdown()
     asyncio.run(scenario())
 

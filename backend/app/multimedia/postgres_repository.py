@@ -277,9 +277,10 @@ class PostgresMultimediaRepository:
         query_embedding: list[float],
         query_text: str,
         limit: int,
-        session_id: str,
+        session_id: str | None = None,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
+        owner_id: str | None = None,
     ) -> list[dict[str, object]]:
         function = self._functions.search_multimedia_frames
         if function is None:
@@ -292,6 +293,7 @@ class PostgresMultimediaRepository:
                 session_id=session_id,
                 start_time=start_time,
                 end_time=end_time,
+                owner_id=owner_id,
             )
         except Exception as exc:
             raise RepositoryError("Multimedia retrieval failed.") from exc

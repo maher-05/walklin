@@ -158,4 +158,7 @@ def test_dashboard_authorization_remains_required(monkeypatch: pytest.MonkeyPatc
 
 def test_query_normalization_removes_question_boilerplate() -> None:
     assert normalize_query_terms("Where did I see my coffee cup?") == {"coffee", "cup"}
+    assert normalize_query_terms("Where did I see my keys?") == {"key", "keys"}
     assert normalize_query_terms("What objects can you see?") == set()
+    assert normalize_query_terms("Qu'est-ce que j'ai vu avant ?") == set()
+    assert normalize_query_terms("Où ai-je vu mon ordinateur portable ?") == {"laptop"}

@@ -4,6 +4,7 @@ import logging
 import os
 import asyncio
 import math
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,6 +17,7 @@ from app.multimedia.mock_repository import MockMultimediaRepository
 from app.multimedia.postgres_repository import (
     PostgresMultimediaRepository,
 )
+from app.memory.store import MemoryStoreUnavailable, memory_store
 
 logger = logging.getLogger("walklin.multimedia")
 
@@ -294,10 +296,13 @@ class MultimediaRuntime:
     def __init__(self) -> None:
         self.coordinator: MultimediaCoordinator | None = None
         self.embedding_indexer: EmbeddingIndexer | None = None
-        # Only sessions explicitly linked to an opt-in phone history are indexed.
-        self._history_index_sessions: set[str] = set()
+        self._post_storage_callbacks: list = []
         self.automatic_analysis: AutomaticAnalysis | None = None
         self._analysis_tasks: set[asyncio.Task[None]] = set()
+        self._indexing_state_lock = threading.RLock()
+        self._session_memory_owners: OrderedDict[str, tuple[str | None, int]] = OrderedDict()
+        self._session_generation_counter = 0
+        self._enabled_memory_owners: set[str] = set()
 
     async def start(self, stream_manager) -> None:
         # Lifespan startup is normally once-only, but make accidental repeated
@@ -305,6 +310,10 @@ class MultimediaRuntime:
         if self.coordinator is not None:
             await self.shutdown(stream_manager)
         mode = os.getenv("WALKLIN_MULTIMEDIA_MODE", "disabled").strip().lower()
+        with self._indexing_state_lock:
+            self._session_memory_owners.clear()
+            self._session_generation_counter = 0
+            self._enabled_memory_owners.clear()
         if mode == "mock":
             repository = MockMultimediaRepository(max_frames=128)
             logger.info("Mock multimedia integration enabled")
@@ -357,22 +366,28 @@ class MultimediaRuntime:
             )
             await self.automatic_analysis.start()
             logger.info("Automatic OCR/YOLO analysis enabled")
-        # The Image Retrieval phone toggle determines which sessions may be
-        # indexed. No env edit or restart is necessary to enable a new session.
-        # Constructing the indexer does not start OpenCLIP until a permitted
-        # frame or search is submitted.
-        callbacks = []
+        indexing_requested = os.getenv("WALKLIN_MULTIMEDIA_EMBEDDINGS", "0").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        indexing_enabled = indexing_requested
         if mode == "real":
-            self.embedding_indexer = EmbeddingIndexer(
-                repository,
-                max_pending=self._positive_int("WALKLIN_MULTIMEDIA_EMBEDDING_QUEUE", 8),
-            )
-            callbacks.append(self._submit_history_embedding)
-            logger.info("History-indexing capability ready; phone opt-in required")
+            try:
+                enabled_owner_ids = await asyncio.to_thread(memory_store.enabled_owner_ids)
+                with self._indexing_state_lock:
+                    self._enabled_memory_owners = enabled_owner_ids
+                indexing_enabled = indexing_requested or bool(enabled_owner_ids)
+            except MemoryStoreUnavailable:
+                logger.info("Persistent memory settings unavailable; OpenCLIP remains disabled")
+        self._post_storage_callbacks = []
+        if indexing_enabled and mode == "real":
+            if await self.enable_embedding_indexing():
+                logger.info("OpenCLIP multimedia indexing enabled (lazy process worker)")
+            else:
+                logger.warning("OpenCLIP indexing requested but its dedicated environment is unavailable")
         if self.automatic_analysis is not None:
-            callbacks.append(self.automatic_analysis.submit)
-        if callbacks:
-            self.coordinator.set_frame_stored_callback(self._fanout_callbacks(callbacks))
+            self._post_storage_callbacks.append(self.automatic_analysis.submit)
+        if self._post_storage_callbacks:
+            self.coordinator.set_frame_stored_callback(self._fanout_callbacks(self._post_storage_callbacks))
         stream_manager.set_frame_subscriber(self.coordinator)
 
     @staticmethod
@@ -385,30 +400,80 @@ class MultimediaRuntime:
                     logger.exception("Optional frame post-processing hook failed")
         return notify
 
-    def allow_history_indexing(self, session_id: str) -> None:
-        """Only invoked after a verified history owner bound this session."""
-        self._history_index_sessions.add(session_id)
-
-    def disallow_history_indexing(self, session_id: str) -> None:
-        """Block future embedding submissions after the user turns it OFF."""
-        self._history_index_sessions.discard(session_id)
-
-    def _submit_history_embedding(self, stored: StoredFrame) -> bool:
-        if (
-            stored.session_id not in self._history_index_sessions
-            or self.embedding_indexer is None
-        ):
-            return False
-        return self.embedding_indexer.submit(stored)
-
-    async def session_created(self, session_id: str) -> None:
+    async def session_created(self, session_id: str, memory_owner_id: str | None = None) -> None:
+        with self._indexing_state_lock:
+            self._session_generation_counter += 1
+            self._session_memory_owners[session_id] = (
+                memory_owner_id,
+                self._session_generation_counter,
+            )
+            self._session_memory_owners.move_to_end(session_id)
+            while len(self._session_memory_owners) > 1024:
+                self._session_memory_owners.popitem(last=False)
         if self.coordinator is not None:
             await self.coordinator.session_created(session_id)
 
     async def session_ended(self, session_id: str) -> None:
-        self._history_index_sessions.discard(session_id)
         if self.coordinator is not None:
             await self.coordinator.end_session(session_id)
+
+    def set_owner_indexing(self, owner_id: str, enabled: bool) -> None:
+        """Update the in-memory eligibility gate without querying PostgreSQL per frame."""
+        with self._indexing_state_lock:
+            if enabled:
+                self._enabled_memory_owners.add(owner_id)
+            else:
+                self._enabled_memory_owners.discard(owner_id)
+
+    def frame_indexing_allowed(self, stored: StoredFrame) -> bool:
+        """Return strict owner eligibility for one stored frame without I/O."""
+        with self._indexing_state_lock:
+            owner_entry = self._session_memory_owners.get(stored.session_id)
+            if owner_entry is None:
+                return False
+            owner_id, generation = owner_entry
+            return (
+                owner_id is not None
+                and owner_id in self._enabled_memory_owners
+                and stored.generation == generation
+            )
+
+    async def enable_embedding_indexing(self) -> bool:
+        """Enable indexing for future stored frames without a backend restart."""
+        if self.embedding_indexer is not None:
+            return True
+        if self.coordinator is None or not hasattr(self.coordinator.repository, "store_embedding"):
+            return False
+        available = getattr(EmbeddingIndexer, "available", None)
+        if available is not None and not available():
+            return False
+        self.embedding_indexer = EmbeddingIndexer(
+            self.coordinator.repository,
+            max_pending=self._positive_int("WALKLIN_MULTIMEDIA_EMBEDDING_QUEUE", 8),
+            is_eligible=self.frame_indexing_allowed,
+        )
+        self._post_storage_callbacks.append(self.embedding_indexer.submit)
+        self.coordinator.set_frame_stored_callback(self._fanout_callbacks(self._post_storage_callbacks))
+        return True
+
+    async def disable_embedding_indexing(self) -> None:
+        indexer = self.embedding_indexer
+        self.embedding_indexer = None
+        if indexer is not None:
+            aclose = getattr(indexer, "aclose", None)
+            if aclose is not None:
+                await aclose()
+            else:
+                await asyncio.to_thread(indexer.close)
+        self._post_storage_callbacks = [
+            callback for callback in self._post_storage_callbacks
+            if getattr(callback, "__self__", None) is not indexer
+        ]
+        if self.coordinator is not None:
+            self.coordinator.set_frame_stored_callback(
+                self._fanout_callbacks(self._post_storage_callbacks)
+                if self._post_storage_callbacks else None
+            )
 
     def schedule_ocr_persistence(
         self, session_id: str, captured_at: datetime, text: str
@@ -533,10 +598,16 @@ class MultimediaRuntime:
             if aclose is not None:
                 await aclose()
             else:
-                await asyncio.to_thread(self.embedding_indexer.close)
+                close = getattr(self.embedding_indexer, "close", None)
+                if close is not None:
+                    await asyncio.to_thread(close)
         self.embedding_indexer = None
+        self._post_storage_callbacks = []
+        with self._indexing_state_lock:
+            self._session_memory_owners.clear()
+            self._session_generation_counter = 0
+            self._enabled_memory_owners.clear()
         self.coordinator = None
-        self._history_index_sessions.clear()
 
     @staticmethod
     def _positive_int(name: str, default: int) -> int:

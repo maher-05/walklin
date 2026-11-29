@@ -69,21 +69,23 @@ frontend integration is Mario's responsibility.
 
 ### Previous scenes / Image Retrieval
 
-Historical temporal questions such as "Where did I last see my bottle?"
-or "What did I see earlier?" are handled **before** Gemini/live-frame
-routing. Responses use `capability="history_search"`,
-`provider="local_history"`, `cloud_used=false`,
-`uncertainty="confirmed|uncertain|no_evidence"` and a
-`history_results` array with protected historical JPEG paths.
+Questions about earlier scenes (for example, "What did I see earlier?")
+are routed to historical memory before live-scene Gemini/YOLO/OCR routing.
 
-This requires the phone's persistent **Image Retrieval** Settings toggle
-to be enabled and the authenticated phone to own indexed earlier sessions.
-It does **not** consult an unrelated phone's frames. When the camera/session
-is inactive, clients should use `POST /api/v1/mobile/history/search` instead.
+`POST /api/v1/sessions/{session_id}/ask` requires a valid phone bearer,
+phone ownership of the session, and both `X-Walklin-Memory-Id` and
+`X-Walklin-Memory-Secret` headers for historical requests.
+The response uses `capability="history_search"`, `provider="local_history"`,
+`cloud_used=false`, `uncertainty="confirmed|uncertain|no_evidence"` and
+historical evidence metadata in `history_results`.
 
-See [Image Retrieval contract](image-memory-handoff.md).
-Only new opt-in sessions are automatically indexed; legacy data remains
-unowned unless explicitly verified and imported.
+Historical retrieval requires the persisted Image Retrieval toggle to be ON.
+It never searches another memory owner's frames or automatically claims
+old unowned sessions. If no assistant session is active, the phone can use
+`POST /api/v1/memory/ask` or `POST /api/v1/memory/search` instead.
+These endpoints return evidence metadata, not historical JPEG-preview URLs.
+
+See [Historical Memory API](memory-retrieval-api.md).
 
 Common errors:
 

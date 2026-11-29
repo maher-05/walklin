@@ -1,16 +1,13 @@
 
 import ipaddress
 import os
-import logging
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.core.auth import pairing_service
-from app.multimedia.history import history_store
 
-logger = logging.getLogger("walklin.history")
 
 
 router = APIRouter(
@@ -38,8 +35,6 @@ class PairingResponse(BaseModel):
     token_type: str
     expires_in_seconds: int
     device_id: str
-    history_id: str | None = None
-    history_secret: str | None = None
 
 
 @router.post(
@@ -68,9 +63,6 @@ def exchange_pairing_code(
 # Code-free phone enrollment; persistent history recovery is optional.
 class AutoEnrollMobileRequest(BaseModel):
     device_name: str = Field(min_length=1, max_length=80)
-    # Persist both in Android secure storage; send both after a backend restart.
-    history_id: str | None = Field(default=None, min_length=36, max_length=36)
-    history_secret: str | None = Field(default=None, min_length=32, max_length=128)
 
 
 _PRIVATE_PHONE_NETWORKS = tuple(
@@ -105,30 +97,10 @@ def auto_enroll_mobile(
     if os.getenv("WALKLIN_MOBILE_AUTO_ENROLL_ENABLED", "0") != "1":
         raise HTTPException(403, "Mobile auto-enrollment is disabled on this backend.")
     peer_address = _require_trusted_phone_peer(connection)
-    history_id = None
-    new_secret = None
-    if bool(body.history_id) != bool(body.history_secret):
-        raise HTTPException(422, "Provide both history_id and history_secret to recover saved scenes.")
-    try:
-        history_id, new_secret = history_store.create_or_resume(
-            body.history_id, body.history_secret
-        )
-    except HTTPException:
-        raise  # Never silently replace an inaccessible identity.
-    except Exception as exc:
-        if body.history_id:
-            raise HTTPException(503, "History recovery is unavailable.") from exc
-        # Preserve the established code-free mobile bootstrap when PostgreSQL
-        # or history schema is unavailable; no history permission is granted.
-        logger.warning("History enrollment unavailable (%s)", type(exc).__name__)
-    token, client = pairing_service.enroll_mobile(
-        body.device_name, peer_address, history_id=history_id
-    )
+    token, client = pairing_service.enroll_mobile(body.device_name, peer_address)
     return PairingResponse(
         access_token=token,
         token_type="bearer",
         expires_in_seconds=8 * 60 * 60,
         device_id=client.device_id,
-        history_id=history_id,
-        history_secret=new_secret,
     )

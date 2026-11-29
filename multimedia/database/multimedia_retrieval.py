@@ -12,16 +12,33 @@ _QUERY_STOPWORDS = {
     "please", "have", "has", "had", "in", "on", "at", "of", "to",
     "from", "that", "this", "object", "objects", "thing", "things",
     "read", "text", "tell", "me",
+    "qu", "est", "ce", "que", "j", "je", "ai", "vu", "avant", "où", "ou",
+    "dans", "mon", "ma", "mes", "quel", "quelle", "quels", "quelles", "à",
+    "vois", "voir", "décris", "decris",
+}
+
+_QUERY_ALIASES = {
+    "ordinateur": "laptop", "portable": "laptop", "tasse": "cup",
+    "sac": "backpack", "dos": "backpack", "carnet": "notebook",
+    "livre": "book", "bouteille": "bottle", "chaise": "chair",
+    "téléphone": "phone", "telephone": "phone", "clavier": "keyboard",
+    "souris": "mouse", "écran": "monitor", "ecran": "monitor",
 }
 
 
 def normalize_query_terms(query_text: str) -> set[str]:
     """Return deterministic content terms, excluding question boilerplate."""
-    return {
-        term
-        for term in re.findall(r"\w+", query_text.casefold())
-        if term not in _QUERY_STOPWORDS
-    }
+    terms: set[str] = set()
+    for term in re.findall(r"\w+", query_text.casefold()):
+        if term in _QUERY_STOPWORDS:
+            continue
+        canonical = _QUERY_ALIASES.get(term, term)
+        terms.add(canonical)
+        # Keep both simple plural and singular spellings because stored OCR
+        # text and detector labels are preserved verbatim.
+        if canonical.endswith("s") and len(canonical) > 3:
+            terms.add(canonical[:-1])
+    return terms
 
 
 def search_multimedia_frames(
@@ -30,7 +47,8 @@ def search_multimedia_frames(
     limit=3,
     session_id=None,
     start_time=None,
-    end_time=None
+    end_time=None,
+    owner_id=None,
 ):
     # Validate input
     if len(query_embedding) != 512:
@@ -78,6 +96,7 @@ def search_multimedia_frames(
                     obj.label,
                     obj.confidence AS object_confidence
                 FROM frames f
+                JOIN sessions s ON s.session_id = f.session_id
                 LEFT JOIN frame_embeddings e
                     ON e.frame_id = f.frame_id
                     AND e.embedding_type = 'openclip'
@@ -95,6 +114,7 @@ def search_multimedia_frames(
                       OR o.ocr_id IS NOT NULL
                       OR obj.object_id IS NOT NULL
                   )
+                  AND (%s::text IS NULL OR s.memory_owner_id = %s)
             """, (
                 embedding_string,
                 session_id,
@@ -102,7 +122,9 @@ def search_multimedia_frames(
                 start_time,
                 start_time,
                 end_time,
-                end_time
+                end_time,
+                owner_id,
+                owner_id,
             ))
 
             rows = cursor.fetchall()

@@ -8,6 +8,10 @@ export type PairedDevice = {
   expires_in_seconds: number;
   device_id: string;
 };
+export type MemoryIdentity = { ownerId: string; secret: string };
+export type MemorySettings = { image_retrieval_enabled: boolean };
+export type MemoryResult = { frame_id: string; session_id: string; captured_at: string; semantic_similarity: number | null; ocr_texts: string[]; object_labels: string[]; supporting_ocr_texts: string[]; supporting_object_labels: string[]; status: 'confirmed'|'uncertain'|'no_evidence'; verified: boolean; explanation: string };
+export type MemoryAnswer = { results: MemoryResult[]; status: 'confirmed'|'uncertain'|'no_evidence'; explanation: string; answer: string };
 
 export type WalklinSession = {
   session_id: string;
@@ -429,12 +433,13 @@ export async function autoEnrollMobile(signal?: AbortSignal): Promise<PairedDevi
 
 export async function createSession(
   device: PairedDevice,
-  language: 'en' | 'fr'
+  language: 'en' | 'fr', identity?: MemoryIdentity
 ): Promise<WalklinSession> {
   const session = await apiRequest<WalklinSession>(
     '/sessions',
     {
       method: 'POST',
+      headers: identity ? {'X-Walklin-Memory-Id': identity.ownerId, 'X-Walklin-Memory-Secret': identity.secret} : undefined,
       body: JSON.stringify({
         device_id: device.device_id,
         language,
@@ -448,6 +453,22 @@ export async function createSession(
     throw new Error('The backend did not return a session ID.');
   }
   return session;
+}
+
+export async function registerMemoryIdentity(token: string, memory_secret: string, memory_owner_id?: string) {
+  return apiRequest<{memory_owner_id: string}>('/memory/identity', {method:'POST', body:JSON.stringify({memory_secret,memory_owner_id})}, token);
+}
+export async function getMemorySettings(token: string, identity: MemoryIdentity) {
+  return memoryRequest<MemorySettings>('/memory/settings', token, identity);
+}
+export async function setMemorySettings(token: string, identity: MemoryIdentity, enabled: boolean) {
+  return memoryRequest<MemorySettings>('/memory/settings', token, identity, {method:'PUT',body:JSON.stringify({image_retrieval_enabled:enabled})});
+}
+export async function askHistoricalMemory(token: string, identity: MemoryIdentity, query_text: string, language: 'en'|'fr') {
+  return memoryRequest<MemoryAnswer>('/memory/ask',token,identity,{method:'POST',body:JSON.stringify({query_text,language})});
+}
+async function memoryRequest<T>(path:string,token:string,identity:MemoryIdentity, options:RequestInit={}) {
+  return apiRequest<T>(path,{...options,headers:{...options.headers,'X-Walklin-Memory-Id':identity.ownerId,'X-Walklin-Memory-Secret':identity.secret}},token);
 }
 
 export async function endSession(

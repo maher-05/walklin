@@ -233,6 +233,36 @@ general scene wordings return a truthful YOLO object summary; explicit OCR,
 count, supported presence and safety/identity limitations remain. Do not copy
 backend intent logic to the frontend.
 
+## Phone Settings — Image Retrieval (new)
+
+Mario should add an **Image Retrieval** setting, default OFF and independent
+of Gemini consent and Hands-Free Mode. The backend stores this setting in
+PostgreSQL, not in a local environment variable.
+
+After code-free mobile enrollment, the phone generates a high-entropy secret
+(at least 32 characters) and registers with
+`POST /api/v1/memory/identity`. Save both the returned `memory_owner_id`
+and the phone-held `memory_secret` in secure device storage; preserve them
+across app restarts and re-enrollments. Code-free enrollment itself does
+**not** return a historical-memory identity or secret.
+
+Send `X-Walklin-Memory-Id` and `X-Walklin-Memory-Secret` with new session
+creation and all memory settings/search/ask requests, along with the phone's
+normal bearer token. The setting uses:
+
+- `GET /api/v1/memory/settings`
+- `PUT /api/v1/memory/settings` with `image_retrieval_enabled`
+
+Saved-scene retrieval uses `POST /api/v1/memory/search` and
+`POST /api/v1/memory/ask`, including when the camera is off. A user can
+only retrieve scenes attached to their authenticated memory identity;
+old, unowned sessions are not automatically claimed.
+
+The current memory API returns evidence and frame metadata; it does not
+provide an authenticated historical JPEG-preview endpoint.
+
+See [Historical Memory API](memory-retrieval-api.md) for the complete contract.
+
 ## Validation
 
 Run the Python tests on Maher's Windows laptop:

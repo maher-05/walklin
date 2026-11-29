@@ -1,4 +1,5 @@
 
+import asyncio
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Literal
@@ -7,6 +8,7 @@ from uuid import uuid4
 from fastapi import (
     APIRouter,
     Depends,
+    Header,
     HTTPException,
     status,
 )
@@ -19,6 +21,7 @@ from app.core.auth import (
 from app.core.dashboard_links import dashboard_link_service
 from app.multimedia.runtime import multimedia_runtime
 from app.streaming.manager import stream_manager
+from app.memory.store import MemoryStoreUnavailable, memory_store
 
 
 router = APIRouter(
@@ -77,6 +80,8 @@ async def create_session(
         PairedClient,
         Depends(get_current_client),
     ],
+    memory_owner_id: Annotated[str | None, Header(alias="X-Walklin-Memory-Id")] = None,
+    memory_secret: Annotated[str | None, Header(alias="X-Walklin-Memory-Secret")] = None,
 ) -> SessionResponse:
 
     if (
@@ -101,7 +106,25 @@ async def create_session(
     )
 
     sessions[session.session_id] = session
-    await multimedia_runtime.session_created(session.session_id)
+    session_memory_owner_id: str | None = None
+    if memory_owner_id or memory_secret:
+        if not memory_owner_id or not memory_secret:
+            sessions.pop(session.session_id, None)
+            raise HTTPException(401, "Persistent memory credentials are required together")
+        try:
+            owner = await asyncio.to_thread(memory_store.authenticate, memory_owner_id, memory_secret)
+            await asyncio.to_thread(memory_store.attach_session, session.session_id, owner.owner_id)
+            session_memory_owner_id = owner.owner_id
+        except PermissionError as exc:
+            sessions.pop(session.session_id, None)
+            raise HTTPException(401, "Invalid persistent memory credentials") from exc
+        except ValueError as exc:
+            sessions.pop(session.session_id, None)
+            raise HTTPException(422, str(exc)) from exc
+        except MemoryStoreUnavailable as exc:
+            sessions.pop(session.session_id, None)
+            raise HTTPException(503, "Persistent memory storage is unavailable") from exc
+    await multimedia_runtime.session_created(session.session_id, session_memory_owner_id)
 
     return session
 

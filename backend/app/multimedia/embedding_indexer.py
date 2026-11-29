@@ -12,6 +12,7 @@ import subprocess
 import threading
 import uuid
 from pathlib import Path
+from collections.abc import Callable
 
 from app.multimedia.contracts import StoredFrame
 
@@ -197,11 +198,18 @@ class _EmbeddingWorker:
 
 
 class EmbeddingIndexer:
-    def __init__(self, repository, *, max_pending: int = 8) -> None:
+    def __init__(
+        self,
+        repository,
+        *,
+        max_pending: int = 8,
+        is_eligible: Callable[[StoredFrame], bool] | None = None,
+    ) -> None:
         if max_pending < 1:
             raise ValueError("max_pending must be positive")
         self.repository = repository
         self.max_pending = max_pending
+        self._is_eligible = is_eligible
         self._pending = 0
         self._lock = threading.Lock()
         self._write_fence = threading.Lock()
@@ -225,6 +233,11 @@ class EmbeddingIndexer:
         if not interpreter.is_file() or not script.is_file():
             return None
         return interpreter, script
+
+    @classmethod
+    def available(cls) -> bool:
+        """Return whether the dedicated worker environment is present."""
+        return cls._paths() is not None
 
     @staticmethod
     def _frame_path(stored: StoredFrame) -> Path:
@@ -257,6 +270,8 @@ class EmbeddingIndexer:
 
     def submit(self, stored: StoredFrame) -> bool:
         """Admit one persisted JPEG without starting a process or doing I/O."""
+        if self._is_eligible is not None and not self._is_eligible(stored):
+            return False
         if not hasattr(self.repository, "store_embedding") or self._paths() is None:
             return False
         try:
@@ -280,21 +295,26 @@ class EmbeddingIndexer:
 
     def _image_task(self, stored: StoredFrame) -> None:
         try:
+            if self._is_eligible is not None and not self._is_eligible(stored):
+                self._forget(stored.frame_id)
+                return
             path = self._frame_path(stored)
             future = self._worker_for_use().request("image", str(path), self._request_timeout)
             embedding = _validate_embedding(future.result(timeout=self._request_timeout + 0.5))
-            persistence = self._persistence.submit(self._persist_embedding, stored.frame_id, embedding)
+            persistence = self._persistence.submit(self._persist_embedding, stored, embedding)
             persistence.add_done_callback(lambda done: self._finish_persistence(stored.frame_id, done))
         except Exception as exc:
             logger.warning("Frame embedding failed (%s)", type(exc).__name__)
             self._forget(stored.frame_id)
 
-    def _persist_embedding(self, frame_id: str, embedding: list[float]) -> None:
+    def _persist_embedding(self, stored: StoredFrame, embedding: list[float]) -> None:
         with self._write_fence:
             with self._lock:
                 if self._closed:
                     raise RuntimeError("Embedding indexer is closed")
-            self.repository.store_embedding(frame_id, embedding)
+            if self._is_eligible is not None and not self._is_eligible(stored):
+                raise RuntimeError("Frame owner is no longer eligible for indexing")
+            self.repository.store_embedding(stored.frame_id, embedding)
 
     def _finish_persistence(self, frame_id: str, future: concurrent.futures.Future[None]) -> None:
         try:

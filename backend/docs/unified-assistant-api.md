@@ -67,6 +67,26 @@ The app should persist the user's cloud consent choice in Settings (default
 OFF) and pass it for every typed, manual-voice or hands-free question; this
 frontend integration is Mario's responsibility.
 
+### Previous scenes / Image Retrieval
+
+Questions about earlier scenes (for example, "What did I see earlier?")
+are routed to historical memory before live-scene Gemini/YOLO/OCR routing.
+
+`POST /api/v1/sessions/{session_id}/ask` requires a valid phone bearer,
+phone ownership of the session, and both `X-Walklin-Memory-Id` and
+`X-Walklin-Memory-Secret` headers for historical requests.
+The response uses `capability="history_search"`, `provider="local_history"`,
+`cloud_used=false`, `uncertainty="confirmed|uncertain|no_evidence"` and
+historical evidence metadata in `history_results`.
+
+Historical retrieval requires the persisted Image Retrieval toggle to be ON.
+It never searches another memory owner's frames or automatically claims
+old unowned sessions. If no assistant session is active, the phone can use
+`POST /api/v1/memory/ask` or `POST /api/v1/memory/search` instead.
+These endpoints return evidence metadata, not historical JPEG-preview URLs.
+
+See [Historical Memory API](memory-retrieval-api.md).
+
 Common errors:
 
 - `401`: bearer token missing, expired, or invalid.

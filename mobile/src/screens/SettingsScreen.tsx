@@ -8,6 +8,7 @@ import colors from '../constants/colors';
 import type { SpeechSpeed } from '../services/speechService';
 import SessionControl from '../components/SessionControl';
 import BackendConnectionSettings from '../components/BackendConnectionSettings';
+import MemoryFeatures from '../components/MemoryFeatures';
 
 export default function SettingsScreen() {
   const { preferences: p, assistant: a } = useWalklin();
@@ -19,6 +20,7 @@ export default function SettingsScreen() {
     <Heading eyebrow={t.preferences} title={t.settings} description={t.settingsIntro} />
     <SessionControl />
     <BackendConnectionSettings />
+    <MemoryFeatures />
     {p.saveFailed && <Notice text={t.saveError} error />}
     <Card><Text style={styles.sectionTitle}>{t.language}</Text><Text style={styles.body}>{t.languageHint}</Text>
       <View accessibilityRole="radiogroup" style={{ gap: 10 }}>{(['English', 'French'] as const).map(language => <Pressable key={language} accessibilityRole="radio" accessibilityState={{ checked: p.language === language }}

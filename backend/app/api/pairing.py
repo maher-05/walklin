@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from app.core.auth import pairing_service
 
 
+
 router = APIRouter(
     prefix="/pairing",
     tags=["Pairing"],
@@ -59,8 +60,7 @@ def exchange_pairing_code(
     )
 
 
-# The dashboard keeps its existing pairing exchange and its separate
-# eight-digit dashboard-link approval process. Only phone onboarding changes.
+# Code-free phone enrollment; persistent history recovery is optional.
 class AutoEnrollMobileRequest(BaseModel):
     device_name: str = Field(min_length=1, max_length=80)
 

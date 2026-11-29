@@ -10,6 +10,8 @@ import copy from '../constants/copy';
 import type { AssistantState, Language } from '../types/assistant';
 import { releaseWakeAudio } from '../services/wakeAudioGuard';
 import { useLocalAudio } from './useLocalAudio';
+import { getOrRegisterMemoryIdentity } from '../services/memoryIdentity';
+import { registerMemoryIdentity } from '../services/walklinApi';
 
 /** Mounted once above routes; owns the existing publisher and its operation fence. */
 export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEnabled: boolean, backend?: { isSwitching(): boolean; clearAuthorization(): void }) {
@@ -21,6 +23,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
   const [speechStatus, setSpeechStatus] = useState<SpeechStatus>('idle');
   useEffect(() => subscribeSpeech(setSpeechStatus), []);
   const [pairedDevice, setPairedDevice] = useState<PairedDevice | null>(null);
+  const [memoryIdentity, setMemoryIdentity] = useState<{ownerId:string;secret:string}|null>(null);
   const authenticationExpiresAt = useRef(0);
   const [authenticationNotice, setAuthenticationNotice] = useState<'expired' | 'cleanup-unconfirmed' | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
@@ -76,6 +79,9 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       authenticationExpiresAt.current = enrolledAt.current + device.expires_in_seconds * 1000;
       deviceRef.current = device;
       setPairedDevice(device);
+      const identity = await getOrRegisterMemoryIdentity(device.access_token, async (body: {memory_secret:string;memory_owner_id?:string}) => registerMemoryIdentity(device.access_token, body.memory_secret, body.memory_owner_id));
+      if (!mountedRef.current || flight.signal.aborted) return;
+      setMemoryIdentity(identity);
       setAutomaticEnrollmentPaused(false);
       setAuthenticationNotice(current => current === 'expired' ? null : current);
     } catch {
@@ -302,7 +308,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
       const cameraPermission = permission?.granted ? permission : await requestPermission();
       if (!cameraPermission.granted) { setSessionError(copy[selectedLanguage].cameraDenied); setState('inactive'); return; }
       if (!current()) return;
-      session = await createSession(pairedDevice, french ? 'fr' : 'en');
+      session = await createSession(pairedDevice, french ? 'fr' : 'en', memoryIdentity ?? undefined);
       if (!current()) {
         try { await endSession(session.session_id, pairedDevice.access_token); }
         catch (error) {
@@ -490,7 +496,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     visualAnswer, askingVisualQuestion, visualError, submitVisualQuestion, cancelAiRequests,
     runDevOcr, runDevObjects,
     ownsActiveCamera, acknowledgeEndedSession, readRecognizedText,
-    cameraStream, isStarting: state === 'starting' || state === 'stopping',
+    memoryIdentity, cameraStream, isStarting: state === 'starting' || state === 'stopping',
     isActive: state === 'active' || (state === 'error' && activeSession !== null) };
 }
 export type AssistantSession = ReturnType<typeof useAssistantSession>;

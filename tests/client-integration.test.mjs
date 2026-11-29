@@ -15,6 +15,7 @@ function loadMobile(name, imports = {}, globals = {}) {
   const wakeGuard = { releaseWakeAudio: async () => true };
   imports = { './wakeAudioGuard': wakeGuard, '../services/wakeAudioGuard': wakeGuard, ...imports };
   const resolvedImports = { ...imports };
+  resolvedImports['../services/memoryIdentity'] ??= { getOrRegisterMemoryIdentity: async () => ({ ownerId: 'memory-owner', secret: 'test-memory-secret' }) };
   if (name === 'services/walklinApi.ts') {
     const lifetime = new AbortController();
     resolvedImports['expo/fetch'] = { fetch: globals.fetch };

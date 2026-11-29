@@ -41,13 +41,13 @@ export async function request<T>(path: string, token: string, options: RequestIn
 export function errorFeedback(error: unknown, french: boolean): string {
   if (error instanceof ApiError) {
     const messages: Record<number, [string, string]> = {
-      400: ['Invalid or expired approval code.', 'Code invalide ou expiré.'],
+      400: ['Invalid or expired request.', 'Demande invalide ou expirée.'],
       503: ['Backend temporarily unavailable. Try again shortly.', 'Serveur temporairement indisponible. Réessayez bientôt.'],
-      401: ['Invalid or expired credentials. Pair again.', 'Identifiants invalides ou expirés. Recommencez l’appairage.'],
+      401: ['Invalid or expired credentials. Request access again.', 'Identifiants invalides ou expirés. Demandez à nouveau l’accès.'],
       403: ['Access denied. Use a dashboard token.', 'Accès refusé. Utilisez un jeton dashboard.'],
       404: ['Resource missing or no longer authorized.', 'Ressource absente ou autorisation retirée.'],
       409: ['Session ended or phone publisher not ready. Start streaming on the phone first.', 'Session terminée ou diffusion indisponible. Démarrez la diffusion sur le téléphone.'],
-      422: ['Invalid request. Check the session ID and pairing code.', 'Requête invalide. Vérifiez l’ID de session et le code.'],
+      422: ['Invalid request. Check the connection and try again.', 'Requête invalide. Vérifiez la connexion et réessayez.'],
       429: ['Too many requests or viewers. Disconnect unused viewers and retry later.', 'Trop de requêtes ou de spectateurs. Déconnectez les autres spectateurs et réessayez.'],
     };
     const message = messages[error.status];

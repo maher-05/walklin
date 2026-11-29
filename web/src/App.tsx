@@ -77,7 +77,7 @@ export default function App() {
 
       {/* Main application content */}
       <main id="main-content" tabIndex={-1} className="main-content">
-        {authorizationExpired && <p role="alert">{language === 'fr' ? 'Autorisation expirée. Appairez de nouveau ce navigateur.' : 'Authorization expired. Pair this browser again.'}</p>}
+        {authorizationExpired && <p role="alert">{language === 'fr' ? 'Autorisation expirée. Demandez de nouveau l\u2019acc\u00e8s au t\u00e9l\u00e9phone.' : 'Authorization expired. Request access from a phone again.'}</p>}
         {storageError && <p role="alert">{language === 'fr' ? 'Préférences non enregistrées.' : 'Preferences could not be saved.'}</p>}
         {/* Page title and demo status */}
         <Topbar
@@ -94,7 +94,6 @@ export default function App() {
             paired={!!dashboardToken}
             backendStatus={backendStatus}
             overview={authorizedOverview}
-            onPaired={changeDashboardToken}
             onOpenLiveSession={() => navigate('Live Session')}
             onOpenLinking={() => navigate('Device Linking')}
           />
@@ -108,9 +107,9 @@ export default function App() {
   <LiveSessionPage onOpenLinking={() => navigate('Device Linking')} language={language} dashboardToken={dashboardToken} onTokenChange={changeDashboardToken} onOverview={setOverview} />
 </div>
 
-        {activePage === 'Device Linking' && (dashboardToken ? <div className="page-stack">
-          <DeviceLinking key={dashboardToken} token={dashboardToken} french={language === 'fr'} onAuthLost={() => changeDashboardToken('')} />
-          <section className="content-card">
+        {activePage === 'Device Linking' && (<div className="page-stack">
+          <DeviceLinking french={language === 'fr'} onAuthorized={changeDashboardToken} />
+          {dashboardToken && <section className="content-card">
             <h3>{language === 'fr' ? 'Téléphones autorisés' : 'Authorized phones'}</h3>
             {!authorizedOverview
               ? <p role="status">{language === 'fr' ? 'Autorisations indisponibles' : 'Authorization data unavailable'}</p>
@@ -119,8 +118,8 @@ export default function App() {
                 : <ul className="phone-list">{authorizedOverview.phones.map(phone => <li key={phone.link_id}>
                   <div><strong>{phone.phone_name}</strong><small>{new Date(phone.approved_at).toLocaleString(language)}</small></div>
                 </li>)}</ul>}
-          </section>
-        </div> : <section className="content-card"><h3>{language === 'fr' ? 'Appairez ce navigateur' : 'Pair this browser first'}</h3><button className="primary-button" onClick={() => navigate('Dashboard')}>{t.dashboard}</button></section>)}
+          </section>}
+        </div>)}
         {/* Application settings */}
         {activePage === 'Settings' && (
           <SettingsPage

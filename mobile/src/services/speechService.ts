@@ -36,11 +36,18 @@ export function speechChunks(message: string, limit: number): string[] {
   if (remaining) chunks.push(remaining);
   return chunks;
 }
-type SpeechOptions = { remember?: boolean; signal?: AbortSignal; onComplete?: (played: boolean) => void };
+let speechOwner: symbol | null = null;
+export function reserveSpeech(owner: symbol) {
+  if (speechOwner || speechActive) return null;
+  speechOwner = owner;
+  return () => { if (speechOwner === owner) speechOwner = null; };
+}
+
+type SpeechOptions = { remember?: boolean; signal?: AbortSignal; onComplete?: (played: boolean) => void; owner?: symbol };
 
 export async function speak(message: string, language: SpeechLanguage = 'english',
-  { remember = true, signal, onComplete }: SpeechOptions = {}): Promise<void> {
-  if (!message.trim() || signal?.aborted) { onComplete?.(false); return; }
+  { remember = true, signal, onComplete, owner }: SpeechOptions = {}): Promise<void> {
+  if ((speechOwner && speechOwner !== owner) || !message.trim() || signal?.aborted) { onComplete?.(false); return; }
   const attempt = ++generation;
   speechActive = true;
   completePlayback?.(false);
@@ -92,7 +99,7 @@ export async function speak(message: string, language: SpeechLanguage = 'english
     say(0);
   } catch { finish('error'); }
 }
-export async function stopSpeaking(): Promise<void> {
+export async function stopSpeaking(): Promise<boolean> {
   const attempt = ++generation;
   try {
     await Speech.stop();
@@ -100,8 +107,10 @@ export async function stopSpeaking(): Promise<void> {
       speechActive = false;
       publish('idle');
     }
+    return attempt === generation;
   } catch {
     if (attempt === generation) publish('error');
+    return false;
   } finally {
     if (attempt === generation) {
       const complete = completePlayback;
@@ -111,7 +120,7 @@ export async function stopSpeaking(): Promise<void> {
   }
 }
 
-export function speakToCompletion(message: string, language: SpeechLanguage, signal: AbortSignal): Promise<boolean> {
+export function speakToCompletion(message: string, language: SpeechLanguage, signal: AbortSignal, owner?: symbol): Promise<boolean> {
   return new Promise(resolve => {
     if (signal.aborted) { resolve(false); return; }
     const playback = new AbortController();
@@ -128,6 +137,6 @@ export function speakToCompletion(message: string, language: SpeechLanguage, sig
       complete(false);
     }, 60000);
     signal.addEventListener('abort', abort, { once: true });
-    void speak(message, language, { remember: false, signal: playback.signal, onComplete: complete });
+    void speak(message, language, { remember: false, signal: playback.signal, onComplete: complete, owner });
   });
 }

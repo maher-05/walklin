@@ -1,4 +1,10 @@
 
+# Walklin's hybrid backend processes frames on CPU. Disable OpenCV's
+# opportunistic OpenCL initialization BEFORE importing CV2 through other
+# modules; this avoids driver-dependent Windows GPU context warnings.
+import os
+os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
+
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -13,6 +19,8 @@ from app.api.sessions import (
     router as sessions_router,
 )
 from app.api.dashboard_links import router as dashboard_links_router
+from app.api.dashboard_access import router as dashboard_access_router
+from app.api.dashboard_voice import router as dashboard_voice_router
 from app.api.webrtc import (
     router as webrtc_router,
 )
@@ -25,6 +33,8 @@ from app.api.multimedia import router as multimedia_router
 from app.api.ask import router as ask_router
 from app.core.auth import pairing_service
 from app.core.dashboard_links import dashboard_link_service
+from app.core.dashboard_access import dashboard_access_service
+from app.core.dashboard_voice import dashboard_voice_service
 from app.multimedia.runtime import multimedia_runtime
 from app.streaming.manager import stream_manager
 
@@ -34,6 +44,8 @@ async def lifespan(app: FastAPI):
     pairing_service.start()
     # Links use the same local-development, process-memory lifecycle as tokens.
     dashboard_link_service.reset()
+    dashboard_access_service.reset()
+    dashboard_voice_service.reset()
     await multimedia_runtime.start(stream_manager)
 
     try:
@@ -82,6 +94,8 @@ def health_check() -> HealthResponse:
 api_router.include_router(pairing_router)
 api_router.include_router(sessions_router)
 api_router.include_router(dashboard_links_router)
+api_router.include_router(dashboard_access_router)
+api_router.include_router(dashboard_voice_router)
 api_router.include_router(webrtc_router)
 api_router.include_router(ocr_router)
 api_router.include_router(objects_router)

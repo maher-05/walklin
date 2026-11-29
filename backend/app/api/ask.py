@@ -6,6 +6,7 @@ flight gates remain the single implementation of inference.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -18,6 +19,8 @@ from app.api.visual_questions import VisualQuestionRequest, visual_question
 from app.core.auth import PairedClient, get_current_client
 
 router = APIRouter(prefix="/sessions", tags=["Unified assistant"])
+# Uvicorn config already enables this logger at INFO in the hybrid console.
+logger = logging.getLogger("uvicorn.error")
 
 
 class AskRequest(BaseModel):
@@ -45,8 +48,9 @@ _GROUNDED_INTENTS = {"objects", "presence", "count", "text"}
 def _route(question: str, cloud_consent: bool = False) -> str:
     """Explicit opt-in makes Gemini first for *every* current-frame question.
 
-    With cloud disabled, supported questions use the local YOLO/OCR path.
-    Other questions still reach the local-only honest visual fallback.
+    With cloud disabled, task-based routing uses OCR for reading, YOLO
+    for object/count/presence and any otherwise-unclassified scene question.
+    Explicitly unsupported categories still use the honest local refusal.
     """
     if cloud_consent:
         return "visual"
@@ -60,7 +64,11 @@ async def ask(
     client: Annotated[PairedClient, Depends(get_current_client)],
 ) -> AskResponse:
     question = request.question.strip()
-    if _route(question, request.cloud_consent) == "grounded":
+    intent = _intent(question)
+    route = _route(question, request.cloud_consent)
+    # Only log the intent and selected engine. Spoken text and visual data stay private.
+    logger.info("ask routing intent=%s route=%s cloud_consent=%s", intent, route, request.cloud_consent)
+    if route == "grounded":
         result = await answer_question(session_id, QuestionRequest(question=question), client)
         capability: Literal["object_detection", "ocr", "visual_question", "local_fallback", "unsupported"] = (
             "ocr" if result.capability == "ocr"

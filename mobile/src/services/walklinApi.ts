@@ -169,7 +169,7 @@ export async function apiRequest<T>(
 ): Promise<T> {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new Error('Invalid backend request path.');
   const baseUrl = getApiBaseUrl();
-  const request = backendConnection.beginRequest(token, path !== '/health' && options.method !== undefined && options.method !== 'GET');
+  const request = backendConnection.beginRequest(token, path !== '/health' && path !== '/pairing/mobile/auto-enroll' && options.method !== undefined && options.method !== 'GET');
   try {
     return await requestBackend(baseUrl, path, options, token, timeoutMs, send, request.signal);
   } finally {
@@ -368,7 +368,7 @@ export async function askWalklin(
   signal?: AbortSignal,
 ): Promise<AskResponse> {
   const trimmed = question.trim();
-  if (!trimmed || trimmed.length > 300) throw new Error('Enter a question of 1 to 300 characters.');
+  if (!trimmed || Array.from(trimmed).length > 300) throw new Error('Enter a question of 1 to 300 characters.');
   const result = await apiRequest<AskResponse>(
     `/sessions/${encodeURIComponent(sessionId)}/ask`,
     { method: 'POST', body: JSON.stringify({ question: trimmed, cloud_consent: cloudConsent }), signal },
@@ -412,25 +412,18 @@ export async function hasCameraFrame(sessionId: string, token: string, signal: A
   return stats.buffered_frames > 0;
 }
 
-export async function pairMobile(pairingCode: string): Promise<PairedDevice> {
-  if (!/^\d{6}$/.test(pairingCode)) {
-    throw new Error('Pairing code must contain exactly six digits.');
-  }
-
+export async function autoEnrollMobile(signal?: AbortSignal): Promise<PairedDevice> {
   const owner = backendConnection.getSignal();
-  const device = await apiRequest<PairedDevice>('/pairing/exchange', {
-    method: 'POST',
-    body: JSON.stringify({
-      pairing_code: pairingCode,
-      device_name: 'Walklin Android Phone',
-      client_type: 'mobile',
-    }),
-  });
-
-  if (!device?.access_token || !device?.device_id) {
-    throw new Error('The backend returned an invalid pairing response.');
+  const device = await apiRequest<PairedDevice>('/pairing/mobile/auto-enroll', {
+    method: 'POST', expectedStatus: 201, signal,
+    body: JSON.stringify({ device_name: 'Walklin Android Phone' }),
+  }, undefined, 8000);
+  if (!device || typeof device.access_token !== 'string' || !device.access_token ||
+      typeof device.device_id !== 'string' || !device.device_id || device.token_type !== 'bearer' ||
+      !Number.isFinite(device.expires_in_seconds) || device.expires_in_seconds <= 0) {
+    throw new Error('Invalid mobile enrollment response.');
   }
-  if (!backendConnection.authorize(device.access_token, owner)) throw new RequestCancelledError();
+  if (signal?.aborted || !backendConnection.authorize(device.access_token, owner)) throw new RequestCancelledError();
   return device;
 }
 

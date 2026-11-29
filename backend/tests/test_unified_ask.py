@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from fastapi import HTTPException
 
 from app.api import ask
@@ -72,19 +73,21 @@ def test_scene_question_forwards_explicit_cloud_consent(monkeypatch) -> None:
     assert response.cloud_used is True
 
 
-def test_cloud_denied_scene_uses_existing_local_fallback(monkeypatch) -> None:
-    visual = AsyncMock(return_value=result(
-        capability="local_fallback", provider="local_fallback", cloud_used=False,
-        answer="This question is outside the current local perception capabilities.",
-        uncertainty="not_available",
+def test_cloud_denied_scene_uses_yolo_object_summary(monkeypatch) -> None:
+    """An open-ended scene query is locally grounded, not rejected for wording."""
+    grounded = AsyncMock(return_value=result(
+        capability="object_detection", provider="local_yolo", cloud_used=False,
+        answer="I can detect: laptop.", uncertainty="detections",
     ))
+    visual = AsyncMock()
+    monkeypatch.setattr(ask, "answer_question", grounded)
     monkeypatch.setattr(ask, "visual_question", visual)
     response = invoke(ask.AskRequest(question="What is happening around me?", cloud_consent=False))
-    request = visual.await_args.args[1]
-    assert request.cloud_consent is False
-    assert response.capability == "local_fallback"
+    grounded.assert_awaited_once()
+    visual.assert_not_awaited()
+    assert response.capability == "object_detection"
+    assert response.provider == "local_yolo"
     assert response.cloud_used is False
-    assert response.uncertainty == "not_available"
 
 
 def test_handler_authorization_and_worker_errors_are_preserved(monkeypatch) -> None:
@@ -153,3 +156,175 @@ def test_unconsented_text_in_scene_uses_ocr_even_with_scene_phrase(monkeypatch) 
     grounded.assert_awaited_once()
     visual.assert_not_awaited()
     assert response.capability == "ocr"
+
+
+# Spoken-question regression coverage: Whisper often returns a natural phrase
+# rather than the exact typed "What objects do you see?" wording.
+@pytest.mark.parametrize(
+    ("transcript", "expected_intent"),
+    [
+        ("What can you see?", "objects"),
+        ("What can you see in front of me now?", "objects"),
+        ("What do you see in front of me right now?", "objects"),
+        ("What are you seeing right now?", "objects"),
+        ("What can I see in front of me?", "objects"),
+        ("What you can see in front of me now?", "objects"),
+        ("Can you see what's in front of me now?", "objects"),
+        ("Could you tell me what is in front of me?", "objects"),
+        ("What do you see around me?", "objects"),
+        ("Tell me what you can see.", "objects"),
+        ("Can you tell me what you see?", "objects"),
+        ("What's in front of me?", "objects"),
+        ("What’s around me?", "objects"),
+        ("Can you see anything?", "objects"),
+        ("What objects can you see?", "objects"),
+        ("Describe the scene.", "objects"),
+        ("Describe my surroundings.", "objects"),
+        ("Que voyez-vous ?", "objects"),
+        ("Qu'est-ce que tu vois ?", "objects"),
+        ("Qu’est-ce qu’il y a devant moi ?", "objects"),
+        ("Décris la scène.", "objects"),
+        ("Is there a bottle?", "presence"),
+        ("Can you see a chair?", "presence"),
+        ("How many bottles do you see?", "count"),
+        ("Combien de bouteilles vois-tu ?", "count"),
+        ("Read the text in front of me.", "text"),
+        ("What words are on this sign?", "text"),
+        ("What words are printed on the page?", "text"),
+        ("Can you read these words?", "text"),
+        ("Quels mots sont sur le panneau ?", "text"),
+        ("Lisez le texte devant moi.", "text"),
+        ("What is happening around me?", "objects"),
+        ("Could you describe whatever is ahead of us?", "objects"),
+        ("Give me an overview of this place.", "objects"),
+        ("Tell me about my immediate surroundings in your own words.", "objects"),
+        ("Describe the room using your own words.", "objects"),
+        ("Please explain the scene in your own words.", "objects"),
+        ("Décris la scène avec tes propres mots.", "objects"),
+        ("Anything notable nearby at the moment?", "objects"),
+        ("What sort of environment am I in?", "objects"),
+        ("Are you able to describe this?", "objects"),
+        ("Is there anything visible here?", "objects"),
+        ("What is the weather?", "unsupported"),
+        ("Who is that person?", "unsupported"),
+        ("What color is that car?", "unsupported"),
+        ("What is that person doing?", "unsupported"),
+        ("What should I do next?", "unsupported"),
+        ("What time is it?", "unsupported"),
+        ("Is it safe to cross the road?", "unsupported"),
+    ],
+)
+def test_spoken_intent_classification(transcript: str, expected_intent: str) -> None:
+    from app.api.questions import _intent
+
+    assert _intent(transcript) == expected_intent
+    expected_route = "visual" if expected_intent == "unsupported" else "grounded"
+    assert ask._route(transcript, cloud_consent=False) == expected_route
+    assert ask._route(transcript, cloud_consent=True) == "visual"
+
+
+@pytest.mark.parametrize(
+    "transcript",
+    [
+        "What can you see?",
+        "What can you see in front of me now?",
+        "What are you seeing right now?",
+        "Can you see what's in front of me now?",
+        "Could you describe whatever is ahead of us?",
+        "Anything notable nearby at the moment?",
+        "What is happening around me?",
+        "Describe the room using your own words.",
+        "Tell me what you can see.",
+        "What's in front of me?",
+        "Describe my surroundings.",
+        "Qu'est-ce que tu vois ?",
+    ],
+)
+def test_spoken_object_question_reaches_yolo_without_gemini(
+    monkeypatch, transcript: str
+) -> None:
+    grounded = AsyncMock(return_value=result(
+        provider="local_yolo", capability="object_detection", language="en",
+        answer="I can detect: laptop, bottle.",
+    ))
+    visual = AsyncMock()
+    monkeypatch.setattr(ask, "answer_question", grounded)
+    monkeypatch.setattr(ask, "visual_question", visual)
+
+    response = invoke(ask.AskRequest(question=transcript, cloud_consent=False))
+    grounded.assert_awaited_once()
+    visual.assert_not_awaited()
+    assert response.capability == "object_detection"
+    assert response.provider == "local_yolo"
+    assert response.cloud_used is False
+
+
+@pytest.mark.parametrize("transcript", [
+    "What can you see around me?",
+    "What can you see in front of me now?",
+    "Can you see what's in front of me now?",
+])
+def test_cloud_off_local_visual_fallback_uses_yolo_for_spoken_scene(monkeypatch, transcript: str) -> None:
+    """The visual-question endpoint also shares the corrected intent classifier."""
+    from app.api import visual_questions
+
+    yolo = AsyncMock(return_value={
+        "model": "yolo26n",
+        "detections": [{"label": "laptop", "confidence": 0.94, "bbox_xyxy": [1, 2, 3, 4]}],
+    })
+    ocr = AsyncMock()
+    monkeypatch.setattr(visual_questions.detection_flight_gate, "run", yolo)
+    monkeypatch.setattr(visual_questions.ocr_flight_gate, "run", ocr)
+
+    answer = asyncio.run(
+        visual_questions._local_fallback(
+            image=__import__("numpy").zeros((8, 8, 3), dtype="uint8"),
+            question=transcript,
+            language="en",
+        )
+    )
+    yolo.assert_awaited_once()
+    ocr.assert_not_awaited()
+    assert answer["provider"] == "local_yolo"
+    assert answer["cloud_used"] is False
+    assert "laptop" in answer["answer"]
+
+
+@pytest.mark.parametrize("question", [
+    "Can you read what's printed on this?",
+    "How many bottles do you see?",
+    "Is there a laptop?",
+    "Is it safe to cross the street?",
+    "Who is that person?",
+    "What's the weather today?",
+    "What color is that car?",
+    "What is that person doing?",
+    "What should I do next?",
+    "What time is it?",
+])
+def test_sensitive_tasks_do_not_default_to_object_summary(question: str) -> None:
+    from app.api.questions import _intent
+
+    intent = _intent(question)
+    if question.startswith("Can you read"):
+        assert intent == "text"
+    elif question.startswith("How many"):
+        assert intent == "count"
+    elif question.startswith("Is there"):
+        assert intent == "presence"
+    else:
+        assert intent == "unsupported"
+
+
+@pytest.mark.parametrize("question", [
+    "I wonder what's around us today.",
+    "Anything remarkable in the picture at the moment?",
+    "Could you give me a sense of this room?",
+    "Just tell me whatever is visible.",
+])
+def test_unrecognized_natural_camera_wording_still_uses_yolo(question: str) -> None:
+    from app.api.questions import _intent
+
+    assert _intent(question) == "objects"
+    assert ask._route(question, cloud_consent=False) == "grounded"
+    assert ask._route(question, cloud_consent=True) == "visual"

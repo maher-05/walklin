@@ -19,21 +19,23 @@ The API URL is an optional initial value. A saved URL overrides it on restart. U
 2. Connect the phone to the same trusted Wi-Fi as the backend laptop.
 3. Install the standalone APK and open **Settings ? Backend Connection**.
 4. Enter the backend API URL, for example `http://192.168.1.105:8000/api/v1` with the laptop's actual address.
-5. Select **Test Connection** and then **Save Connection**. The test checks Walklin health without pairing, credentials or an AI worker check.
-6. Pair the phone with the six-digit backend code, start a camera session, and use the assistant normally.
+5. Select **Test Connection** and then **Save Connection**. The test checks Walklin health independently of enrollment and AI workers.
+6. Wait for the phone to connect automatically. Use Start Assistant when you want to begin a camera session.
 
-After changing Wi-Fi, stop the camera session before entering and saving a new backend address. A change clears the phone's pairing and session data for the old backend. Pair again with the new address. The same APK works on the new network.
+After changing Wi-Fi, stop the camera session before entering and saving a new backend address. Saving the new address clears local authorization for the old backend and automatically enrolls the phone with the new backend when it is reachable. The same APK works on the new network.
 
 ## Use the assistant
 
-Pair with the backend’s six-digit code. To authorize a web dashboard, open Linked dashboards on the phone, preview its separate eight-digit approval code and approve the named browser. Revoke access from the same screen.
+Open **Connect a phone** on the dashboard and send a request to the desired phone. The phone shows the dashboard name and Accept and Reject buttons. With voice feedback enabled, it also announces the request. The dashboard can claim viewing access after the phone accepts. Revoke access from Connected Dashboards on the phone.
+
+Voice decisions work in standby on supported backends. Choose **Respond by voice** on the named request, wait for the prompt, then choose **Record command**. Say the displayed approval or rejection phrase and choose **Finish recording**. The phone prompts for a separate matching confirmation recording. The dashboard can claim viewing access only after the backend accepts the confirmation. Accept and Reject remain available. The STT image must include the recognition-evidence update.
 
 The camera stays off in standby. Start Assistant and wait for the authenticated camera session to become active before asking questions. Tap Ask Walklin to begin recording and tap Stop recording to submit. Manual recording ignores speech silence and has a two-minute limit. Typed questions use the same unified answer flow. Cancel discards the active turn. Retry reuses the accepted question after a failed request. Replay reads the latest answer with voice feedback enabled.
 
-Hands-Free Mode is off by default. In an active camera session, explicitly enable Hands-Free Mode on the assistant screen to start the local Sherpa Hey Walklin detector. Wake listening stops when the session ends, the app loses supported foreground focus, permission is revoked or another audio interaction begins. Wake detection never starts a camera session from standby. Say Hey Walklin, wait for the listening cue and ask one question. Foreground use is the supported interaction.
+Hands-Free Mode is off by default. Enable Hands-Free Mode in Settings to arm the local Sherpa Hey Walklin detector during active camera sessions when the assistant screen is in the foreground and microphone permission is granted. The preference survives restarts. Wake listening stops when the session ends, the app loses supported foreground focus, permission is revoked or another audio interaction begins. Wake detection never starts a camera session from standby. Say Hey Walklin, wait for the listening cue and ask one question. Foreground use is the supported interaction.
 
 
-Typed, manually recorded and hands-free questions share the authenticated `POST /api/v1/sessions/{session_id}/ask` endpoint. The client sends `{ question, cloud_consent }` and preserves the backend response metadata. Gemini is optional and off by default. The switch authorizes sending one current frame and the next question to the configured cloud provider through the Application Backend. Turn it off before submission to withdraw that authorization. A submission consumes the selection and the retry action uses local processing. Cancel discards the response locally. A request already delivered to the backend may finish there.
+Typed, manually recorded and hands-free questions share the authenticated `POST /api/v1/sessions/{session_id}/ask` endpoint. The client sends `{ question, cloud_consent }` and preserves the backend response metadata. Gemini is optional and off by default. Enable Allow Gemini in Settings to permit the Application Backend to send camera images and questions to Gemini. The preference persists across app restarts. Turn it off to withdraw permission for subsequent requests, including retries. Cancel discards the response locally. A request already delivered to the backend may finish there.
 
 ## Android packaging
 

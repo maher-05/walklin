@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Switch, Text, TextInput, View } from 'react-native';
+import { Text, TextInput, View } from 'react-native';
 import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Notice, styles } from './ui';
 import colors from '../constants/colors';
 import { ApiError } from '../services/walklinApi';
-import type { GroundedQuestionResponse, ObjectsResponse, OCRResponse, TranscriptionResponse, VisualQuestionResponse } from '../services/walklinApi';
+import type { ObjectsResponse, OCRResponse, TranscriptionResponse, AskResponse } from '../services/walklinApi';
 
-type BusyAction = 'ocr' | 'objects' | 'question' | 'visual' | 'transcribe' | null;
+type BusyAction = 'ocr' | 'objects' | 'visual' | 'transcribe' | null;
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) {
@@ -37,11 +37,9 @@ export default function DevAiTestPanel() {
   const [busy, setBusy] = useState<BusyAction>(null);
   const [error, setError] = useState<string | null>(null);
   const [question, setQuestion] = useState('What objects do you see?');
-  const [cloudConsent, setCloudConsent] = useState(false);
   const [ocr, setOcr] = useState<OCRResponse | null>(null);
   const [objects, setObjects] = useState<ObjectsResponse | null>(null);
-  const [grounded, setGrounded] = useState<GroundedQuestionResponse | null>(null);
-  const [visual, setVisual] = useState<VisualQuestionResponse | null>(null);
+  const [visual, setVisual] = useState<AskResponse | null>(null);
   const [transcription, setTranscription] = useState<TranscriptionResponse | null>(null);
   const generation = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -102,12 +100,8 @@ export default function DevAiTestPanel() {
     {ocr && <View><Text style={styles.label}>OCR: {ocr.text || '(no text)'}</Text><Text style={styles.body}>{ocr.language.toUpperCase()} · {ocr.status}</Text><ResultMeta timestamp={ocr.source_frame_captured_at} processingMs={ocr.processing_ms} /></View>}
     {objects && <View><Text style={styles.label}>YOLO: {objects.model} ({objects.detections.length})</Text>{objects.detections.map((item, index) => <Text key={`${item.label}-${index}`} style={styles.body}>{item.label} · {(item.confidence * 100).toFixed(1)}% · [{item.bbox_xyxy.join(', ')}]</Text>)}<ResultMeta timestamp={objects.source_frame_captured_at} processingMs={objects.processing_ms} /></View>}
     <TextInput accessibilityLabel="Grounded question" value={question} onChangeText={setQuestion} multiline maxLength={300} placeholder="Ask about detected text or objects" placeholderTextColor={colors.dim} style={[styles.input, { minHeight: 64, textAlignVertical: 'top' }]} />
-    <Button label="Run grounded question" busy={busy === 'question'} disabled={!sessionReady || busy !== null || !question.trim()} onPress={() => { void run('question', signal => a.runDevQuestion(question, signal), setGrounded); }} />
-    {grounded && <View><Text style={styles.label}>{grounded.answer}</Text><Text style={styles.body}>{grounded.capability} · uncertainty: {grounded.uncertainty}</Text>{grounded.ocr_text && <Text style={styles.body}>OCR evidence: {grounded.ocr_text}</Text>}<ResultMeta timestamp={grounded.source_frame_captured_at} processingMs={grounded.processing_ms} /></View>}
-    {grounded?.detections?.length ? <View><Text style={styles.body}>Object evidence:</Text>{grounded.detections.map((item, index) => <Text key={`${item.label}-${index}`} style={styles.body}>{String(item.label ?? 'object')} · {(Number(item.confidence ?? 0) * 100).toFixed(1)}% · [{Array.isArray(item.bbox_xyxy) ? item.bbox_xyxy.join(', ') : 'no box'}]</Text>)}</View> : null}
-    <View style={[styles.row, { alignItems: 'center' }]}><Switch accessibilityLabel="Allow cloud visual consent" value={cloudConsent} onValueChange={setCloudConsent} /><Text style={[styles.body, { flex: 1 }]}>Allow this request to share one camera frame with the configured cloud visual model.</Text></View>
-    <Button label="Ask Walklin (Gemini-first)" busy={busy === 'visual'} disabled={!sessionReady || busy !== null || !question.trim()} onPress={() => { void run('visual', signal => a.submitVisualQuestion(question, cloudConsent, signal), setVisual).finally(() => setCloudConsent(false)); }} />
-    {visual && <View><Text style={styles.label}>{visual.answer}</Text><Text style={styles.body}>{visual.provider} · {visual.model} · cloud used: {visual.cloud_used ? 'yes' : 'no'} · fallback: {visual.fallback_used ? (visual.fallback_reason ?? 'yes') : 'no'}</Text>{visual.uncertainty && <Text style={styles.body}>Uncertainty: {visual.uncertainty}</Text>}{visual.ocr_text && <Text style={styles.body}>OCR evidence: {visual.ocr_text}</Text>}<ResultMeta timestamp={visual.source_frame_captured_at} processingMs={visual.processing_ms} /></View>}
+    <Button label="Ask Walklin (Gemini-first)" busy={busy === 'visual'} disabled={!sessionReady || busy !== null || !question.trim()} onPress={() => { void run('visual', signal => a.submitVisualQuestion(question, preferences.getCloudConsent(), signal), setVisual); }} />
+    {visual && <View><Text style={styles.label}>{visual.answer}</Text><Text style={styles.body}>{visual.provider} / {visual.capability} / cloud used: {visual.cloud_used ? 'yes' : 'no'}</Text>{visual.uncertainty && <Text style={styles.body}>Uncertainty: {visual.uncertainty}</Text>}<ResultMeta timestamp={visual.source_frame_captured_at} processingMs={visual.processing_ms} /></View>}
     <Button label="Transcribe completed recording" busy={busy === 'transcribe'} disabled={!sessionReady || busy !== null || !a.audio.recordingUri || a.audio.recorderState.isRecording} onPress={() => { void runTranscription(); }} />
     {transcription && <View><Text style={styles.label}>{transcription.text || '(no speech detected)'}</Text><Text style={styles.body}>{transcription.language.toUpperCase()} · {transcription.model}</Text><Text style={styles.body}>{transcription.processing_ms} ms</Text></View>}
     {error && <Notice text={error} error />}

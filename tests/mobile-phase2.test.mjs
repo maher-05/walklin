@@ -17,6 +17,8 @@ function mount(file, name, imports, args = [], globals = {}, renderOutput = valu
   const slots = [], cleanups = [];
   let cursor = 0, effects, current, mounted = true;
   const react = {
+    createContext: () => ({ Provider: "provider" }),
+    useSyncExternalStore: (_, snapshot) => snapshot(),
     useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial; return [slots[i], value => { assert.ok(mounted, 'update after unmount'); slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
     useCallback(fn, deps) { const i = cursor++; if (!slots[i] || deps.some((value, n) => value !== slots[i].deps[n])) slots[i] = { fn, deps }; return slots[i].fn; },
     useRef(initial) { const i = cursor++; return slots[i] ??= { current: initial }; },
@@ -46,9 +48,9 @@ const ui = load('components/ui.tsx', {
 test('camera AI fences cancelled results, sends questions on a separate tap, and distinguishes 504 from 401', async () => {
   const requests = [], spoken = [], listeners = new Set();
   const api = load('services/walklinApi.ts', { './apiConfig': {}, 'expo-file-system': {}, 'expo/fetch': {} });
-  let authLoss = 0, sessionEnds = 0;
+  let authLoss = 0, sessionEnds = 0, cloudConsent = false;
   const state = {
-    preferences: { language: 'English' },
+    preferences: { language: 'English', getCloudConsent: () => cloudConsent },
     assistant: {
       state: 'active',
       activeSession: { session_id: 's', device_id: 'phone', language: 'en' },
@@ -107,7 +109,8 @@ test('camera AI fences cancelled results, sends questions on a separate tap, and
     listeners.forEach(listener => listener('background'));
     assert.equal(requests[2].signal.aborted, true);
     screen.render();
-    const toggleConsent = value => find(screen.current, 'Allow Gemini for this request', 'accessibilityLabel').props.onValueChange(value);
+    const toggleConsent = value => { cloudConsent = value; };
+    assert.equal(find(screen.current, 'Allow Gemini for this request', 'accessibilityLabel'), undefined);
     toggleConsent(true);
     screen.render();
     toggleConsent(false);
@@ -120,6 +123,7 @@ test('camera AI fences cancelled results, sends questions on a separate tap, and
     assert.equal(requests[4].action.cloudConsent, true);
     requests[4].resolve({ kind: 'visual-questions', text: 'A cup.', language: 'en' });
     await screen.flush();
+    toggleConsent(false);
     tap('Describe the scene with the visual model');
     assert.equal(requests[5].action.cloudConsent, false);
     requests[5].resolve({ kind: 'visual-questions', text: 'A cup.', language: 'en' });
@@ -148,8 +152,10 @@ test('camera AI fences cancelled results, sends questions on a separate tap, and
 });
 
 test('manual, typed and hands-free Ask keep the camera and retry the same question after a route 404', async t => {
+  let cloudConsent = false;
   for (const mode of ['manual', 'typed', 'hands-free']) await t.test(mode, async () => {
     const requests = [], ended = [];
+    cloudConsent = false;
     let interval, onWake, runId, now = 0, authLoss = 0;
     let askStatus = 404, askDetail = 'Not Found', pendingAsk;
     const audio = {
@@ -219,7 +225,7 @@ test('manual, typed and hands-free Ask keep the camera and retry the same questi
       'expo-router': { useFocusEffect: fn => { if (!cleanFocus.length) cleanFocus.push(fn()); } },
       expo: { requireOptionalNativeModule: () => engine },
       '../state/AssistantProvider': { useWalklin: () => ({
-        assistant, preferences: { language: 'English', wakeEnabled: true, loaded: true, voiceFeedbackEnabled: false },
+        assistant, preferences: { language: 'English', wakeEnabled: mode === 'hands-free', loaded: true, voiceFeedbackEnabled: false, getCloudConsent: () => cloudConsent },
       }) },
       '../services/speechService': { isSpeechActive: () => false },
       '../services/walklinApi': api,
@@ -251,7 +257,7 @@ test('manual, typed and hands-free Ask keep the camera and retry the same questi
         await screen.flush();
         tap('Stop recording');
       } else {
-        find(screen.current, 'accessibilityLabel', 'Enable Hands-Free Mode').props.onValueChange(true);
+        interval();
         await screen.flush();
         onWake({ runId, kind: 'wake' });
         await screen.flush();
@@ -270,10 +276,11 @@ test('manual, typed and hands-free Ask keep the camera and retry the same questi
       assert.deepEqual(asks(), [{ question, cloud_consent: false }]);
 
       askStatus = 200;
+      cloudConsent = true;
       tap('Retry request');
       await screen.flush();
       assert.equal(assistant.activeSession.session_id, 's');
-      assert.deepEqual(asks(), [{ question, cloud_consent: false }, { question, cloud_consent: false }]);
+      assert.deepEqual(asks(), [{ question, cloud_consent: false }, { question, cloud_consent: true }]);
       assert.equal(transcripts().length, mode === 'typed' ? 0 : 1);
       assert.equal(find(screen.current, 'selectable', true).props.children.at(-1), question);
       assert.equal(find(screen.current, 'style', ui.styles.sectionTitle).props.children.at(-1), 'A cup.');
@@ -331,6 +338,335 @@ test('mobile preferences hydrate existing settings, persist language and seriali
   screen.current.setVoiceFeedback(true); screen.render(); screen.current.setLanguage('English'); screen.render(); screen.current.setSpeed('fast'); await screen.flush();
   assert.equal(values['@walklin/language'], 'English'); assert.equal(values['@walklin/voiceFeedbackEnabled'], 'true'); assert.equal(values['@walklin/speechSpeed'], 'fast');
   assert.equal(speech.at(-1), 'fast'); screen.unmount();
+});
+
+test('Gemini consent and Hands-Free Mode start OFF and persist independently across restarts', async () => {
+  const storage = new Map([['@walklin/wakeEnabled', 'true']]);
+  const open = () => mount('hooks/usePreferences.ts', 'usePreferences', {
+    '@react-native-async-storage/async-storage': { __esModule: true, default: {
+      getItem: async key => storage.get(key) ?? null,
+      multiSet: async entries => { for (const [key, value] of entries) storage.set(key, value); },
+    } },
+    '../services/speechService': { setSpeechSpeed() {}, stopSpeaking: async () => {} },
+  });
+  const first = open();
+  await first.flush();
+  assert.equal(first.current.getCloudConsent(), false);
+  assert.equal(first.current.wakeEnabled, false, 'the former wake feature gate is not a hands-free opt-in');
+  first.current.setCloudConsent(true);
+  first.current.setWakeEnabled(true);
+  assert.equal(first.current.getCloudConsent(), true);
+  await first.flush();
+  first.unmount();
+  const restarted = open();
+  await restarted.flush();
+  assert.equal(restarted.current.cloudConsent, true);
+  assert.equal(restarted.current.wakeEnabled, true);
+  restarted.current.setCloudConsent(false);
+  assert.equal(restarted.current.getCloudConsent(), false, 'subsequent requests see withdrawal before render');
+  await restarted.flush();
+  restarted.unmount();
+  const last = open();
+  await last.flush();
+  assert.equal(last.current.getCloudConsent(), false);
+  assert.equal(last.current.wakeEnabled, true);
+  last.unmount();
+});
+
+test('launch and reconnection auto-enroll once per reachable state without touching camera or microphone', () => {
+  let connection = { ready: false, url: null, switching: false };
+  let health = { status: 'checking' };
+  let enrollments = 0;
+  const assistant = {
+    pairedDevice: null, signedOut: false, enroll: () => enrollments++,
+    audio: { recorderState: {}, playerStatus: {}, hasActiveAudio: () => false },
+  };
+  const provider = mount('state/AssistantProvider.tsx', 'AssistantProvider', {
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    '@react-native-async-storage/async-storage': { default: {} },
+    '../services/apiConfig': { backendConnection: { subscribe() {}, initialize() {}, getSnapshot: () => connection } },
+    '../services/speechService': {},
+    '../hooks/useBackendHealth': { useBackendHealth: () => health },
+    '../hooks/useAssistantSession': { useAssistantSession: () => assistant },
+    '../hooks/usePreferences': { usePreferences: () => ({ language: 'English' }) },
+    '../hooks/useQuestions': { useQuestions() {} },
+    '../hooks/useDashboardRequests': { useDashboardRequests: () => ({ requests: [], finishVoiceDecision() {} }) },
+    '../hooks/useDashboardVoice': { useDashboardVoice() {} },
+  }, [{ children: 'screens' }]);
+  connection = { ...connection, ready: true, url: 'https://backend.test/api/v1' };
+  health = { status: 'offline' }; provider.render();
+  assert.equal(enrollments, 0);
+  health = { status: 'online' }; provider.render(); provider.render();
+  assert.equal(enrollments, 1);
+  assistant.pairedDevice = { access_token: 'valid' }; provider.render();
+  health = { status: 'offline' }; provider.render();
+  health = { status: 'online' }; provider.render();
+  assert.equal(enrollments, 1);
+  assistant.pairedDevice = null; provider.render();
+  assert.equal(enrollments, 2, 'expired credentials trigger fresh enrollment');
+  assistant.signedOut = true; provider.render();
+  health = { status: 'offline' }; provider.render();
+  health = { status: 'online' }; provider.render();
+  assert.equal(enrollments, 2);
+  provider.unmount();
+});
+
+test('mobile requests poll in foreground, announce once, prevent duplicate decisions and reject stale requests', async () => {
+  const listeners = new Set(), timers = new Map(), decisions = [], speech = [], signals = [], announcementSignals = [];
+  const pending = id => ({ request_id: id, dashboard_name: `Dashboard ${id}`, status: 'pending', expires_at: new Date(Date.now() + 120000).toISOString() });
+  let found = [pending('A')], timerId = 0, finish, authLoss = 0, authFailure = false, audioBusy = true;
+  const app = { currentState: 'active', addEventListener: (_, listener) => { listeners.add(listener); return { remove: () => listeners.delete(listener) }; } };
+  const api = load('services/walklinApi.ts', { './apiConfig': {}, 'expo-file-system': {}, 'expo/fetch': {} });
+  const screen = mount('hooks/useDashboardRequests.ts', 'useDashboardRequests', {
+    'react-native': { AppState: app },
+    '../services/walklinApi': api,
+    '../services/dashboardLinks': {
+      isPendingRequest: item => item.status === 'pending' && Date.parse(item.expires_at) > Date.now(),
+      async getDashboardRequests(token, signal) {
+        assert.equal(token, 'phone-token');
+        signals.push(signal);
+        if (authFailure) throw new api.ApiError(401);
+        return found;
+      },
+      decideDashboardRequest(token, id, decision) {
+        decisions.push([token, id, decision]);
+        return new Promise(resolve => { finish = resolve; });
+      },
+    },
+    '../services/speechService': { isSpeechActive: () => false, speak: async (message, _, { signal }) => {
+      speech.push(message); announcementSignals.push(signal);
+    } },
+  }, ['phone-token', 'English', true, () => audioBusy, () => authLoss++], {
+    setTimeout(fn, ms) { timers.set(++timerId, { fn, ms }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  async function poll() {
+    const [id, { fn, ms }] = [...timers.entries()][0];
+    assert.equal(ms, 2000);
+    timers.delete(id);
+    fn();
+    await screen.flush();
+  }
+  const appState = value => { app.currentState = value; listeners.forEach(listener => listener(value)); };
+  try {
+    await screen.flush();
+    assert.equal(screen.current.requests[0].request_id, 'A');
+    assert.equal(speech.length, 0);
+    audioBusy = false;
+    await poll(); await poll();
+    assert.deepEqual(speech, ['Dashboard A wants to view your camera. Do you approve?']);
+    const first = screen.current.decide('A', 'approve');
+    assert.equal(announcementSignals[0].aborted, true, 'acknowledging a request stops its queued announcement');
+    await screen.current.decide('A', 'reject');
+    assert.deepEqual(decisions, [['phone-token', 'A', 'approve']]);
+    finish(); await first; await poll();
+    assert.equal(screen.current.requests.length, 0, 'an in-flight poll cannot revive the handled request');
+    found = [pending('B'), { ...pending('expired'), expires_at: '2000-01-01T00:00:00Z' }];
+    await poll();
+    await screen.current.decide('expired', 'approve');
+    const rejection = screen.current.decide('B', 'reject');
+    assert.equal(announcementSignals[1].aborted, true);
+    assert.deepEqual(decisions.at(-1), ['phone-token', 'B', 'reject']);
+    finish(); await rejection;
+    appState('background');
+    await screen.flush();
+    assert.equal(signals.at(-1).aborted, true);
+    assert.equal(timers.size, 0);
+    await screen.current.decide('B', 'approve');
+    assert.equal(decisions.length, 2);
+    authFailure = true;
+    appState('active');
+    await screen.flush();
+    assert.equal(authLoss, 1);
+    assert.equal(screen.current.requests.length, 0);
+    assert.equal(timers.size, 0);
+  } finally { screen.unmount(); }
+});
+
+function dashboardVoiceFixture({ action = 'approve', prompt, denied = false, interpret, confirm } = {}) {
+  const calls = [], listeners = new Set();
+  const timers = new Map(); let timerId = 0, clips = 0;
+  const request = { request_id: 'request-a', dashboard_name: 'Dashboard A', status: 'pending', expires_at: new Date(Date.now() + 90000).toISOString() };
+  const other = { ...request, request_id: 'request-b', dashboard_name: 'Dashboard B' };
+  const app = { currentState: 'active', addEventListener: (_, callback) => {
+    listeners.add(callback); return { remove: () => listeners.delete(callback) };
+  } };
+  const owner = Symbol('audio');
+  const challenge = { action, id: 'private-confirmation', expiresAt: Date.now() + 60000 };
+  const audio = {
+    reserveRecording: () => ({ owner, release: () => calls.push(['release']) }),
+    startRecording: async (_, valid, who) => {
+      assert.equal(who, owner); assert.ok(valid()); calls.push(['record']);
+      return !denied;
+    },
+    stopRecording: async who => { assert.equal(who, owner); return `clip-${++clips}`; },
+    cancelRecording: async () => { calls.push(['cleanup']); },
+  };
+  const decision = (...args) => calls.push(['decision', ...args]);
+  const args = ['phone-token', [request, other], false, true, audio, decision, () => calls.push(['auth-lost'])];
+  const screen = mount('hooks/useDashboardVoice.ts', 'useDashboardVoice', {
+    'react-native': { AppState: app },
+    '../services/walklinApi': { ApiError: class extends Error {}, RequestTimeoutError: class extends Error {} },
+    '../services/dashboardLinks': { isPendingRequest: item => Date.parse(item.expires_at) > Date.now() },
+    '../services/dashboardVoice': {
+      discardDashboardRecording: uri => calls.push(['discard', uri]),
+      async interpretDashboardVoice(...params) {
+        calls.push(['interpret', ...params.slice(0, 4)]);
+        return interpret ? interpret(...params) : { status: 'awaiting_confirmation', challenge };
+      },
+      async confirmDashboardVoice(...params) {
+        calls.push(['confirm', ...params.slice(0, 4), params[5]]);
+        return confirm ? confirm(...params) : { status: 'decided', action };
+      },
+    },
+    '../services/speechService': {
+      isSpeechActive: () => false,
+      reserveSpeech: who => { assert.equal(who, owner); return () => calls.push(['speech-release']); },
+      speakToCompletion: async (message, language, signal) => {
+        calls.push(['speak', message, language]);
+        if (prompt) return prompt(message, signal);
+        return true;
+      },
+    },
+  }, args, {
+    setTimeout(fn, delay) { timers.set(++timerId, { fn, delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  async function begin(item = request) { screen.current.begin(item); await screen.flush(); }
+  async function utterance() { await screen.current.record(request.request_id); await screen.current.submit(request.request_id); await screen.flush(); }
+  return { screen, request, other, calls, timers, args, begin, utterance, audio,
+    background() { app.currentState = 'background'; listeners.forEach(callback => callback('background')); } };
+}
+
+test('dashboard voice uses distinct utterances for authoritative approval and rejection in standby', async () => {
+  for (const action of ['approve', 'reject']) {
+    const f = dashboardVoiceFixture({ action });
+    await f.begin();
+    f.screen.current.begin(f.other);
+    await f.screen.current.record(f.other.request_id);
+    await f.utterance();
+    assert.equal(f.calls.some(([event]) => event === 'decision'), false);
+    assert.equal(f.screen.current.view.id, f.request.request_id);
+    assert.match(f.screen.current.view.prompt, action === 'approve' ? /Confirm dashboard approval/ : /Confirm dashboard rejection/);
+    await f.utterance();
+    assert.deepEqual(f.calls.find(([event]) => event === 'decision'), ['decision', f.request.request_id, action]);
+    assert.deepEqual(f.calls.filter(([event]) => event === 'discard'), [['discard', 'clip-1'], ['discard', 'clip-2']]);
+    assert.equal(f.screen.current.view, null);
+    f.screen.unmount();
+  }
+});
+
+test('dashboard voice fails closed on ambiguous intent and mismatched confirmation', async () => {
+  for (const first of [true, false]) {
+    const f = dashboardVoiceFixture(first
+      ? { interpret: () => ({ status: 'uncertain', reason: 'low_evidence' }) }
+      : { confirm: () => ({ status: 'uncertain', reason: 'mismatched_confirmation' }) });
+    await f.begin(); await f.utterance();
+    if (!first) await f.utterance();
+    assert.equal(f.calls.some(([event]) => event === 'decision'), false);
+    assert.match(f.screen.current.feedback, first ? /unclear/ : /did not match/);
+    assert.equal(f.screen.current.view, null);
+    f.screen.unmount();
+  }
+});
+
+test('dashboard voice transport sends only documented multipart fields and validates request and action', async () => {
+  const sent = [];
+  let response;
+  function body() {
+    return { fields: [['audio', 'fake-clip']], append(name, value) { this.fields.push([name, value]); } };
+  }
+  const api = load('services/dashboardVoice.ts', {
+    'expo/fetch': { fetch() {} }, 'expo-file-system': { File: class {} },
+    './aiApi': { transcriptionBody: (_, cap) => { assert.equal(cap, 4 * 1024 * 1024); return body(); } },
+    './walklinApi': { async apiRequest(path, options, token) {
+      sent.push({ path, fields: options.body.fields, token });
+      return response;
+    } },
+  });
+  const signal = new AbortController().signal;
+  const confirmation = 'vc_private_confirmation_test';
+  response = { request_id: 'A/B', status: 'awaiting_confirmation', recognized_action: 'reject',
+    confirmation_id: confirmation, confirmation_expires_at: new Date(Date.now() + 60000).toISOString(), reason: null };
+  const interpreted = await api.interpretDashboardVoice('A/B', 'mobile-test', 'clip-one', 'fr', signal);
+  assert.equal(interpreted.challenge.action, 'reject');
+  response = { request_id: 'A/B', status: 'approved', recognized_action: 'approve', reason: null, link_id: 'link' };
+  await assert.rejects(api.confirmDashboardVoice('A/B', 'mobile-test', 'clip-two', 'fr', signal, interpreted.challenge), /Invalid voice response/);
+  response = { request_id: 'A/B', status: 'rejected', recognized_action: 'reject', reason: null, link_id: null };
+  assert.equal((await api.confirmDashboardVoice('A/B', 'mobile-test', 'clip-two', 'fr', signal, interpreted.challenge)).action, 'reject');
+  assert.equal(sent[0].path, '/mobile/dashboard-connection-requests/A%2FB/voice/interpret');
+  assert.equal(sent[1].path, '/mobile/dashboard-connection-requests/A%2FB/voice/confirm');
+  assert.equal(JSON.stringify(sent[0].fields), JSON.stringify([['audio', 'fake-clip'], ['language', 'fr']]));
+  assert.equal(JSON.stringify(sent[1].fields), JSON.stringify([['audio', 'fake-clip'], ['language', 'fr'], ['confirmation_id', confirmation]]));
+  assert.ok(sent.every(item => item.token === 'mobile-test' && !item.path.includes(confirmation)));
+});
+
+test('dashboard voice waits for TTS and releases its lease on microphone denial', async () => {
+  const speech = Promise.withResolvers();
+  const f = dashboardVoiceFixture({ prompt: () => speech.promise, denied: true });
+  await f.begin();
+  await f.screen.current.record(f.request.request_id);
+  assert.equal(f.calls.some(([event]) => event === 'record'), false);
+  speech.resolve(true);
+  await f.screen.flush();
+  await f.screen.current.record(f.request.request_id);
+  await f.screen.flush();
+  assert.match(f.screen.current.feedback, /Microphone unavailable/);
+  assert.equal(f.calls.some(([event]) => event === 'interpret'), false);
+  assert.ok(f.calls.some(([event]) => event === 'release'));
+  f.screen.unmount();
+});
+
+test('dashboard voice cancels on touch, request removal, backend change, expiry and background', async () => {
+  for (const event of ['touch', 'removed', 'backend', 'expired', 'background']) {
+    const result = Promise.withResolvers();
+    const f = dashboardVoiceFixture({ interpret: () => result.promise });
+    await f.begin();
+    await f.screen.current.record(f.request.request_id);
+    const pending = f.screen.current.submit(f.request.request_id);
+    await f.screen.current.submit(f.request.request_id);
+    await f.screen.flush();
+    assert.equal(f.calls.filter(([name]) => name === 'interpret').length, 1);
+    if (event === 'touch') f.screen.current.cancel(f.request.request_id);
+    else if (event === 'removed') f.screen.render([f.args[0], [f.other], ...f.args.slice(2)]);
+    else if (event === 'backend') f.screen.render([undefined, ...f.args.slice(1)]);
+    else if (event === 'expired') [...f.timers.values()][0].fn();
+    else f.background();
+    result.resolve({ status: 'awaiting_confirmation', challenge: { action: 'approve', id: 'late', expiresAt: Date.now() + 60000 } });
+    await pending; await f.screen.flush();
+    assert.equal(f.screen.current.view, null);
+    assert.equal(f.calls.filter(([name]) => name === 'speak').length, 1);
+    assert.ok(f.calls.some(([name]) => name === 'cleanup'));
+    assert.equal(f.calls.some(([name]) => name === 'decision'), false);
+    f.screen.unmount();
+  }
+});
+
+test('a late confirmation response after backgrounding cannot update the phone decision', async () => {
+  const response = Promise.withResolvers();
+  const f = dashboardVoiceFixture({ confirm: () => response.promise });
+  await f.begin(); await f.utterance();
+  await f.screen.current.record(f.request.request_id);
+  const confirming = f.screen.current.submit(f.request.request_id);
+  await f.screen.flush();
+  assert.equal(f.calls.filter(([event]) => event === 'confirm').length, 1);
+  f.background();
+  response.resolve({ status: 'decided', action: 'approve' });
+  await confirming; await f.screen.flush();
+  assert.equal(f.screen.current.view, null);
+  assert.equal(f.calls.some(([event]) => event === 'decision'), false);
+  f.screen.unmount();
+
+  const recording = dashboardVoiceFixture();
+  await recording.begin();
+  await recording.screen.current.record(recording.request.request_id);
+  recording.background();
+  await recording.screen.flush();
+  assert.ok(recording.calls.some(([event]) => event === 'cleanup'));
+  assert.ok(recording.calls.some(([event]) => event === 'release'));
+  assert.equal(recording.calls.some(([event]) => event === 'interpret'), false);
+  assert.equal(recording.timers.size, 0);
+  recording.screen.unmount();
 });
 
 test('failed preference reads never overwrite saved data with defaults and late hydration is ignored', async () => {
@@ -494,29 +830,29 @@ test('shared controls expose busy/disabled state and screen content uses safe-ar
   }
 });
 
-test('root layout places the assistant owner above Router and the pairing modal', () => {
+test('root layout places the assistant owner above Router without a pairing modal', () => {
   const root = load('app/_layout.tsx', {
     'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-native-safe-area-context': { SafeAreaProvider: 'SafeAreaProvider' }, 'expo-status-bar': { StatusBar: 'StatusBar' },
     '../state/AssistantProvider': { AssistantProvider: 'AssistantProvider' },
     '../navigation/AppNavigator': { __esModule: true, default: 'AppNavigator' }, '../components/PairingSheet': { __esModule: true, default: 'PairingSheet' },
   }).default();
   assert.equal(root.type, 'SafeAreaProvider'); assert.equal(root.props.children.type, 'AssistantProvider');
-  assert.deepEqual(Array.from(root.props.children.props.children, node => node.type), ['StatusBar', 'AppNavigator', 'PairingSheet']);
+  assert.deepEqual(Array.from(root.props.children.props.children, node => node.type), ['StatusBar', 'AppNavigator']);
 });
 
 test('assistant controls localize Start/Stop and paired navigation never re-pairs an active session', () => {
-  const paths = []; let pairings = 0;
+  const paths = []; let enrollments = 0;
   const context = {
     preferences: { language: 'English' }, health: { status: 'online' }, connection: { url: 'https://backend.test/api/v1' },
     assistant: { state: 'inactive', speechStatus: 'idle', sessionSeconds: 0, audio: { recorderState: {}, micPermission: true }, permission: { granted: true },
-      setPairingModalVisible: () => pairings++, handleMainPress() {} },
+      setSignedOut() {}, enroll: () => enrollments++, handleMainPress() {} },
   };
   const imports = {
     'react/jsx-runtime': { jsx, jsxs: jsx }, 'expo-router': { router: { push: path => paths.push(path) } },
     'react-native': { ...natives, StyleSheet: { create: value => value } },
     '../state/AssistantProvider': { useWalklin: () => context }, '../constants/copy': copy, '../constants/colors': colors,
     '../components/ui': { ...Object.fromEntries(['Badge', 'Button', 'Card', 'Heading', 'Notice', 'Screen'].map(name => [name, name])), styles: ui.styles },
-    ...Object.fromEntries(['AssistantOrb', 'CameraPreview', 'CameraAi', 'DevAiTestPanel', 'LocalTools', 'WakeWordControls'].map(name => [`../components/${name}`, { __esModule: true, default: name }])),
+    ...Object.fromEntries(['AssistantOrb', 'CameraPreview', 'CameraAi', 'DevAiTestPanel', 'LocalTools', 'WakeWordControls', 'DashboardRequests'].map(name => [`../components/${name}`, { __esModule: true, default: name }])),
   };
   const screen = mount('screens/DashboardScreen.tsx', 'default', imports, [], { __DEV__: false });
   const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
@@ -525,11 +861,11 @@ test('assistant controls localize Start/Stop and paired navigation never re-pair
   assert.ok(!all.some(node => node.type === 'CameraAi'), 'production must not render development-only camera AI controls');
   assert.ok(!all.some(node => node.type === 'DevAiTestPanel'));
   assert.ok(!all.some(node => node.type === 'LocalTools'));
-  all.find(node => node.type === 'Pressable').props.onPress(); assert.equal(pairings, 1);
+  all.find(node => node.type === 'Button' && node.props.label === 'Connect phone').props.onPress(); assert.equal(enrollments, 1);
   context.preferences.language = 'French'; context.assistant.state = 'active'; context.assistant.isActive = true;
   context.assistant.pairedDevice = { access_token: 'not-rendered' }; screen.render(); all = nodes(screen.current);
   assert.ok(all.some(node => node.type === 'Button' && node.props.label === copy.default.French.stop));
-  all.find(node => node.type === 'Pressable').props.onPress(); assert.deepEqual(paths, ['/settings']); assert.equal(pairings, 1);
+  all.find(node => node.type === 'Pressable').props.onPress(); assert.deepEqual(paths, ['/settings']); assert.equal(enrollments, 1);
   context.assistant.state = 'error'; screen.render();
   assert.ok(nodes(screen.current).some(node => node.type === 'Button' && node.props.label === copy.default.French.retryStop));
   context.connection.url = null;
@@ -538,7 +874,7 @@ test('assistant controls localize Start/Stop and paired navigation never re-pair
   nodes(screen.current).find(node => node.type === 'Pressable').props.onPress();
   nodes(screen.current).find(node => node.type === 'Button' && node.props.label === copy.default.French.start).props.onPress();
   assert.deepEqual(paths, ['/settings', '/settings', '/settings']);
-  assert.equal(pairings, 1);
+  assert.equal(enrollments, 1);
   screen.unmount();
 });
 
@@ -714,7 +1050,7 @@ test('voice controls announce local completion, preserve drafts, and stop or rep
   const actions = [];
   const t = copy.default.French;
   const context = {
-    preferences: { language: 'French' },
+    preferences: { getCloudConsent: () => false, language: 'French' },
     assistant: {
       speechStatus: 'speaking',
       isStarting: false,

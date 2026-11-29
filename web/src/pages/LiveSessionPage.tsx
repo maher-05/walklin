@@ -122,9 +122,9 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
     fullscreen: french ? 'Plein écran indisponible.' : 'Fullscreen unavailable.',
     statistics: french ? 'Statistiques indisponibles.' : 'Statistics unavailable.',
   }[error.kind];
-  const status = !token ? (french ? 'Appairage requis' : 'Backend pairing required') : target ? playing && state === 'connected' ? (french ? 'EN DIRECT' : 'LIVE') : connectionLabels[state] : candidate === pausedSession && candidate ? (french ? 'Lecteur en pause' : 'Viewer paused') : !online ? (french ? 'Connexion au serveur…' : 'Connecting to backend…') : unavailable === 'revoked' ? (french ? 'Accès révoqué' : 'Access revoked') : unavailable === 'ended' ? (french ? 'Session terminée' : 'Session ended') : !authorizedCount ? (french ? 'Autorisation du téléphone requise' : 'Phone authorization required') : (french ? 'En attente de diffusion' : 'Waiting for publisher');
+  const status = !token ? (french ? 'Autorisation requise' : 'Phone approval required') : target ? playing && state === 'connected' ? (french ? 'EN DIRECT' : 'LIVE') : connectionLabels[state] : candidate === pausedSession && candidate ? (french ? 'Lecteur en pause' : 'Viewer paused') : !online ? (french ? 'Connexion au serveur…' : 'Connecting to backend…') : unavailable === 'revoked' ? (french ? 'Accès révoqué' : 'Access revoked') : unavailable === 'ended' ? (french ? 'Session terminée' : 'Session ended') : !authorizedCount ? (french ? 'Autorisation du téléphone requise' : 'Phone authorization required') : (french ? 'En attente de diffusion' : 'Waiting for publisher');
   const emptyMessage = !token
-    ? (french ? 'Appairez le navigateur depuis la page Tableau de bord.' : 'Pair this browser from the Dashboard page.')
+    ? (french ? 'Demandez l\u2019acc\u00e8s depuis la page de connexion.' : 'Request access from a phone.')
     : candidate === pausedSession && candidate
       ? (french ? 'Reconnectez le lecteur pour reprendre la vidéo.' : 'Reconnect the viewer to resume video.')
       : unavailable === 'revoked'

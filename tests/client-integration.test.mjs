@@ -48,21 +48,21 @@ test('client URLs reject credentials and missing API prefix; mobile requires exp
   assert.throws(() => mobileUrl());
 });
 
-test('mobile pairing validates input without sending a request; lifecycle payloads preserve API contracts', async () => {
+test('mobile auto-enrollment sends no bearer and only the device name; lifecycle payloads preserve API contracts', async () => {
   const calls = [];
   const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
     fetch: async (url, options) => {
       calls.push({ url, options });
-      const data = url.endsWith('/exchange') ? { access_token: 'test-only', device_id: 'device' } : { session_id: 'session', type: 'answer', sdp: 'answer' };
-      return { ok: true, text: async () => JSON.stringify(data) };
+      const data = url.endsWith('/auto-enroll') ? { access_token: 'test-only', device_id: 'device', token_type: 'bearer', expires_in_seconds: 28800 } : { session_id: 'session', type: 'answer', sdp: 'answer' };
+      return { ok: true, status: url.endsWith('/auto-enroll') ? 201 : 200, text: async () => JSON.stringify(data) };
     },
   });
-  await assert.rejects(api.pairMobile('bad')); assert.equal(calls.length, 0);
-  const device = await api.pairMobile('123456');
+  const device = await api.autoEnrollMobile();
   await api.createSession(device, 'fr');
   await api.sendWebRTCOffer('session', 'test-only', 'offer');
   await api.endSession('session', 'test-only');
-  assert.equal(JSON.parse(calls[0].options.body).client_type, 'mobile');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { device_name: 'Walklin Android Phone' });
+  assert.equal(calls[0].options.headers.Authorization, undefined);
   assert.deepEqual(JSON.parse(calls[1].options.body), { device_id: 'device', language: 'fr', source_type: 'phone' });
   assert.deepEqual(JSON.parse(calls[2].options.body), { session_id: 'session', role: 'publisher', type: 'offer', sdp: 'offer' });
   assert.equal(calls[3].options.method, 'POST');
@@ -73,7 +73,7 @@ test('mobile API never exposes a validation response containing credentials', as
   const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
     fetch: async () => ({ ok: false, status: 422, text: async () => '{"detail":"private-test-value"}' }),
   });
-  await assert.rejects(api.pairMobile('123456'), error => error.status === 422 && !error.message.includes('private-test-value'));
+  await assert.rejects(api.autoEnrollMobile(), error => error.status === 422 && !error.message.includes('private-test-value'));
 });
 
 test('mobile AI client uploads native audio as multipart and forwards per-request visual consent', async () => {
@@ -115,29 +115,20 @@ test('mobile AI client uploads native audio as multipart and forwards per-reques
   assert.deepEqual(JSON.parse(calls[3].options.body), { question: 'Question', cloud_consent: true });
 });
 
-test('pairing exchange recognizes only allowlisted rejection details without sending a bearer token', async () => {
-  let detail;
+test('auto-enrollment rejects malformed or already-expired credentials and sends no bearer', async () => {
+  const valid = { access_token: 'private-test', device_id: 'phone', token_type: 'bearer', expires_in_seconds: 60 };
+  let reply;
   const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
     fetch: async (_, options) => {
       assert.equal(options.headers.Authorization, undefined);
-      return new Response(JSON.stringify({ detail }), { status: 401 });
+      return new Response(JSON.stringify(reply), { status: 201 });
     },
   });
-  const feedback = loadMobile('services/errorFeedback.ts', { './walklinApi': api });
-  for (const [reply, code, message] of [
-    ['Pairing code expired. Restart the server to generate a new code.', 'pairing_code_expired', /Restart the Walklin backend/],
-    ['Invalid pairing code.', 'pairing_code_invalid', /latest six-digit code/],
-    ['Private diagnostic containing 123456', undefined, /latest six-digit code/],
-  ]) {
-    detail = reply;
-    await assert.rejects(api.pairMobile('123456'), error => {
-      assert.equal(error.status, 401);
-      assert.equal(error.code, code);
-      assert.doesNotMatch(error.message, /123456/);
-      assert.match(feedback.pairingErrorFeedback(error, 'English'), message);
-      return true;
-    });
+  for (reply of [{ ...valid, expires_in_seconds: 0 }, { ...valid, device_id: '' }, { ...valid, token_type: 'other' }]) {
+    await assert.rejects(api.autoEnrollMobile(), /Invalid mobile enrollment/);
   }
+  reply = valid;
+  assert.equal((await api.autoEnrollMobile()).device_id, 'phone');
 });
 
 function mobileAi(fetch, FormData = globalThis.FormData, timers = {}, File = class {}, diagnostics) {
@@ -148,28 +139,28 @@ function mobileAi(fetch, FormData = globalThis.FormData, timers = {}, File = cla
   return { ...api, ...ai };
 }
 
-test('mobile AI submits owner-authenticated OCR, objects and both question contracts', async () => {
+test('mobile AI submits owner-authenticated OCR, objects and the unified question contract', async () => {
   const calls = [];
   const client = mobileAi(async (url, options) => {
     calls.push({ url, ...options });
     const result = { session_id: 'session/one', request_id: 'request', language: 'fr', text: 'Bonjour',
-      detections: [{ label: 'cup', confidence: 0.8 }], answer: 'Une tasse.', cloud_used: true };
+      detections: [{ label: 'cup', confidence: 0.8 }], answer: 'Une tasse.', cloud_used: true, question: options.body && JSON.parse(options.body).question, capability: 'object_detection', provider: 'local', uncertainty: '', processing_ms: 1, source_frame_captured_at: new Date().toISOString() };
     return new Response(JSON.stringify(result));
   });
   const signal = new AbortController().signal;
   const send = action => client.requestAi('session/one', 'owner', action, signal);
   assert.equal((await send({ kind: 'ocr' })).text, 'Bonjour');
   assert.equal((await send({ kind: 'objects' })).detections[0].confidence, 0.8);
-  assert.equal((await send({ kind: 'questions', question: '  Décris les objets. ' })).language, 'fr');
+  assert.equal((await send({ kind: 'visual-questions', cloudConsent: false, question: '  Décris les objets. ' })).language, 'fr');
   assert.equal((await send({ kind: 'visual-questions', question: 'Que vois-tu ?', cloudConsent: true })).cloudUsed, true);
-  assert.deepEqual(calls.map(call => call.url), ['ocr', 'objects', 'questions', 'visual-questions']
+  assert.deepEqual(calls.map(call => call.url), ['ocr', 'objects', 'ask', 'ask']
     .map(path => `http://192.168.1.25/api/v1/sessions/session%2Fone/${path}`));
   assert.ok(calls.every(call => call.method === 'POST' && call.headers.Authorization === 'Bearer owner'));
   assert.equal(calls[0].body, undefined);
-  assert.deepEqual(JSON.parse(calls[2].body), { question: 'Décris les objets.' });
+  assert.deepEqual(JSON.parse(calls[2].body), { question: 'Décris les objets.', cloud_consent: false });
   assert.deepEqual(JSON.parse(calls[3].body), { question: 'Que vois-tu ?', cloud_consent: true });
   assert.equal(client.validQuestion('😀'.repeat(300)), true);
-  await assert.rejects(send({ kind: 'questions', question: '😀'.repeat(301) }), /Invalid question/);
+  await assert.rejects(send({ kind: 'visual-questions', cloudConsent: false, question: '😀'.repeat(301) }), /characters/);
   assert.equal(calls.length, 4);
 });
 
@@ -410,7 +401,7 @@ function mobileScreen(overrides = {}) {
   const player = { pause() {}, replace() {}, play() {} };
   const api = {
     ApiError, checkBackend: async () => ({ status: 'ok' }),
-    pairMobile: async (...args) => { calls.paired++; if (overrides.pairMobile) return overrides.pairMobile(...args); return { access_token: 'test-only', device_id: 'device' }; },
+    autoEnrollMobile: async (...args) => { calls.paired++; if (overrides.autoEnrollMobile) return overrides.autoEnrollMobile(...args); return { access_token: 'test-only', device_id: 'device', expires_in_seconds: 28800 }; },
     createSession: async () => { calls.created++; if (overrides.createSession) return overrides.createSession(); return { session_id: 'session', started_at: new Date().toISOString() }; },
     endSession: async () => { calls.ended++; if (overrides.endSession) return overrides.endSession(); if (overrides.stopError) throw overrides.stopError; if (overrides.stopFails?.()) throw new Error('offline'); },
   };
@@ -427,10 +418,10 @@ function mobileScreen(overrides = {}) {
     '../constants/copy': copy, '../services/speechService': speech, '../services/walklinApi': api,
     '../services/errorFeedback': feedback, './useLocalAudio': localAudio,
     '../services/webrtcService': { captureCamera: overrides.capture ?? (async () => stream), createPublisherConnection: overrides.createPeer ?? (async () => peer), negotiatePublisher: async () => {} },
-  }, { console: { log() {}, error() {} } }).useAssistantSession;
+  }, { console: { log() {}, error() {} }, ...overrides.timers }).useAssistantSession;
   let current;
   function render(language = 'English', voiceFeedbackEnabled = false) { index = 0; effects = []; current = controller(language, voiceFeedbackEnabled, overrides.backend); for (const effect of effects) effect(); }
-  async function pair() { render(); await new Promise(resolve => setImmediate(resolve)); render(); current.setPairingCode('123456'); render(); await current.handlePairDevice(); render(); }
+  async function pair() { render(); await new Promise(resolve => setImmediate(resolve)); render(); await current.enroll(); render(); }
   return { calls, peer, stream, render, pair, get current() { return current; }, background: () => appListeners.forEach(listener => listener('background')), unmount: () => cleanups.forEach(cleanup => cleanup?.()) };
 }
 
@@ -445,9 +436,8 @@ test('backend switch guard blocks pairing and camera lifecycle operations in bot
     await screen.pair();
     assert.equal(screen.current.canSwitchBackend(), true);
     switching = true;
-    screen.current.setPairingCode('654321');
     screen.render();
-    await screen.current.handlePairDevice();
+    await screen.current.enroll();
     await screen.current.handleMainPress();
     assert.equal(screen.calls.paired, 1);
     assert.equal(screen.calls.created, 0);
@@ -533,34 +523,51 @@ test('mobile Stop closes camera AI eligibility before waiting for native audio c
   } finally { screen.unmount(); }
 });
 
-test('mobile pairing clears a rejected code, prevents duplicate taps, and accepts a fresh code', async () => {
-  let rejectPair, attempts = 0;
+test('mobile enrollment deduplicates attempts, retries after a network failure, and reuses live credentials without media', async () => {
+  let fail, attempts = 0;
   const screen = mobileScreen({
-    pairMobile: async () => {
-      attempts++;
-      if (attempts === 1) return new Promise((_, reject) => { rejectPair = reject; });
-      return { access_token: 'test-only', device_id: 'device' };
+    autoEnrollMobile: async () => {
+      if (++attempts === 1) return new Promise((_, reject) => { fail = reject; });
+      return { access_token: 'test-only', device_id: 'device', expires_in_seconds: 28800 };
     },
   });
   try {
-    screen.render(); await new Promise(resolve => setImmediate(resolve)); screen.render();
-    screen.current.setPairingCode('123456'); screen.render();
-    const first = screen.current.handlePairDevice();
-    const duplicate = screen.current.handlePairDevice();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(screen.calls.paired, 1);
-    rejectPair(new ApiError(401, 'pairing_code_invalid')); await Promise.all([first, duplicate]); screen.render();
-    assert.match(screen.current.sessionError, /latest six-digit code/);
-    assert.equal(screen.current.pairingCode, '');
-    assert.equal(screen.current.authenticationNotice, null);
+    screen.render();
+    const first = screen.current.enroll();
+    await screen.current.enroll();
+    assert.equal(attempts, 1);
+    fail(new Error('Offline')); await first; screen.render();
+    assert.equal(screen.current.enrollmentError, true);
     assert.equal(screen.current.pairedDevice, null);
-    await screen.current.handlePairDevice();
-    assert.equal(screen.calls.paired, 1);
-    screen.current.setPairingCode('654321'); screen.render();
-    await screen.current.handlePairDevice(); screen.render();
+    await screen.current.enroll(); screen.render();
     assert.equal(screen.current.pairedDevice.device_id, 'device');
-    assert.equal(screen.current.sessionError, null);
+    await screen.current.enroll();
+    assert.equal(attempts, 2);
+    assert.equal(screen.calls.created, 0);
+    assert.equal(screen.calls.recorded, 0);
+  } finally { screen.unmount(); }
+});
+
+test('expired mobile credentials are cleared and reenrollment does not restore a session', async () => {
+  let now = Date.now(), expired, authorizationClears = 0;
+  class Clock extends Date { static now() { return now; } }
+  const screen = mobileScreen({
+    backend: { isSwitching: () => false, clearAuthorization: () => authorizationClears++ },
+    autoEnrollMobile: async () => ({ access_token: 'token', device_id: 'phone', expires_in_seconds: 1 }),
+    timers: { Date: Clock, setTimeout: (fn, delay) => { if (delay === 1000) expired = fn; return 1; }, clearTimeout() {} },
+  });
+  try {
+    await screen.pair();
+    assert.equal(screen.calls.paired, 1);
+    now += 1000; expired(); screen.render();
+    assert.equal(screen.current.pairedDevice, null);
+    assert.equal(authorizationClears, 1);
+    assert.equal(screen.current.automaticEnrollmentPaused, false, 'normal token expiration can recover automatically');
+    await screen.current.enroll(); screen.render();
     assert.equal(screen.calls.paired, 2);
+    assert.equal(screen.current.activeSession, null);
+    assert.equal(screen.calls.created, 0);
+    assert.equal(screen.calls.recorded, 0);
   } finally { screen.unmount(); }
 });
 
@@ -605,6 +612,36 @@ test('mobile failed Stop retains the session for retry without creating another'
   screen.unmount();
 });
 
+test('manual recording does not acquire the microphone when speech could not stop', async () => {
+  const screen = mobileScreen({ stopSpeaking: async () => false });
+  try {
+    await screen.pair();
+    assert.equal(await screen.current.audio.startRecording(), false);
+    screen.render();
+    assert.equal(screen.calls.recorded, 0);
+    assert.equal(screen.current.audio.audioError, 'recordingStartError');
+  } finally { screen.unmount(); }
+});
+
+test('the dashboard voice recording lease excludes manual capture and camera startup', async () => {
+  const screen = mobileScreen();
+  try {
+    await screen.pair();
+    const audio = screen.current.audio;
+    const lease = audio.reserveRecording(() => {});
+    assert.ok(lease);
+    assert.equal(await audio.startRecording(), false);
+    await screen.current.handleMainPress();
+    assert.equal(screen.calls.created, 0);
+    assert.equal(await audio.startRecording(undefined, () => true, lease.owner), true);
+    assert.equal(await audio.stopRecording(), undefined);
+    await audio.cancelRecording();
+    lease.release();
+    assert.equal(await audio.startRecording(), true);
+    await audio.cancelRecording();
+  } finally { screen.unmount(); }
+});
+
 test('mobile Stop 401 releases media, explains unconfirmed cleanup, and allows pairing again', async () => {
   const screen = mobileScreen({ stopError: new ApiError(401) });
   try {
@@ -614,10 +651,11 @@ test('mobile Stop 401 releases media, explains unconfirmed cleanup, and allows p
     assert.equal(screen.current.state, 'inactive'); assert.equal(screen.current.pairedDevice, null); assert.equal(screen.current.activeSession, null);
     assert.equal(screen.peer.closed, true); assert.equal(screen.calls.stopped, 1);
     assert.equal(screen.current.authenticationNotice, 'cleanup-unconfirmed');
+    assert.equal(screen.current.automaticEnrollmentPaused, true, 'a fresh rejected bearer must not cause an enrollment loop');
     await screen.current.handleMainPress(); screen.render();
-    assert.equal(screen.current.pairingModalVisible, true);
+    assert.equal(screen.current.pairedDevice, null);
     assert.equal(screen.calls.created, 1); assert.equal(screen.calls.ended, 1);
-    await screen.pair(); assert.equal(screen.current.authenticationNotice, null);
+    await screen.pair(); assert.ok(screen.current.pairedDevice);
   } finally { screen.unmount(); }
 });
 

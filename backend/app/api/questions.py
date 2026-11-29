@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 import time
 from datetime import datetime, timezone
 from typing import Annotated
@@ -22,12 +23,49 @@ from app.streaming.manager import stream_manager
 
 router = APIRouter(prefix="/sessions", tags=["Grounded questions"])
 MAX_FRAME_AGE_SECONDS = 5.0
-GENERAL_OBJECT_QUESTION = re.compile(
-    r"what (?:objects )?(?:do|can) you see"
-    r"|(?:que|quels objets) (?:vois-tu|voyez-vous|tu vois|vous voyez)"
-    r"|qu'est-ce que (?:tu vois|vous voyez)"
-    r"|quels objets est-ce que (?:tu vois|vous voyez)"
+# Deliberately classify *tasks*, not memorized question sentences.
+# Most unclassified camera questions fall back to a grounded YOLO object
+# summary. Local YOLO cannot infer identity, actions, navigation or safety.
+#
+# Block questions that would turn a list of objects into unsafe conclusions
+# or that clearly ask for knowledge not present in the current image.
+_UNSUPPORTED_TASK = re.compile(
+    r"\b(?:safe|safely|safety|unsafe|danger|dangerous|hazard|"
+    r"cross(?:ing)?|traffic|navigate|navigation|directions|"
+    r"distance|how far|how fast|speed|identity|identify (?:the )?person|"
+    r"who is|who are|how old|age of|emotion|feelings|"
+    r"securite|dangereux|dangereuse|danger|traverser|"
+    r"itineraire|distance|qui est|quel age|"
+    r"weather|forecast|temperature|joke|capital|president|"
+    r"news|actualites|meteo|blague|what time|quelle heure|"
+    r"color|colour|couleur|doing|activity|action|behavior|behaviour|"
+    r"should|ought|advice|conseil)\b"
 )
+# A request to use "your own words" is NOT a request to read writing
+# from the camera. Only route "words"/"mots" to OCR in a text-on-surface
+# context; keep the other explicit reading indicators unchanged.
+_TEXT_TASK = re.compile(
+    r"\b(?:text|read|reading|written|letter|letters|"
+    r"texte|lire|lis|lisez|ecrit|ecriture|panneau|"
+    r"sign says|says on|written on|"
+    r"words? (?:on|in|from|under|above|printed|displayed|written)|"
+    r"words? (?:are|is) (?:written|printed|on|in|shown)|"
+    r"(?:printed|visible|displayed) words?|"
+    r"mots? (?:sur|dans|ecrits?|affiches?|imprimes?)|"
+    r"(?:quels|quel) mots?)\b"
+)
+_COUNT_TASK = re.compile(r"\b(?:how many|combien)\b")
+_PRESENCE_TASK = re.compile(
+    r"\b(?:is there|are there|do you see|can you see|"
+    r"y a t il|vois tu|voyez vous)\b"
+)
+
+
+def _normalize_question(question: str) -> str:
+    """Normalize Whisper punctuation, contractions and French accents."""
+    plain = unicodedata.normalize("NFKD", question.casefold().replace("’", "'"))
+    plain = "".join(char for char in plain if not unicodedata.combining(char))
+    return " ".join(re.sub(r"[^\w\s]", " ", plain).split())
 
 
 class QuestionRequest(BaseModel):
@@ -48,20 +86,23 @@ class QuestionResponse(BaseModel):
 
 
 def _intent(question: str) -> str:
-    text = " ".join(question.casefold().replace("’", "'").split())
-    if GENERAL_OBJECT_QUESTION.fullmatch(text.rstrip(" ?.!")):
-        return "objects"
-    if any(term in text for term in ("text", "read", "texte", "lire")):
+    """Select a local *capability*, independent of how a question is phrased.
+
+    A camera-scene request with no recognizable task should report only
+    detections, never invent visual reasoning. Guarded requests are refused.
+    """
+    text = _normalize_question(question)
+    if _UNSUPPORTED_TASK.search(text):
+        return "unsupported"
+    if _TEXT_TASK.search(text):
         return "text"
-    if any(term in text for term in ("how many", "combien")):
+    if _COUNT_TASK.search(text):
         return "count"
-    if any(term in text for term in ("what objects", "what do you see", "describe", "objets")):
-        return "objects"
-    if any(term in text for term in ("is there", "do you see", "can you see", "y a-t-il", "vois-tu")):
+    # A yes/no detector check only makes sense with a named supported object.
+    # "Can you see anything?" should produce a general object summary.
+    if _PRESENCE_TASK.search(text) and _asked_label(question, "en") is not None:
         return "presence"
-    if any(term in text for term in ("what objects", "describe", "décri", "objets")):
-        return "objects"
-    return "unsupported"
+    return "objects"
 
 
 def _asked_label(question: str, language: str) -> str | None:

@@ -39,6 +39,7 @@ class PairingResponse(BaseModel):
 @router.post(
     "/exchange",
     response_model=PairingResponse,
+    deprecated=True,  # Older APK/dashboard only; new flow is entirely code-free.
 )
 def exchange_pairing_code(
     request: PairingRequest,

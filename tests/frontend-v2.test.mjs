@@ -36,6 +36,7 @@ function harness(file, imports, props, globals = {}) {
     useCallback(fn, deps) { const i = index++; if (!slots[i] || deps.some((dep, n) => dep !== slots[i].deps[n])) slots[i] = { fn, deps }; return slots[i].fn; },
     useEffect(fn, deps) { const i = index++; if (!slots[i] || deps.some((dep, n) => dep !== slots[i][n])) { slots[i] = deps; effects.push(() => { cleanups[i]?.(); cleanups[i] = fn(); }); } },
   };
+  react.useLayoutEffect = react.useEffect;
   const jsx = (type, props) => typeof type === 'function' && type.name === 'LinkButton' ? type(props) : ({ type, props });
   const intervals = new Map(); let intervalId = 0;
   const component = compile(file, { ...imports, react, 'react/jsx-runtime': { jsx, jsxs: jsx } }, {
@@ -43,7 +44,7 @@ function harness(file, imports, props, globals = {}) {
   }).default;
   function nodes(node = tree) {
     if (!node || typeof node !== 'object') return [];
-    if (Array.isArray(node)) return node.flatMap(nodes);
+    if (Array.isArray(node)) return node.flatMap(child => nodes(child ?? null));
     return [node, ...nodes(node.props?.children ?? null)];
   }
   function render() {
@@ -79,22 +80,34 @@ function mobile(apiOverrides = {}) {
   return { ...screen, calls, open, enter };
 }
 
-test('mobile previews before explicit approval, disables duplicates and refreshes links', async () => {
-  const screen = mobile(); await screen.open(); await screen.enter();
-  assert.equal(screen.calls.preview, 1); assert.equal(screen.calls.approve, 0);
-  assert.match(screen.text(), /self-declared/);
-  const approve = screen.button('Approve this dashboard').onPress;
-  approve(); approve(); await screen.flush();
-  assert.equal(screen.calls.approve, 1); assert.equal(screen.calls.list, 2);
-  assert.match(screen.text(), /Dashboard approved/); screen.unmount();
+test('mobile request card exposes the named request and explicit accessible decisions', () => {
+  const decisions = [];
+  const screen = harness('mobile/src/components/DashboardRequests.tsx', {
+    'react-native': { Text: 'Text' },
+    'expo-router': { useFocusEffect() {} },
+    '../state/AssistantProvider': { useWalklin: () => ({
+      preferences: { language: 'English' },
+      dashboardRequests: { requests: [preview()], busy: null, decide: (...args) => decisions.push(args) },
+      dashboardVoice: { cancel() {}, begin() {} },
+    }) },
+    './ui': { Button: 'button', Card: 'section', Notice: 'p', styles: {} },
+  }, {});
+  assert.match(screen.text(), /Browser label/);
+  const buttons = screen.nodes().filter(node => node.type === 'button');
+  assert.deepEqual(buttons.map(node => node.props.label), ['Accept', 'Reject', 'Respond by voice']);
+  assert.deepEqual(decisions, []);
+  buttons[0].props.onPress(); buttons[1].props.onPress();
+  assert.deepEqual(decisions, [['request', 'approve'], ['request', 'reject']]);
+  screen.unmount();
 });
 
-test('mobile cancel never approves; expired preview disables approval', async () => {
-  const screen = mobile({ previewDashboard: async () => ({ ...preview(), expires_at: '2000-01-01T00:00:00Z' }) });
-  await screen.open(); await screen.enter();
-  assert.equal(screen.button('Approve this dashboard').disabled, true);
-  screen.button('Cancel without approving').onPress(); screen.render();
-  assert.equal(screen.calls.approve, 0); assert.ok(screen.button('Preview request')); screen.unmount();
+test('mobile pending request expires at the server timestamp and cannot be revived by an invalid date', () => {
+  const api = compile('mobile/src/services/dashboardLinks.ts', { './walklinApi': {}, './linkContract': {} });
+  const expiry = Date.parse(preview().expires_at);
+  const item = { ...preview(), expires_at: new Date(expiry).toISOString() };
+  assert.equal(api.isPendingRequest(item, expiry - 1), true);
+  assert.equal(api.isPendingRequest(item, expiry), false);
+  assert.equal(api.isPendingRequest({ ...item, expires_at: 'invalid' }, expiry - 1), false);
 });
 
 test('mobile revocation requires confirmation and preserves link until successful server response', async () => {
@@ -281,92 +294,138 @@ test('mobile API uses only mobile bearer credentials and exact preview, approve,
   assert.equal(calls[0].options.body, '{"approval_code":"12345678"}'); assert.equal(calls[3].options.method, 'DELETE');
 });
 
-test('dashboard code UI detects approval, stops polling, and permits renewal after local expiry', async () => {
-  const tasks = []; let result = approval(), status = 'pending', requests = 0;
+function connectionPanel(claim, overrides = {}) {
+  const tasks = [], created = [], cancelled = [], authorized = [];
+  let now = 0;
   const screen = harness('web/src/components/DeviceLinking.tsx', {
-    '../services/api': { ApiError, errorFeedback: () => 'Safe error' },
-    '../services/dashboardLinks': { generateApproval: async () => { requests++; return result; }, approvalStatus: async () => ({ ...result, status }) },
-    '../services/linkContract': contract,
-    '../services/polling': { poll: task => { const controller = new AbortController(); tasks.push({ controller, run: () => task(controller.signal) }); return () => controller.abort(); } },
-  }, { token: 'dashboard-only', french: false, onAuthLost() {} });
-  screen.button('Generate approval code').onClick(); await screen.flush();
-  assert.equal(requests, 1); assert.match(screen.text(), /1234 5678/); assert.equal(tasks.length, 1);
-  status = 'approved'; assert.equal(await tasks[0].run(), false); await screen.flush();
-  assert.match(screen.text(), /Authorized/); assert.equal(tasks[0].controller.signal.aborted, true);
-  status = 'expired'; result = { ...approval(), expires_at: '2000-01-01T00:00:00Z' };
-  screen.button('Generate approval code').onClick(); await screen.flush();
-  assert.match(screen.text(), /Code expired/); assert.equal(screen.button('Generate approval code').disabled, false); screen.unmount();
-});
-
-function approvalPanel(statusHandler) {
-  let now = Date.now(), generated = 0;
-  const timers = new Map(), polls = [], requests = [];
-  let timerId = 0;
-  class Clock extends Date { static now() { return now; } }
-  const screen = harness('web/src/components/DeviceLinking.tsx', {
-    '../services/api': { ApiError, errorFeedback: () => 'Safe error' },
-    '../services/dashboardLinks': {
-      generateApproval: async () => ({ ...approval(), request_id: `request-${++generated}`, expires_at: new Date(now + 1000).toISOString() }),
-      approvalStatus: (token, id, signal) => { requests.push({ token, id, signal }); return statusHandler(id, signal); },
+    '../services/api': { ApiError },
+    '../services/dashboardConnection': {
+      availablePhones: async () => [1, 2].map(n => ({ device_id: `phone-${n}`, device_name: `Phone ${n}`, session_active: n === 1 })),
+      createConnection: async (id, name) => {
+        created.push([id, name]);
+        return { request_id: `request-${created.length}`, claim_secret: 'secret-not-for-display', status: 'pending', expires_at: future() };
+      },
+      claimConnection: claim,
+      cancelConnection: async connection => { cancelled.push(connection.request_id); },
+      ...overrides,
     },
-    '../services/linkContract': contract,
-    '../services/polling': { poll: task => { const controller = new AbortController(); polls.push({ controller, run: () => task(controller.signal) }); return () => controller.abort(); } },
-  }, { token: 'dashboard-only', french: false, onAuthLost() {} }, {
-    Date: Clock,
-    setTimeout: (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; },
-    clearTimeout: id => timers.delete(id),
-  });
-  return { ...screen, requests, timers, polls,
-    async generate() { screen.button('Generate approval code').onClick(); await screen.flush(); },
-    async expire() { now += 1001; for (const update of screen.intervals.values()) update(); await screen.flush(); },
+    '../services/polling': { poll: (task, onError) => {
+      const controller = new AbortController();
+      tasks.push({ controller, run: async () => {
+        try { return await task(controller.signal); }
+        catch (error) { if (!controller.signal.aborted) return onError(error); }
+      } });
+      return () => controller.abort();
+    } },
+  }, { french: false, onAuthorized: token => authorized.push(token) }, { performance: { now: () => now } });
+  const select = id => { screen.nodes().find(node => node.type === 'select').props.onChange({ target: { value: id } }); screen.render(); };
+  return { ...screen, tasks, created, cancelled, authorized, select,
+    async start() { await tasks[0].run(); screen.render(); select('phone-1'); screen.button('Request access').onClick(); await screen.flush(); },
+    expire() { now += 246000; },
   };
 }
 
-test('approval at the deadline is reconciled once, hides the code and accepts authoritative approved link_id', async () => {
-  let resolve;
-  const screen = approvalPanel(() => new Promise(done => { resolve = done; }));
-  await screen.generate(); assert.match(screen.text(), /1234 5678/);
-  await screen.expire(); assert.doesNotMatch(screen.text(), /1234 5678/); assert.match(screen.text(), /Checking final approval/);
-  assert.equal(screen.polls[0].controller.signal.aborted, true); assert.equal(screen.requests.length, 1);
-  resolve({ request_id: 'request-1', status: 'approved', expires_at: future(), link_id: 'link' }); await screen.flush();
-  assert.match(screen.text(), /Authorized/); assert.equal(screen.timers.size, 0);
-  await screen.expire(); assert.equal(screen.requests.length, 1); screen.unmount();
+test('dashboard discovers phones and installs authorization only after a successful claim', async () => {
+  let status = 'pending';
+  const screen = connectionPanel(async () => ({ status, token: status === 'approved' ? 'dashboard-token' : null }));
+  await screen.start();
+  assert.deepEqual(screen.created, [['phone-1', 'Walklin Web Dashboard']]);
+  assert.match(screen.text(), /Phone 1/);
+  assert.match(screen.text(), /Waiting for phone approval/);
+  assert.doesNotMatch(screen.text(), /secret-not-for-display/);
+  assert.equal(await screen.tasks[1].run(), true);
+  assert.deepEqual(screen.authorized, []);
+  status = 'approved';
+  assert.equal(await screen.tasks[1].run(), false);
+  screen.render();
+  assert.deepEqual(screen.authorized, ['dashboard-token']);
+  assert.match(screen.text(), /Access authorized/);
+  screen.unmount();
 });
 
-test('final approval timeout is bounded to five seconds and ignores late approved responses', async () => {
-  let resolve;
-  const screen = approvalPanel(() => new Promise(done => { resolve = done; }));
-  await screen.generate(); await screen.expire();
-  const timeout = [...screen.timers.values()][0]; assert.equal(timeout.delay, 5000); timeout.fn(); await screen.flush();
-  assert.equal(screen.requests[0].signal.aborted, true); assert.match(screen.text(), /could not be confirmed/);
-  resolve({ request_id: 'request-1', status: 'approved', expires_at: future(), link_id: 'link' }); await screen.flush();
-  assert.doesNotMatch(screen.text(), /Authorized/); assert.equal(screen.requests.length, 1); screen.unmount();
-});
-
-test('final pending, expired, cancelled and failed checks terminate without further polling', async () => {
-  for (const status of ['pending', 'expired', 'cancelled', 'failure']) {
-    const screen = approvalPanel(async id => {
-      if (status === 'failure') throw new ApiError(503);
-      return { request_id: id, status, expires_at: future() };
-    });
-    await screen.generate(); await screen.expire(); await screen.expire();
-    assert.equal(screen.requests.length, 1); assert.equal(screen.polls.length, 1); assert.equal(screen.timers.size, 0);
-    assert.doesNotMatch(screen.text(), /Checking final approval/);
-    assert.match(screen.text(), status === 'cancelled' ? /Cancelled/ : /Code expired/); screen.unmount();
+test('dashboard reports rejected, expired and cancelled terminal states without granting access', async () => {
+  for (const status of ['rejected', 'expired', 'cancelled']) {
+    const screen = connectionPanel(async () => ({ status, token: null }));
+    await screen.start();
+    assert.equal(await screen.tasks[1].run(), false);
+    screen.render();
+    assert.match(screen.text(), new RegExp(`Request ${status}`));
+    assert.equal(screen.button('Request access').disabled, false);
+    assert.deepEqual(screen.authorized, []);
+    screen.unmount();
   }
 });
 
-test('final reconciliation is cancelled on unmount and cannot overwrite a newly generated request', async () => {
-  for (const regenerate of [false, true]) {
-    let resolve;
-    const screen = approvalPanel(() => new Promise(done => { resolve = done; }));
-    await screen.generate(); await screen.expire();
-    if (regenerate) await screen.generate(); else screen.unmount();
-    assert.equal(screen.requests[0].signal.aborted, true);
-    resolve({ request_id: 'request-1', status: 'approved', expires_at: future(), link_id: 'link' });
-    if (regenerate) { await screen.flush(); assert.match(screen.text(), /Awaiting approval/); assert.doesNotMatch(screen.text(), /Authorized/); screen.unmount(); }
-    else await tick();
+test('dashboard bounds transient polling failures and stops a one-time claim conflict', async () => {
+  let failure = 503;
+  const screen = connectionPanel(async () => { throw new ApiError(failure); });
+  await screen.start();
+  assert.equal(await screen.tasks[1].run(), 5000);
+  screen.render();
+  assert.match(screen.text(), /could not be confirmed/);
+  failure = 409;
+  assert.equal(await screen.tasks[1].run(), false);
+  assert.deepEqual(screen.authorized, []);
+  screen.unmount();
+});
+
+test('dashboard cancels an unreachable request after the bounded claim window', async () => {
+  const screen = connectionPanel(async () => { throw new ApiError(503); });
+  await screen.start();
+  screen.expire();
+  assert.equal(await screen.tasks[1].run(), false);
+  screen.render();
+  assert.match(screen.text(), /Request expired/);
+  assert.deepEqual(screen.cancelled, ['request-1']);
+  screen.unmount();
+});
+
+test('dashboard cancels stale requests on selection change or exit and ignores a late claim', async () => {
+  for (const changed of [false, true]) {
+    let settle;
+    const screen = connectionPanel(() => new Promise(resolve => { settle = resolve; }));
+    await screen.start();
+    const claim = screen.tasks[1].run();
+    if (changed) {
+      screen.select('phone-2');
+      assert.match(screen.text(), /Request closed in this browser/);
+      assert.doesNotMatch(screen.text(), /Request cancelled/);
+    } else screen.unmount();
+    assert.equal(screen.tasks[1].controller.signal.aborted, true);
+    assert.deepEqual(screen.cancelled, ['request-1']);
+    settle({ status: 'approved', token: 'stale' });
+    assert.equal(await claim, false);
+    assert.deepEqual(screen.authorized, []);
+    if (changed) screen.unmount();
   }
+});
+
+test('code-free dashboard transport uses private claim bodies and validates authorization', async () => {
+  const calls = [], secret = 'test-private-claim-secret-'.repeat(2);
+  let reply = { status: 'pending', credentials: null, link_id: null };
+  const api = compile('web/src/services/dashboardConnection.ts', { './api': {
+    async request(path, token, options) {
+      calls.push({ path, token, options });
+      if (path.endsWith('available-phones')) return { phones: [{ device_id: 'phone', device_name: 'Phone', session_active: false }] };
+      if (path.endsWith('connection-requests')) return { request_id: 'request/one', status: 'pending', claim_secret: secret, expires_at: future() };
+      return reply;
+    },
+  } });
+  const signal = new AbortController().signal;
+  assert.equal((await api.availablePhones(signal))[0].device_id, 'phone');
+  const request = await api.createConnection('phone', 'Dashboard');
+  assert.deepEqual(JSON.parse(calls[1].options.body), { mobile_device_id: 'phone', dashboard_name: 'Dashboard' });
+  assert.equal((await api.claimConnection(request, signal)).token, null);
+  const credentials = { access_token: 'dashboard-token', token_type: 'bearer', device_id: 'dashboard', expires_in_seconds: 60 };
+  reply = { status: 'pending', credentials, link_id: 'link' };
+  await assert.rejects(api.claimConnection(request, signal), /Invalid authorization response/);
+  reply = { status: 'approved', credentials, link_id: 'link' };
+  assert.equal((await api.claimConnection(request, signal)).token, 'dashboard-token');
+  await api.cancelConnection(request);
+  assert.ok(calls.every(call => call.token === '' && !call.path.includes(secret)));
+  assert.equal(calls[2].path, '/dashboard/connection-requests/request%2Fone/claim');
+  assert.equal(calls.at(-1).path, '/dashboard/connection-requests/request%2Fone/cancel');
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), { claim_secret: secret });
 });
 
 test('HTTP failures including wrong role are never success and never expose response secrets', async () => {
@@ -427,7 +486,7 @@ test('dashboard overview distinguishes backend reachability from pairing and off
   }, { t: translations.en, language: 'en', paired: false, backendStatus: 'online', onPaired() {}, onOpenLiveSession() {}, onOpenLinking: () => linking++ });
   const card = screen.nodes().find(node => node.type === 'StatusCard'); assert.equal(card.props.status, 'Connected');
   screen.button('Link your phone').onClick(); assert.equal(linking, 1);
-  assert.equal(screen.button('Pair browser').disabled, true);
+  assert.equal(screen.nodes().some(node => node.type === 'input'), false);
   screen.update({ backendStatus: 'offline' }); assert.equal(screen.nodes().find(node => node.type === 'StatusCard').props.status, 'Unavailable');
   screen.unmount();
 });

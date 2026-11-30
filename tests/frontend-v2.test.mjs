@@ -168,6 +168,15 @@ test('dashboard discovers one ready authorized session and opens exactly one vie
   screen.unmount(); assert.equal(screen.viewers[0].closed, true);
 });
 
+test('camera monitor shows one contextual primary action when no phone is authorized', async () => {
+  const screen = browser({ linkedPhones: async () => [], activeSessions: async () => [] });
+  await screen.flush();
+  const primary = screen.nodes().filter(node => node.type === 'button' && node.props.className === 'primary-button');
+  assert.equal(primary.length, 1);
+  assert.equal(primary[0].props.children, 'Connect a phone');
+  screen.unmount();
+});
+
 test('multiple sessions require a selector; waiting publisher never allocates a viewer', async () => {
   const multiple = browser({ activeSessions: async () => [session, { ...session, session_id: 'second' }] });
   await multiple.flush(); assert.equal(multiple.viewers.length, 0);
@@ -191,7 +200,7 @@ test('publisher failure needs deliberate retry; auth expiry stops polling and vi
   const screen = browser({ linkedPhones: async () => { if (expired) throw new ApiError(401); return [phone]; } }); await screen.flush();
   screen.viewers[0].config.onState('failed'); await screen.flush();
   await screen.tasks[0].run(); await screen.flush(); assert.equal(screen.viewers.length, 1);
-  screen.button('Retry connection').onClick(); await screen.flush(); assert.equal(screen.viewers.length, 2);
+  screen.button('Retry live stream').onClick(); await screen.flush(); assert.equal(screen.viewers.length, 2);
   assert.ok(screen.nodes().some(node => node.type === 'details'));
   expired = true; await screen.tasks[0].run(); await screen.flush();
   assert.equal(screen.props.dashboardToken, ''); assert.equal(screen.viewers[1].closed, true);
@@ -242,7 +251,10 @@ test('live session keeps its authenticated token and does not expose manual toke
   assert.equal(screen.props.dashboardToken, 'dashboard-only');
   assert.deepEqual(received, ['dashboard-only']);
   assert.equal(screen.viewers[0].closed, false);
-  assert.match(screen.text(), /Live AI Interaction/);
+  assert.match(screen.text(), /Conversation features are not available in this dashboard/);
+  const disclosures = screen.nodes().filter(node => node.type === 'details');
+  assert.equal(disclosures.length, 2, 'unavailable conversation details and diagnostics are disclosures');
+  assert.ok(disclosures.every(node => node.props.open !== true), 'details stay collapsed until opened');
   assert.match(screen.text(), /conversation sharing requires separate permission/i);
   screen.unmount();
 });
@@ -468,8 +480,10 @@ test('web navigation exposes the active destination and settings persist only lo
   const navigated = [];
   const sidebar = harness('web/src/components/Sidebar.tsx', {}, { activePage: 'Device Linking', t: translations.en, onNavigate: page => navigated.push(page) });
   const active = sidebar.nodes().filter(node => node.props?.['aria-current'] === 'page');
-  assert.equal(active.length, 1); assert.match(sidebar.text(), /Device Linking/);
-  sidebar.button('↔Device Linking').onClick(); assert.deepEqual(navigated, ['Device Linking']); sidebar.unmount();
+  assert.equal(active.length, 1); assert.match(sidebar.text(), /Phones/);
+  assert.equal(sidebar.nodes().filter(node => node.type === 'button').length, 3, 'camera, phones, and settings are the only primary destinations');
+  assert.ok(sidebar.nodes().filter(node => node.type === 'button').every(node => node.props['aria-label']));
+  sidebar.button('↔Phones').onClick(); assert.deepEqual(navigated, ['Device Linking']); sidebar.unmount();
   const changes = [];
   const settings = harness('web/src/pages/SettingsPage.tsx', {}, { language: 'en', t: translations.en, reducedMotion: false, onMotionChange: value => changes.push(value), onLanguageChange: value => changes.push(value) });
   settings.nodes().find(node => node.type === 'input').props.onChange({ target: { checked: true } });
@@ -477,17 +491,17 @@ test('web navigation exposes the active destination and settings persist only lo
   assert.deepEqual(changes, [true, 'fr']); assert.match(settings.text(), /Check the backend/); settings.unmount();
 });
 
-test('dashboard overview distinguishes backend reachability from pairing and offers linking', () => {
+test('camera-first dashboard summarizes backend, phone approval, and camera session without redundant actions', () => {
   const translations = compile('web/src/constants/translations.ts', {}).translations;
-  let linking = 0;
   const screen = harness('web/src/pages/DashboardPage.tsx', {
-    '../services/api': { request() { throw new Error('Unexpected request'); }, errorFeedback: () => 'Error' },
     '../components/StatusCard': { __esModule: true, default: 'StatusCard' },
-  }, { t: translations.en, language: 'en', paired: false, backendStatus: 'online', onPaired() {}, onOpenLiveSession() {}, onOpenLinking: () => linking++ });
-  const card = screen.nodes().find(node => node.type === 'StatusCard'); assert.equal(card.props.status, 'Connected');
-  screen.button('Link your phone').onClick(); assert.equal(linking, 1);
-  assert.equal(screen.nodes().some(node => node.type === 'input'), false);
-  screen.update({ backendStatus: 'offline' }); assert.equal(screen.nodes().find(node => node.type === 'StatusCard').props.status, 'Unavailable');
+  }, { t: translations.en, paired: false, backendStatus: 'online' });
+  const cards = screen.nodes().filter(node => node.type === 'StatusCard');
+  assert.equal(cards.length, 3);
+  assert.deepEqual(cards.map(card => card.props.status), ['Connected', 'Connect a phone to begin', 'No active camera session']);
+  assert.equal(screen.nodes().some(node => node.type === 'button'), false, 'the camera view owns the single contextual primary action');
+  screen.update({ backendStatus: 'offline' });
+  assert.equal(screen.nodes().filter(node => node.type === 'StatusCard')[0].props.status, 'Unavailable');
   screen.unmount();
 });
 
@@ -507,8 +521,9 @@ test('browser page cache restoration closes old media and creates one fresh auth
   const events = new Map();
   const screen = browser({}, { window: { addEventListener: (type, fn) => events.set(type, fn), removeEventListener: type => events.delete(type) } });
   await screen.flush(); const viewer = screen.viewers[0];
-  viewer.config.onState('connected'); screen.nodes().find(node => node.type === 'video').props.onPlaying(); await screen.flush(); assert.equal(screen.nodes().find(node => node.props?.className === 'session-badge').props.children, 'LIVE');
-  events.get('pagehide')(); await screen.flush(); assert.equal(viewer.closed, true); assert.equal(screen.media.srcObject, null); assert.equal(screen.nodes().find(node => node.props?.className === 'session-badge').props.children, 'Connection closed');
+  const badge = () => screen.nodes().find(node => String(node.props?.className).startsWith('session-badge'));
+  viewer.config.onState('connected'); screen.nodes().find(node => node.type === 'video').props.onPlaying(); await screen.flush(); assert.equal(badge().props.children, 'LIVE');
+  events.get('pagehide')(); await screen.flush(); assert.equal(viewer.closed, true); assert.equal(screen.media.srcObject, null); assert.equal(badge().props.children, 'Connection closed');
   events.get('pageshow')({ persisted: true }); await screen.flush(); assert.equal(screen.viewers.length, 2);
   events.get('pageshow')({ persisted: false }); await screen.flush(); assert.equal(screen.viewers.length, 2);
   screen.unmount(); assert.equal(events.size, 0); assert.equal(screen.viewers[1].closed, true);

@@ -123,6 +123,13 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
     statistics: french ? 'Statistiques indisponibles.' : 'Statistics unavailable.',
   }[error.kind];
   const status = !token ? (french ? 'Autorisation requise' : 'Phone approval required') : target ? playing && state === 'connected' ? (french ? 'EN DIRECT' : 'LIVE') : connectionLabels[state] : candidate === pausedSession && candidate ? (french ? 'Lecteur en pause' : 'Viewer paused') : !online ? (french ? 'Connexion au serveur…' : 'Connecting to backend…') : unavailable === 'revoked' ? (french ? 'Accès révoqué' : 'Access revoked') : unavailable === 'ended' ? (french ? 'Session terminée' : 'Session ended') : !authorizedCount ? (french ? 'Autorisation du téléphone requise' : 'Phone authorization required') : (french ? 'En attente de diffusion' : 'Waiting for publisher');
+  const retryViewer = Boolean(target && (state === 'failed' || state === 'closed'));
+  const playViewer = Boolean(target && playbackBlocked && !retryViewer);
+  const linkPhone = Boolean(!token || (online && !authorizedCount));
+  const statusTone = target && playing && state === 'connected'
+    ? 'is-live'
+    : state === 'failed' || state === 'closed' || unavailable === 'revoked'
+      ? 'is-error' : 'is-waiting';
   const emptyMessage = !token
     ? (french ? 'Demandez l\u2019acc\u00e8s depuis la page de connexion.' : 'Request access from a phone.')
     : candidate === pausedSession && candidate
@@ -134,8 +141,8 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
         : (french ? 'Démarrez l’assistant sur un téléphone autorisé pour afficher la vidéo.' : 'Start the assistant on an authorized phone to view video.');
   return <div className="page-stack">
     {token && discoveryError !== null && <p role="alert" className="error-text">{errorFeedback(discoveryError, french)}</p>}
-    <section className="content-card">
-      <div className="live-heading"><div><h3>{french ? 'Caméra en direct' : 'Live camera'}</h3></div><span className="session-badge" role="status">{status}</span></div>
+    <section className="content-card camera-card" aria-labelledby="camera-title">
+      <div className="live-heading"><div><h3 id="camera-title">{french ? 'Caméra en direct' : 'Live camera'}</h3></div><span className={`session-badge ${statusTone}`} role="status" aria-live="polite">{status}</span></div>
       {token && ready.length > 1 && <label className="session-select">{french ? 'Choisir une session' : 'Choose a session'}<select value={automatic} onChange={event => { setSelected(event.target.value); }}><option value="">{french ? 'Sélectionner…' : 'Select…'}</option>{ready.map(item => <option key={item.session_id} value={item.session_id}>{item.phone_name} · {new Date(item.started_at).toLocaleTimeString(language)}</option>)}</select></label>}
       <div className="camera-stage">
         <video ref={video} autoPlay playsInline muted controls aria-label={french ? 'Caméra du téléphone' : 'Phone camera'} style={{ display: target ? 'block' : 'none' }} onPlaying={() => { setPlaying(true); setPlaybackBlocked(false); }} onWaiting={() => setPlaying(false)} onError={() => setPlaybackBlocked(true)} />
@@ -151,13 +158,13 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
         }}>{french ? 'Plein écran' : 'Fullscreen'}</button>}
       </div>
       {target && errorMessage && <p role="alert" className="error-text">{errorMessage}</p>}
-      {target && (state === 'failed' || state === 'closed') && <button className="primary-button" onClick={() => setRetry(value => value + 1)}>{french ? 'Réessayer la connexion' : 'Retry connection'}</button>}
-      {target && playbackBlocked && <button className="primary-button" onClick={() => { void video.current?.play().catch(() => setPlaybackBlocked(true)); }}>{french ? 'Lire la vidéo' : 'Play video'}</button>}
-      {token && online && !authorizedCount && <button className="primary-button" onClick={onOpenLinking}>{french ? 'Associer un téléphone' : 'Link your phone'}</button>}
+      {retryViewer && <button type="button" className="primary-button" onClick={() => setRetry(value => value + 1)}>{french ? 'Réessayer le flux' : 'Retry live stream'}</button>}
+      {playViewer && <button type="button" className="primary-button" onClick={() => { void video.current?.play().catch(() => setPlaybackBlocked(true)); }}>{french ? 'Lire la vidéo' : 'Play video'}</button>}
+      {linkPhone && <button type="button" className="primary-button" onClick={onOpenLinking}>{french ? 'Connecter un téléphone' : 'Connect a phone'}</button>}
     </section>
-    <section className="content-card" aria-labelledby="live-ai-title">
-      <div className="live-heading"><div><h3 id="live-ai-title">{french ? 'Interaction IA en direct' : 'Live AI Interaction'}</h3></div><span className="session-badge" role="status">{french ? 'Indisponible' : 'Unavailable'}</span></div>
-      <div className="camera-empty" role="status">
+    <details className="content-card ai-unavailable">
+      <summary>{french ? 'Fonctions de conversation indisponibles dans ce tableau de bord' : 'Conversation features are not available in this dashboard'}</summary>
+      <div className="camera-empty" role="note">
         <p>{french
           ? 'Les questions et r\u00e9ponses de la session ne sont pas disponibles dans ce tableau de bord.'
           : 'Session questions and answers are unavailable in this dashboard.'}</p>
@@ -165,7 +172,7 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
           ? "L'autorisation de voir la cam\u00e9ra ne donne pas acc\u00e8s \u00e0 la conversation. Le partage de conversation n\u00e9cessite une autorisation distincte et une int\u00e9gration serveur qui ne sont pas encore disponibles."
           : 'Camera viewing permission does not grant access to the conversation. Conversation sharing requires separate permission and a backend integration that are not available yet.'}</p>
       </div>
-    </section>
+    </details>
     <details className="content-card diagnostics"><summary>{french ? 'Diagnostics avancés' : 'Advanced Diagnostics'}</summary>
       <p>WebRTC: {target ? state : 'offline'}</p><p>{french ? 'Session sélectionnée' : 'Selected session'}: {target || '—'}</p>
       <button className="secondary-button" disabled={!target} onClick={() => {

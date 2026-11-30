@@ -18,9 +18,8 @@ export default function Sidebar({
   t,
 }: SidebarProps) {
   const pages: { id: Page; label: string; icon: string }[] = [
-    { id: 'Dashboard', label: t.dashboard, icon: '▦' },
-    { id: 'Live Session', label: t.live, icon: '◉' },
-    { id: 'Device Linking', label: t.dashboard === 'Dashboard' ? 'Device Linking' : 'Association', icon: '↔' },
+    { id: 'Dashboard', label: t.live, icon: '◉' },
+    { id: 'Device Linking', label: t.phones, icon: '↔' },
     { id: 'Settings', label: t.settings, icon: '⚙' },
   ];
 
@@ -42,6 +41,7 @@ export default function Sidebar({
             className={`nav-item ${activePage === page.id ? 'active' : ''}`}
             onClick={() => onNavigate(page.id)}
             aria-current={activePage === page.id ? 'page' : undefined}
+            aria-label={page.label}
           >
             <span aria-hidden="true">{page.icon}</span>
             {page.label}

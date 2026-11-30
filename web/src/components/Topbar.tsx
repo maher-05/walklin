@@ -7,22 +7,20 @@ type Translation = typeof translations.en | typeof translations.fr;
 type TopbarProps = {
   activePage: Page;
   t: Translation;
-  paired: boolean;
 };
 
-export default function Topbar({ activePage, t, paired }: TopbarProps) {
+export default function Topbar({ activePage, t }: TopbarProps) {
   const title =
     activePage === 'Dashboard'
-      ? t.dashboard
+      ? t.live
       : activePage === 'Live Session'
         ? t.live
-        : activePage === 'Device Linking' ? (t.dashboard === 'Dashboard' ? 'Device Linking' : 'Association') : t.settings;
+        : activePage === 'Device Linking' ? t.phones : t.settings;
 
   return (
     <header className="topbar">
       <h2>{title}</h2>
 
-      <span className="connection-status">{paired ? t.paired : t.dashboard === 'Dashboard' ? 'Browser pairing required' : 'Appairage du navigateur requis'}</span>
     </header>
   );
 }

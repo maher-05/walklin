@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { watchBackend, type BackendStatus } from './services/health';
 import DeviceLinking from './components/DeviceLinking';
 import { pageFromHash, routes } from './services/navigation';
@@ -33,8 +33,19 @@ export default function App() {
   const [activePage, setActivePage] = useState<Page>(() => pageFromHash(location.hash));
   const [reducedMotion, setReducedMotion] = useState(() => { try { return localStorage.getItem('walklin-reduced-motion') === 'true'; } catch { return false; } });
   const [storageError, setStorageError] = useState(false);
-  const navigate = (page: Page) => { location.hash = routes[page]; setActivePage(page); };
+  const mainContent = useRef<HTMLElement | null>(null);
+  const previousPage = useRef(activePage);
+  const navigate = (page: Page) => {
+    location.hash = routes[page];
+    setActivePage(page === 'Live Session' ? 'Dashboard' : page);
+  };
   useEffect(() => { const update = () => setActivePage(pageFromHash(location.hash)); window.addEventListener('hashchange', update); return () => window.removeEventListener('hashchange', update); }, []);
+  useEffect(() => {
+    if (previousPage.current !== activePage) {
+      previousPage.current = activePage;
+      mainContent.current?.focus();
+    }
+  }, [activePage]);
   const changeMotion = (value: boolean) => { setReducedMotion(value); try { localStorage.setItem('walklin-reduced-motion', String(value)); setStorageError(false); } catch { setStorageError(true); } };
 
   // Load the saved language preference
@@ -76,39 +87,32 @@ export default function App() {
       />
 
       {/* Main application content */}
-      <main id="main-content" tabIndex={-1} className="main-content">
+      <main id="main-content" ref={mainContent} tabIndex={-1} className="main-content">
         {authorizationExpired && <p role="alert">{language === 'fr' ? 'Autorisation expirée. Demandez de nouveau l\u2019acc\u00e8s au t\u00e9l\u00e9phone.' : 'Authorization expired. Request access from a phone again.'}</p>}
         {storageError && <p role="alert">{language === 'fr' ? 'Préférences non enregistrées.' : 'Preferences could not be saved.'}</p>}
         {/* Page title and demo status */}
         <Topbar
           activePage={activePage}
-          paired={!!dashboardToken}
           t={t}
         />
 
-        {/* Dashboard overview */}
+        {/* The camera monitor is the dashboard landing view. */}
         {activePage === 'Dashboard' && (
           <DashboardPage
             t={t}
-            language={language}
             paired={!!dashboardToken}
             backendStatus={backendStatus}
             overview={authorizedOverview}
-            onOpenLiveSession={() => navigate('Live Session')}
-            onOpenLinking={() => navigate('Device Linking')}
           />
         )}
 
-{/* Keep the Live Session mounted to preserve its state */}
-<div
-  hidden={activePage !== 'Live Session'}
-  className="live-session-container"
->
-  <LiveSessionPage onOpenLinking={() => navigate('Device Linking')} language={language} dashboardToken={dashboardToken} onTokenChange={changeDashboardToken} onOverview={setOverview} />
-</div>
+        {/* Keep the WebRTC viewer mounted across navigation to preserve its session. */}
+        <div hidden={activePage !== 'Dashboard'} className="live-session-container">
+          <LiveSessionPage onOpenLinking={() => navigate('Device Linking')} language={language} dashboardToken={dashboardToken} onTokenChange={changeDashboardToken} onOverview={setOverview} />
+        </div>
 
         {activePage === 'Device Linking' && (<div className="page-stack">
-          <DeviceLinking french={language === 'fr'} onAuthorized={changeDashboardToken} />
+          <DeviceLinking french={language === 'fr'} onAuthorized={token => { changeDashboardToken(token); navigate('Dashboard'); }} />
           {dashboardToken && <section className="content-card">
             <h3>{language === 'fr' ? 'Téléphones autorisés' : 'Authorized phones'}</h3>
             {!authorizedOverview

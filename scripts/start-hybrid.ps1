@@ -34,6 +34,14 @@ function Fail([string]$Message) { throw $Message }
 function Require-File([string]$Path, [string]$Description) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Fail "$Description not found: $Path" }
 }
+function Require-BackendPostgresDriver([string]$Python) {
+    # Fail before starting Uvicorn if the selected environment cannot use the
+    # PostgreSQL adapter required by memory storage and automatic analysis.
+    & $Python -c "import psycopg" *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Fail "Backend Python is missing psycopg. Install the declared dependencies with: `"$Python`" -m pip install -r `"$(Join-Path $script:BackendRoot 'requirements.txt')`""
+    }
+}
 function Ensure-StateDirectory {
     if (-not (Test-Path -LiteralPath $script:StateRoot -PathType Container)) {
         New-Item -ItemType Directory -Path $script:StateRoot -Force | Out-Null
@@ -260,6 +268,7 @@ try {
         $backendService.Python = (Resolve-Path -LiteralPath $BackendPython).Path
     }
     Require-File $backendService.Python "Backend Python interpreter"
+    Require-BackendPostgresDriver $backendService.Python
     if ($WithLocalWeb) {
         Require-File (Join-Path $script:WebRoot "node_modules\.bin\vite.cmd") "Local Vite executable"
     }

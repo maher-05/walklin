@@ -66,6 +66,16 @@ test('Backend keeps the same authenticated YOLO request path after containerizat
   assert.match(script, /127\.0\.0\.1:8091\/v1\/detect/);
 });
 
+test('Hybrid startup refuses to run the backend without its PostgreSQL runtime driver', () => {
+  const script = source('scripts/start-hybrid.ps1');
+  const requirements = source('backend/requirements.txt');
+  assert.match(requirements, /psycopg\[binary\]>=3\.2,<4\.0/);
+  assert.match(script, /function Require-BackendPostgresDriver/);
+  assert.match(script, /-c "import psycopg"/);
+  assert.match(script, /Require-BackendPostgresDriver \$backendService\.Python/);
+  assert.match(script, /Install the declared dependencies/);
+});
+
 test('Hybrid can use the edited local dashboard on port 5173 without starting Docker web', () => {
   const script = source('scripts/start-hybrid.ps1');
   assert.match(script, /\[switch\]\$WithLocalWeb/);

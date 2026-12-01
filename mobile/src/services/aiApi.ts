@@ -1,17 +1,16 @@
 import { fetch as expoFetch } from 'expo/fetch';
 import { File } from 'expo-file-system';
-import { ApiError, apiRequest, RequestCancelledError, RequestTimeoutError } from './walklinApi';
+import { ApiError, apiRequest, askWalklin, RequestCancelledError, RequestTimeoutError } from './walklinApi';
 
 export type AiAction =
   | { kind: 'ocr' | 'objects' }
-  | { kind: 'questions'; question: string }
   | { kind: 'visual-questions'; question: string; cloudConsent: boolean }
   | { kind: 'transcribe'; uri: string };
 
 type Detection = { label: string; confidence: number };
 export type AiResult =
   | { kind: 'objects'; detections: Detection[] }
-  | { kind: 'ocr' | 'transcribe' | 'questions' | 'visual-questions'; text: string; language: string; cloudUsed?: boolean };
+  | { kind: 'ocr' | 'transcribe' | 'visual-questions'; text: string; language: string; cloudUsed?: boolean };
 
 export function validQuestion(question: string) {
   const length = Array.from(question.trim()).length;
@@ -31,23 +30,23 @@ function transcriptionDiagnostic(stage: string, status?: number) {
 
 export class RecordingUnavailableError extends Error {}
 
-function openRecording(uri: string): File {
+function openRecording(uri: string, diagnostic: (stage: string) => void): File {
   try {
     const file = new File(uri);
     if (file.exists && file.size > 0) return file;
   } catch {
     // Native errors can contain the private recording path.
   }
-  transcriptionDiagnostic('recording-missing-or-empty');
+  diagnostic('recording-missing-or-empty');
   throw new RecordingUnavailableError();
 }
 
-function transcriptionBody(uri: string): FormData {
+export function transcriptionBody(uri: string, maxBytes = 25 * 1024 * 1024, diagnostic = transcriptionDiagnostic): FormData {
   const descriptor = recordingFile(uri);
   if (!descriptor) throw new RecordingUnavailableError();
-  const file = openRecording(descriptor.uri);
-  if (file.size > 25 * 1024 * 1024) {
-    transcriptionDiagnostic('recording-too-large');
+  const file = openRecording(descriptor.uri, diagnostic);
+  if (file.size > maxBytes) {
+    diagnostic('recording-too-large');
     throw new ApiError(413);
   }
   const form = new FormData();
@@ -59,10 +58,10 @@ function transcriptionBody(uri: string): FormData {
       try {
         const bytes = await file.bytes();
         if (!bytes.length) throw new RecordingUnavailableError();
-        transcriptionDiagnostic('recording-read');
+        diagnostic('recording-read');
         return bytes;
       } catch {
-        transcriptionDiagnostic('recording-read-failed');
+        diagnostic('recording-read-failed');
         throw new RecordingUnavailableError();
       }
     },
@@ -80,14 +79,9 @@ async function sendTranscription(url: string, options: RequestInit) {
 export async function requestAi(sessionId: string, token: string, action: AiAction, signal: AbortSignal): Promise<AiResult> {
   let body: RequestInit['body'];
   let timeout = 25000;
-  if (action.kind === 'questions' || action.kind === 'visual-questions') {
-    if (!validQuestion(action.question)) throw new Error('Invalid question.');
-    body = JSON.stringify({
-      question: action.question.trim(),
-      ...(action.kind === 'visual-questions' ? { cloud_consent: action.cloudConsent } : {}),
-    });
-    // The backend can spend 45 seconds on Gemini, then 20 on local inference.
-    if (action.kind === 'visual-questions') timeout = 70000;
+  if (action.kind === 'visual-questions') {
+    const result = await askWalklin(sessionId, token, action.question, action.cloudConsent, signal);
+    return { kind: action.kind, text: result.answer, language: result.language, cloudUsed: result.cloud_used };
   }
   if (action.kind === 'transcribe') {
     body = transcriptionBody(action.uri);
@@ -109,7 +103,7 @@ export async function requestAi(sessionId: string, token: string, action: AiActi
     if (!Array.isArray(data.detections) || !data.detections.every(isDetection)) throw new Error('Invalid detections.');
     return { kind: action.kind, detections: data.detections };
   }
-  const text = action.kind === 'questions' || action.kind === 'visual-questions' ? data.answer : data.text;
+  const text = data.text;
   if (typeof text !== 'string' || typeof data.language !== 'string') throw new Error('Invalid AI response.');
   return { kind: action.kind, text, language: data.language, cloudUsed: data.cloud_used === true };
 }

@@ -68,6 +68,33 @@ enable Metro explicitly with:
 .\scripts\start-hybrid.ps1 -Mode Restart -WithMetro
 ```
 
+To test the dashboard from the current checkout, add `-WithLocalWeb`. The
+launcher stops the Compose web service and serves the local Vite app at
+`http://127.0.0.1:5173` using the selected Windows backend port. The local web
+dependencies must already be installed. The Compose image remains available
+for the default workflow.
+
+```powershell
+.\scripts\start-hybrid.ps1 -Mode Restart -WithMetro -WithLocalWeb
+```
+
+The backend launcher uses the verified Python 3.12 environment at
+`backend/.venv312` by default. Pass `-BackendPython <path-to-python.exe>` only
+when deliberately selecting another Python 3.12 backend environment.
+
+The backend defaults to port 8000. If another app uses it, choose a free
+port with `-BackendPort`. From Windows CMD at the repository root, run:
+
+```cmd
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\start-hybrid.ps1 -BackendPython backend\.venv312\Scripts\python.exe -BackendPort 8001 -WithLocalWeb
+```
+
+Replace the example LAN IP with your laptop's address. Use the printed
+Samsung API URL in **Settings → Backend Connection** on the phone. For
+`Restart`, repeat the command with `-Mode Restart` and the same startup
+options. `Stop` and `Status` can use `-BackendPort 8001` explicitly or use
+the port of the tracked backend automatically.
+
 This still defaults to Dockerized YOLO. You can combine it with
 `-YoloRuntime Windows` if the Docker YOLO image is not ready. The `Stop`
 command cleans up Metro if it was launched previously.

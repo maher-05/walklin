@@ -44,7 +44,7 @@ docs/          Current guides and historical records
 
 ## Prerequisites
 
-- Windows, PowerShell, Git, Python 3.11, Node/npm, and Docker Desktop.
+- Windows, PowerShell, Git, Python 3.12, Node/npm, and Docker Desktop.
 - A native Expo development build for `react-native-webrtc`; Expo Go is not supported.
 - `ai_engine/models/yolo26n.pt`, disk space for model caches, and Gemini access only if cloud questions are needed.
 
@@ -59,7 +59,7 @@ weights, or a Samsung APK already exist.
 ```powershell
 git clone <repository-url> walklin
 cd walklin
-py -3.11 --version
+py -3.12 --version
 node --version
 npm --version
 docker version
@@ -94,8 +94,8 @@ the Windows backend/YOLO environments and run the declared pip/npm installs:
 Without that switch, install the Windows environments explicitly:
 
 ```powershell
-py -3.11 -m venv backend/.venv
-backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
+py -3.12 -m venv backend/.venv312
+backend/.venv312/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
 py -3.11 -m venv ai_engine/.venv_detection
 ai_engine/.venv_detection/Scripts/python.exe -m pip install -r ai_engine/requirements-detection.txt
 cd mobile; npm.cmd ci; cd ..
@@ -118,9 +118,10 @@ Get-ChildItem multimedia/database/migrations/*.sql | Sort-Object Name | ForEach-
 }
 ```
 
-This applies migrations 001--005: frame timestamp, OCR, object, embedding,
-and retention-queue constraints. Inspect an existing database first; never
-reapply blindly and never use `docker compose down -v`.
+This applies migrations 001--006: frame/OCR/object/embedding uniqueness,
+retention-queue constraints, and persistent Historical Memory identity/settings.
+Inspect an existing database and migration state first; never reapply blindly
+and never use `docker compose down -v`.
 
 Prepare the native Expo development client (Expo Go is not supported):
 
@@ -161,7 +162,7 @@ For Samsung testing, pass the laptop address when necessary:
 .\scripts\start-hybrid.ps1 -LanIp 192.168.1.25
 ```
 
-The manager starts/reuses PostgreSQL, OCR, STT, and the dashboard in Docker, then starts Windows YOLO, FastAPI, and Metro. It refuses unknown port owners and never creates firewall rules. Stop with `-Mode Stop`; never use `docker compose down -v`.
+The manager starts/reuses PostgreSQL, OCR, STT, and the dashboard in Docker, then starts Windows YOLO, FastAPI, and Metro. It uses `backend/.venv312` for FastAPI; pass `-BackendPython` to select another verified Python 3.12 environment. Backend port 8000 is the default; use `-BackendPort` for another available port. It refuses unknown port owners and never creates firewall rules. Stop with `-Mode Stop`; never use `docker compose down -v`.
 
 ## Samsung and dashboard
 
@@ -169,7 +170,7 @@ See the [Phase 7.5 Samsung runbook](docs/phase75-samsung-test.md) for the
 physical-device results, the Windows LAN test setup, and the final
 regression checklist. Live Gemini inference and TalkBack remain unverified.
 
-Use the printed `http://<LAN-IP>:8000/api/v1` URL in the native Expo development client. Allow private-network TCP 8000 in Windows Firewall if prompted. Pair the phone and dashboard, start a session, and confirm dashboard video before testing AI. Open the dashboard at `http://localhost:5173`; the development assistant is `http://localhost:8000/dev/webrtc-test`.
+Use the printed `http://<LAN-IP>:<BACKEND-PORT>/api/v1` URL in the native Expo development client; port 8000 is the default. Allow the selected backend TCP port in Windows Firewall if prompted. Pair the phone and dashboard, start a session, and confirm dashboard video before testing AI. Open the dashboard at `http://localhost:5173`.
 
 ## First-run validation
 
@@ -199,7 +200,7 @@ Stop safely when finished:
 ## Tests
 
 ```powershell
-cd backend; .\.venv\Scripts\python.exe -m pytest -q; cd ..
+cd backend; .\.venv312\Scripts\python.exe -m pytest -q; cd ..
 node --test tests/client-integration.test.mjs
 cd mobile; npm.cmd run typecheck; npm.cmd run lint; cd ..
 cd web; npm.cmd run lint; npm.cmd run build; cd ..

@@ -2,25 +2,18 @@
 type StatusCardProps = {
   title: string;
   status: string;
-  description: string;
-  icon: string;
+  state: 'online' | 'offline' | 'checking' | 'waiting';
 };
 
 export default function StatusCard({
   title,
   status,
-  description,
-  icon,
+  state,
 }: StatusCardProps) {
   return (
-    <article className="stat-card">
-      <div className="stat-title">
-        <span>{title}</span>
-        <span aria-hidden="true">{icon}</span>
-      </div>
-
-      <h3>{status}</h3>
-      <p>{description}</p>
+    <article className="dashboard-status-item">
+      <h3>{title}</h3>
+      <p className={`dashboard-status-value status-${state}`} role="status" aria-live="polite">{status}</p>
     </article>
   );
 }

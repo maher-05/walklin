@@ -15,6 +15,7 @@ function loadMobile(name, imports = {}, globals = {}) {
   const wakeGuard = { releaseWakeAudio: async () => true };
   imports = { './wakeAudioGuard': wakeGuard, '../services/wakeAudioGuard': wakeGuard, ...imports };
   const resolvedImports = { ...imports };
+  resolvedImports['../services/memoryIdentity'] ??= { getOrRegisterMemoryIdentity: async () => ({ ownerId: 'memory-owner', secret: 'test-memory-secret' }) };
   if (name === 'services/walklinApi.ts') {
     const lifetime = new AbortController();
     resolvedImports['expo/fetch'] = { fetch: globals.fetch };
@@ -48,21 +49,21 @@ test('client URLs reject credentials and missing API prefix; mobile requires exp
   assert.throws(() => mobileUrl());
 });
 
-test('mobile pairing validates input without sending a request; lifecycle payloads preserve API contracts', async () => {
+test('mobile auto-enrollment sends no bearer and only the device name; lifecycle payloads preserve API contracts', async () => {
   const calls = [];
   const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
     fetch: async (url, options) => {
       calls.push({ url, options });
-      const data = url.endsWith('/exchange') ? { access_token: 'test-only', device_id: 'device' } : { session_id: 'session', type: 'answer', sdp: 'answer' };
-      return { ok: true, text: async () => JSON.stringify(data) };
+      const data = url.endsWith('/auto-enroll') ? { access_token: 'test-only', device_id: 'device', token_type: 'bearer', expires_in_seconds: 28800 } : { session_id: 'session', type: 'answer', sdp: 'answer' };
+      return { ok: true, status: url.endsWith('/auto-enroll') ? 201 : 200, text: async () => JSON.stringify(data) };
     },
   });
-  await assert.rejects(api.pairMobile('bad')); assert.equal(calls.length, 0);
-  const device = await api.pairMobile('123456');
+  const device = await api.autoEnrollMobile();
   await api.createSession(device, 'fr');
   await api.sendWebRTCOffer('session', 'test-only', 'offer');
   await api.endSession('session', 'test-only');
-  assert.equal(JSON.parse(calls[0].options.body).client_type, 'mobile');
+  assert.deepEqual(JSON.parse(calls[0].options.body), { device_name: 'Walklin Android Phone' });
+  assert.equal(calls[0].options.headers.Authorization, undefined);
   assert.deepEqual(JSON.parse(calls[1].options.body), { device_id: 'device', language: 'fr', source_type: 'phone' });
   assert.deepEqual(JSON.parse(calls[2].options.body), { session_id: 'session', role: 'publisher', type: 'offer', sdp: 'offer' });
   assert.equal(calls[3].options.method, 'POST');
@@ -73,7 +74,7 @@ test('mobile API never exposes a validation response containing credentials', as
   const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
     fetch: async () => ({ ok: false, status: 422, text: async () => '{"detail":"private-test-value"}' }),
   });
-  await assert.rejects(api.pairMobile('123456'), error => error.status === 422 && !error.message.includes('private-test-value'));
+  await assert.rejects(api.autoEnrollMobile(), error => error.status === 422 && !error.message.includes('private-test-value'));
 });
 
 test('mobile AI client uploads native audio as multipart and forwards per-request visual consent', async () => {
@@ -115,29 +116,20 @@ test('mobile AI client uploads native audio as multipart and forwards per-reques
   assert.deepEqual(JSON.parse(calls[3].options.body), { question: 'Question', cloud_consent: true });
 });
 
-test('pairing exchange recognizes only allowlisted rejection details without sending a bearer token', async () => {
-  let detail;
+test('auto-enrollment rejects malformed or already-expired credentials and sends no bearer', async () => {
+  const valid = { access_token: 'private-test', device_id: 'phone', token_type: 'bearer', expires_in_seconds: 60 };
+  let reply;
   const api = loadMobile('services/walklinApi.ts', { './apiConfig': { resolveApiBaseUrl: mobileUrl } }, {
     fetch: async (_, options) => {
       assert.equal(options.headers.Authorization, undefined);
-      return new Response(JSON.stringify({ detail }), { status: 401 });
+      return new Response(JSON.stringify(reply), { status: 201 });
     },
   });
-  const feedback = loadMobile('services/errorFeedback.ts', { './walklinApi': api });
-  for (const [reply, code, message] of [
-    ['Pairing code expired. Restart the server to generate a new code.', 'pairing_code_expired', /Restart the Walklin backend/],
-    ['Invalid pairing code.', 'pairing_code_invalid', /latest six-digit code/],
-    ['Private diagnostic containing 123456', undefined, /latest six-digit code/],
-  ]) {
-    detail = reply;
-    await assert.rejects(api.pairMobile('123456'), error => {
-      assert.equal(error.status, 401);
-      assert.equal(error.code, code);
-      assert.doesNotMatch(error.message, /123456/);
-      assert.match(feedback.pairingErrorFeedback(error, 'English'), message);
-      return true;
-    });
+  for (reply of [{ ...valid, expires_in_seconds: 0 }, { ...valid, device_id: '' }, { ...valid, token_type: 'other' }]) {
+    await assert.rejects(api.autoEnrollMobile(), /Invalid mobile enrollment/);
   }
+  reply = valid;
+  assert.equal((await api.autoEnrollMobile()).device_id, 'phone');
 });
 
 function mobileAi(fetch, FormData = globalThis.FormData, timers = {}, File = class {}, diagnostics) {
@@ -148,28 +140,28 @@ function mobileAi(fetch, FormData = globalThis.FormData, timers = {}, File = cla
   return { ...api, ...ai };
 }
 
-test('mobile AI submits owner-authenticated OCR, objects and both question contracts', async () => {
+test('mobile AI submits owner-authenticated OCR, objects and the unified question contract', async () => {
   const calls = [];
   const client = mobileAi(async (url, options) => {
     calls.push({ url, ...options });
     const result = { session_id: 'session/one', request_id: 'request', language: 'fr', text: 'Bonjour',
-      detections: [{ label: 'cup', confidence: 0.8 }], answer: 'Une tasse.', cloud_used: true };
+      detections: [{ label: 'cup', confidence: 0.8 }], answer: 'Une tasse.', cloud_used: true, question: options.body && JSON.parse(options.body).question, capability: 'object_detection', provider: 'local', uncertainty: '', processing_ms: 1, source_frame_captured_at: new Date().toISOString() };
     return new Response(JSON.stringify(result));
   });
   const signal = new AbortController().signal;
   const send = action => client.requestAi('session/one', 'owner', action, signal);
   assert.equal((await send({ kind: 'ocr' })).text, 'Bonjour');
   assert.equal((await send({ kind: 'objects' })).detections[0].confidence, 0.8);
-  assert.equal((await send({ kind: 'questions', question: '  Décris les objets. ' })).language, 'fr');
+  assert.equal((await send({ kind: 'visual-questions', cloudConsent: false, question: '  Décris les objets. ' })).language, 'fr');
   assert.equal((await send({ kind: 'visual-questions', question: 'Que vois-tu ?', cloudConsent: true })).cloudUsed, true);
-  assert.deepEqual(calls.map(call => call.url), ['ocr', 'objects', 'questions', 'visual-questions']
+  assert.deepEqual(calls.map(call => call.url), ['ocr', 'objects', 'ask', 'ask']
     .map(path => `http://192.168.1.25/api/v1/sessions/session%2Fone/${path}`));
   assert.ok(calls.every(call => call.method === 'POST' && call.headers.Authorization === 'Bearer owner'));
   assert.equal(calls[0].body, undefined);
-  assert.deepEqual(JSON.parse(calls[2].body), { question: 'Décris les objets.' });
+  assert.deepEqual(JSON.parse(calls[2].body), { question: 'Décris les objets.', cloud_consent: false });
   assert.deepEqual(JSON.parse(calls[3].body), { question: 'Que vois-tu ?', cloud_consent: true });
   assert.equal(client.validQuestion('😀'.repeat(300)), true);
-  await assert.rejects(send({ kind: 'questions', question: '😀'.repeat(301) }), /Invalid question/);
+  await assert.rejects(send({ kind: 'visual-questions', cloudConsent: false, question: '😀'.repeat(301) }), /characters/);
   assert.equal(calls.length, 4);
 });
 
@@ -399,7 +391,7 @@ function mobileScreen(overrides = {}) {
     useRef(value) { const key = index++; return slots[key] ??= { current: value }; },
     useEffect(effect, deps) { const key = index++; if (!slots[key] || deps.some((value, i) => value !== slots[key][i])) { slots[key] = deps; effects.push(() => { cleanups[key]?.(); cleanups[key] = effect(); }); } },
   };
-  const calls = { paired: 0, created: 0, ended: 0, stopped: 0, recorded: 0, alerts: [], speech: [] };
+  const calls = { paired: 0, created: 0, ended: 0, stopped: 0, recorded: 0, memoryRegistrations: [], alerts: [], speech: [] };
   const peer = { connectionState: 'new', close() { this.closed = true; } };
   const stream = { getTracks: () => [{ stop: () => { calls.stopped++; } }], toURL: () => 'stream' };
   const recorder = overrides.recorder ?? {
@@ -410,7 +402,12 @@ function mobileScreen(overrides = {}) {
   const player = { pause() {}, replace() {}, play() {} };
   const api = {
     ApiError, checkBackend: async () => ({ status: 'ok' }),
-    pairMobile: async (...args) => { calls.paired++; if (overrides.pairMobile) return overrides.pairMobile(...args); return { access_token: 'test-only', device_id: 'device' }; },
+    registerMemoryIdentity: async (token, memory_secret, memory_owner_id) => {
+      calls.memoryRegistrations.push({ token, memory_secret, memory_owner_id });
+      if (overrides.registerMemoryIdentity) return overrides.registerMemoryIdentity(token, memory_secret, memory_owner_id);
+      return { memory_owner_id: memory_owner_id ?? `memory-${memory_secret.slice(0, 8)}` };
+    },
+    autoEnrollMobile: async (...args) => { calls.paired++; if (overrides.autoEnrollMobile) return overrides.autoEnrollMobile(...args); return { access_token: 'test-only', device_id: 'device', expires_in_seconds: 28800 }; },
     createSession: async () => { calls.created++; if (overrides.createSession) return overrides.createSession(); return { session_id: 'session', started_at: new Date().toISOString() }; },
     endSession: async () => { calls.ended++; if (overrides.endSession) return overrides.endSession(); if (overrides.stopError) throw overrides.stopError; if (overrides.stopFails?.()) throw new Error('offline'); },
   };
@@ -425,12 +422,13 @@ function mobileScreen(overrides = {}) {
     react, 'react-native': natives, 'expo-audio': audio,
     'expo-camera': { useCameraPermissions: () => [{ granted: overrides.cameraGranted !== false }, async () => ({ granted: overrides.cameraGranted !== false }), async () => ({ granted: overrides.cameraGranted !== false })] },
     '../constants/copy': copy, '../services/speechService': speech, '../services/walklinApi': api,
+    '../services/memoryIdentity': { getOrRegisterMemoryIdentity: async (_token, register) => { await register({ memory_secret: 'test-memory-secret', memory_owner_id: 'memory-owner' }); return { ownerId: 'memory-owner', secret: 'test-memory-secret' }; } },
     '../services/errorFeedback': feedback, './useLocalAudio': localAudio,
     '../services/webrtcService': { captureCamera: overrides.capture ?? (async () => stream), createPublisherConnection: overrides.createPeer ?? (async () => peer), negotiatePublisher: async () => {} },
-  }, { console: { log() {}, error() {} } }).useAssistantSession;
+  }, { console: { log() {}, error() {} }, ...overrides.timers }).useAssistantSession;
   let current;
   function render(language = 'English', voiceFeedbackEnabled = false) { index = 0; effects = []; current = controller(language, voiceFeedbackEnabled, overrides.backend); for (const effect of effects) effect(); }
-  async function pair() { render(); await new Promise(resolve => setImmediate(resolve)); render(); current.setPairingCode('123456'); render(); await current.handlePairDevice(); render(); }
+  async function pair() { render(); await new Promise(resolve => setImmediate(resolve)); render(); await current.enroll(); render(); }
   return { calls, peer, stream, render, pair, get current() { return current; }, background: () => appListeners.forEach(listener => listener('background')), unmount: () => cleanups.forEach(cleanup => cleanup?.()) };
 }
 
@@ -445,9 +443,8 @@ test('backend switch guard blocks pairing and camera lifecycle operations in bot
     await screen.pair();
     assert.equal(screen.current.canSwitchBackend(), true);
     switching = true;
-    screen.current.setPairingCode('654321');
     screen.render();
-    await screen.current.handlePairDevice();
+    await screen.current.enroll();
     await screen.current.handleMainPress();
     assert.equal(screen.calls.paired, 1);
     assert.equal(screen.calls.created, 0);
@@ -533,34 +530,194 @@ test('mobile Stop closes camera AI eligibility before waiting for native audio c
   } finally { screen.unmount(); }
 });
 
-test('mobile pairing clears a rejected code, prevents duplicate taps, and accepts a fresh code', async () => {
-  let rejectPair, attempts = 0;
+test('mobile enrollment deduplicates attempts, retries after a network failure, and reuses live credentials without media', async () => {
+  let fail, attempts = 0;
   const screen = mobileScreen({
-    pairMobile: async () => {
-      attempts++;
-      if (attempts === 1) return new Promise((_, reject) => { rejectPair = reject; });
-      return { access_token: 'test-only', device_id: 'device' };
+    autoEnrollMobile: async () => {
+      if (++attempts === 1) return new Promise((_, reject) => { fail = reject; });
+      return { access_token: 'test-only', device_id: 'device', expires_in_seconds: 28800 };
     },
   });
   try {
-    screen.render(); await new Promise(resolve => setImmediate(resolve)); screen.render();
-    screen.current.setPairingCode('123456'); screen.render();
-    const first = screen.current.handlePairDevice();
-    const duplicate = screen.current.handlePairDevice();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(screen.calls.paired, 1);
-    rejectPair(new ApiError(401, 'pairing_code_invalid')); await Promise.all([first, duplicate]); screen.render();
-    assert.match(screen.current.sessionError, /latest six-digit code/);
-    assert.equal(screen.current.pairingCode, '');
-    assert.equal(screen.current.authenticationNotice, null);
+    screen.render();
+    const first = screen.current.enroll();
+    await screen.current.enroll();
+    assert.equal(attempts, 1);
+    fail(new Error('Offline')); await first; screen.render();
+    assert.equal(screen.current.enrollmentError, true);
     assert.equal(screen.current.pairedDevice, null);
-    await screen.current.handlePairDevice();
-    assert.equal(screen.calls.paired, 1);
-    screen.current.setPairingCode('654321'); screen.render();
-    await screen.current.handlePairDevice(); screen.render();
+    await screen.current.enroll(); screen.render();
     assert.equal(screen.current.pairedDevice.device_id, 'device');
-    assert.equal(screen.current.sessionError, null);
+    await screen.current.enroll();
+    assert.equal(attempts, 2);
+    assert.equal(screen.calls.created, 0);
+    assert.equal(screen.calls.recorded, 0);
+  } finally { screen.unmount(); }
+});
+
+test('memory retry refreshes a bearer rejected after backend restart and preserves secure identity', async () => {
+  let enrollments = 0, registrationAttempts = 0;
+  const screen = mobileScreen({
+    autoEnrollMobile: async () => {
+      const number = ++enrollments;
+      return { access_token: `token-${number}`, device_id: `device-${number}`, expires_in_seconds: 28800 };
+    },
+    registerMemoryIdentity: async (_token, _secret, ownerId) => {
+      if (++registrationAttempts === 1) throw new ApiError(401, 'invalid_bearer');
+      return { memory_owner_id: ownerId ?? 'memory-owner' };
+    },
+  });
+  try {
+    await screen.pair();
+    await new Promise(resolve => setImmediate(resolve)); screen.render();
+    assert.equal(screen.current.memoryRegistrationError, true);
+    assert.equal(screen.current.memoryIdentity, null);
+
+    await screen.current.retryMemoryRegistration();
+    await new Promise(resolve => setImmediate(resolve)); screen.render();
+
+    assert.equal(enrollments, 2);
+    assert.equal(screen.current.pairedDevice.access_token, 'token-2');
+    assert.equal(screen.current.memoryRegistrationError, false);
+    assert.equal(screen.current.memoryIdentity.ownerId, 'memory-owner');
+    assert.equal(screen.calls.memoryRegistrations.length, 2);
+    assert.equal(screen.calls.memoryRegistrations[0].memory_secret, screen.calls.memoryRegistrations[1].memory_secret);
+    assert.equal(screen.calls.memoryRegistrations[1].memory_owner_id, 'memory-owner');
+    assert.equal(screen.calls.created, 0, 'recovering memory does not start a camera session');
+  } finally { screen.unmount(); }
+});
+
+test('memory retry reuses a valid bearer after a transient registration failure', async () => {
+  let registrationAttempts = 0;
+  const screen = mobileScreen({
+    registerMemoryIdentity: async (_token, _secret, ownerId) => {
+      if (++registrationAttempts === 1) throw new Error('temporarily offline');
+      return { memory_owner_id: ownerId ?? 'memory-owner' };
+    },
+  });
+  try {
+    await screen.pair();
+    await new Promise(resolve => setImmediate(resolve)); screen.render();
+    assert.equal(screen.current.memoryRegistrationError, true);
+    await screen.current.retryMemoryRegistration();
+    await new Promise(resolve => setImmediate(resolve)); screen.render();
+    assert.equal(screen.calls.paired, 1, 'non-authentication failures must not issue another bearer');
+    assert.equal(screen.current.memoryIdentity.ownerId, 'memory-owner');
+    assert.equal(registrationAttempts, 2);
+  } finally { screen.unmount(); }
+});
+
+test('invalid persistent memory credentials retry without replacing the bearer or owner', async () => {
+  let registrations = 0;
+  const screen = mobileScreen({
+    registerMemoryIdentity: async () => {
+      registrations++;
+      throw new ApiError(401, 'invalid_memory_identity');
+    },
+  });
+  try {
+    await screen.pair();
+    await new Promise(resolve => setImmediate(resolve)); screen.render();
+    assert.equal(screen.current.memoryRegistrationError, true);
+    await screen.current.retryMemoryRegistration();
+    await new Promise(resolve => setImmediate(resolve)); screen.render();
+    assert.equal(registrations, 2);
+    assert.equal(screen.calls.paired, 1, 'identity rejection must not silently enroll a replacement installation');
+    assert.equal(screen.calls.memoryRegistrations[0].memory_owner_id, screen.calls.memoryRegistrations[1].memory_owner_id);
+    assert.equal(screen.calls.memoryRegistrations[0].memory_secret, screen.calls.memoryRegistrations[1].memory_secret);
+  } finally { screen.unmount(); }
+});
+
+test('settings retry refreshes rejected mobile auth and then reloads persisted memory settings', async () => {
+  const ApiErrorForMemory = class extends Error { constructor(status, code) { super(`HTTP ${status}`); this.status = status; this.code = code; } };
+  const calls = [], retries = [];
+  const identity = { ownerId: 'persisted-owner', secret: 'private-memory-secret' };
+  const assistant = {
+    pairedDevice: { access_token: 'rejected-bearer' }, memoryIdentity: identity,
+    memoryInitializing: false, memoryRegistrationError: false,
+    async retryMemoryRegistration(force) {
+      retries.push(force);
+      this.pairedDevice = { access_token: 'renewed-bearer' };
+    },
+  };
+  const ui = { Button: Symbol('Button'), Card: Symbol('Card'), Notice: Symbol('Notice'), styles: { sectionTitle: {}, body: {} } };
+  const slots = []; let cursor = 0, pendingEffects = [];
+  const react = {
+    useState(initial) { const slot = cursor++; slots[slot] ??= typeof initial === 'function' ? initial() : initial; return [slots[slot], value => { slots[slot] = typeof value === 'function' ? value(slots[slot]) : value; }]; },
+    useRef(value) { const slot = cursor++; return slots[slot] ??= { current: value }; },
+    useEffect(effect, deps) { const slot = cursor++; if (!slots[slot] || deps.some((item, i) => item !== slots[slot][i])) { slots[slot] = deps; pendingEffects.push(effect); } },
+  };
+  const jsx = (type, props) => ({ type, props });
+  const screen = loadMobile('components/MemoryFeatures.tsx', {
+    react,
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: Symbol('Fragment') },
+    'react-native': { Switch: Symbol('Switch'), Text: Symbol('Text'), TextInput: Symbol('TextInput'), View: Symbol('View') },
+    '../state/AssistantProvider': { useWalklin: () => ({ assistant, preferences: { language: 'English' } }) },
+    '../services/walklinApi': {
+      ApiError: ApiErrorForMemory,
+      getMemorySettings: async (token, requestIdentity) => {
+        calls.push({ token, requestIdentity });
+        if (calls.length === 1) throw new ApiErrorForMemory(401, 'invalid_bearer');
+        return { image_retrieval_enabled: true };
+      },
+      setMemorySettings: async () => ({ image_retrieval_enabled: true }),
+      askHistoricalMemory: async () => ({ answer: '', results: [], status: 'no_evidence', explanation: '' }),
+    },
+    '../services/speechService': { speak: async () => {} },
+    './ui': ui,
+    '../constants/colors': {},
+  });
+  function render() {
+    cursor = 0; pendingEffects = [];
+    const tree = screen.default();
+    for (const effect of pendingEffects) effect();
+    return tree;
+  }
+  function find(node, type, result = []) {
+    if (Array.isArray(node)) { for (const child of node) find(child, type, result); return result; }
+    if (!node || typeof node !== 'object') return result;
+    if (node.type === type) result.push(node);
+    find(node.props?.children, type, result);
+    return result;
+  }
+
+  try {
+    render();
+    await new Promise(resolve => setImmediate(resolve));
+    const retry = find(render(), ui.Button).find(button => button.props.label === 'Retry');
+    assert.ok(retry, '401 settings error should offer retry');
+    retry.props.onPress();
+    assert.deepEqual(retries, [true], 'settings retry must request bearer renewal');
+    render();
+    await new Promise(resolve => setImmediate(resolve));
+    render();
+    assert.deepEqual(calls.map(call => call.token), ['rejected-bearer', 'renewed-bearer']);
+    assert.ok(calls.every(call => call.requestIdentity === identity));
+    assert.equal(calls[0].requestIdentity.secret, 'private-memory-secret');
+    assert.ok(!JSON.stringify(find(render(), ui.Text)).includes('private-memory-secret'));
+  } finally { /* the component owns no external resources */ }
+});
+
+test('expired mobile credentials are cleared and reenrollment does not restore a session', async () => {
+  let now = Date.now(), expired, authorizationClears = 0;
+  class Clock extends Date { static now() { return now; } }
+  const screen = mobileScreen({
+    backend: { isSwitching: () => false, clearAuthorization: () => authorizationClears++ },
+    autoEnrollMobile: async () => ({ access_token: 'token', device_id: 'phone', expires_in_seconds: 1 }),
+    timers: { Date: Clock, setTimeout: (fn, delay) => { if (delay === 1000) expired = fn; return 1; }, clearTimeout() {} },
+  });
+  try {
+    await screen.pair();
+    assert.equal(screen.calls.paired, 1);
+    now += 1000; expired(); screen.render();
+    assert.equal(screen.current.pairedDevice, null);
+    assert.equal(authorizationClears, 1);
+    assert.equal(screen.current.automaticEnrollmentPaused, false, 'normal token expiration can recover automatically');
+    await screen.current.enroll(); screen.render();
     assert.equal(screen.calls.paired, 2);
+    assert.equal(screen.current.activeSession, null);
+    assert.equal(screen.calls.created, 0);
+    assert.equal(screen.calls.recorded, 0);
   } finally { screen.unmount(); }
 });
 
@@ -605,6 +762,36 @@ test('mobile failed Stop retains the session for retry without creating another'
   screen.unmount();
 });
 
+test('manual recording does not acquire the microphone when speech could not stop', async () => {
+  const screen = mobileScreen({ stopSpeaking: async () => false });
+  try {
+    await screen.pair();
+    assert.equal(await screen.current.audio.startRecording(), false);
+    screen.render();
+    assert.equal(screen.calls.recorded, 0);
+    assert.equal(screen.current.audio.audioError, 'recordingStartError');
+  } finally { screen.unmount(); }
+});
+
+test('the dashboard voice recording lease excludes manual capture and camera startup', async () => {
+  const screen = mobileScreen();
+  try {
+    await screen.pair();
+    const audio = screen.current.audio;
+    const lease = audio.reserveRecording(() => {});
+    assert.ok(lease);
+    assert.equal(await audio.startRecording(), false);
+    await screen.current.handleMainPress();
+    assert.equal(screen.calls.created, 0);
+    assert.equal(await audio.startRecording(undefined, () => true, lease.owner), true);
+    assert.equal(await audio.stopRecording(), undefined);
+    await audio.cancelRecording();
+    lease.release();
+    assert.equal(await audio.startRecording(), true);
+    await audio.cancelRecording();
+  } finally { screen.unmount(); }
+});
+
 test('mobile Stop 401 releases media, explains unconfirmed cleanup, and allows pairing again', async () => {
   const screen = mobileScreen({ stopError: new ApiError(401) });
   try {
@@ -614,10 +801,11 @@ test('mobile Stop 401 releases media, explains unconfirmed cleanup, and allows p
     assert.equal(screen.current.state, 'inactive'); assert.equal(screen.current.pairedDevice, null); assert.equal(screen.current.activeSession, null);
     assert.equal(screen.peer.closed, true); assert.equal(screen.calls.stopped, 1);
     assert.equal(screen.current.authenticationNotice, 'cleanup-unconfirmed');
+    assert.equal(screen.current.automaticEnrollmentPaused, true, 'a fresh rejected bearer must not cause an enrollment loop');
     await screen.current.handleMainPress(); screen.render();
-    assert.equal(screen.current.pairingModalVisible, true);
+    assert.equal(screen.current.pairedDevice, null);
     assert.equal(screen.calls.created, 1); assert.equal(screen.calls.ended, 1);
-    await screen.pair(); assert.equal(screen.current.authenticationNotice, null);
+    await screen.pair(); assert.ok(screen.current.pairedDevice);
   } finally { screen.unmount(); }
 });
 
@@ -812,4 +1000,406 @@ test('backgrounding during session creation retains late ownership when compensa
     fail = false; await screen.current.handleMainPress(); screen.render();
     assert.equal(screen.calls.created, 1); assert.equal(screen.calls.ended, 2); assert.equal(screen.current.activeSession, null);
   } finally { screen.unmount(); }
+});
+// Historical Memory regression tests
+
+function memoryIdentityFixture() {
+  const storage = new Map();
+  const requests = [];
+  let backendUrl = 'http://192.168.1.25:8000/api/v1';
+  let generated = 0;
+
+  const imports = {
+    'expo-crypto': {
+      CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+
+      digestStringAsync: async (_, value) => {
+        const bytes = new TextEncoder().encode(value);
+        const digest = await globalThis.crypto.subtle.digest(
+          'SHA-256', bytes
+        );
+
+        return Buffer.from(digest).toString('hex');
+      },
+
+      getRandomBytesAsync: async size => {
+        generated++;
+        return new Uint8Array(size).fill(generated);
+      },
+    },
+
+    'expo-secure-store': {
+      getItemAsync: async key => {
+        assert.match(key, /^[A-Za-z0-9._-]+$/);
+        return storage.get(key) ?? null;
+      },
+
+      setItemAsync: async (key, value) => {
+        assert.match(key, /^[A-Za-z0-9._-]+$/);
+        storage.set(key, value);
+      },
+    },
+
+    './apiConfig': {
+      backendConnection: {
+        getUrl: () => backendUrl,
+      },
+    },
+  };
+
+  const load = () => loadMobile(
+    'services/memoryIdentity.ts',
+    imports
+  );
+
+  const post = async body => {
+    requests.push(body);
+
+    return {
+      memory_owner_id:
+        body.memory_owner_id ?? `owner-${requests.length}`,
+    };
+  };
+
+  return {
+    load,
+    post,
+    storage,
+    requests,
+    generated: () => generated,
+    switchBackend: value => {
+      backendUrl = value;
+    },
+  };
+}
+
+test('memory identity generates and securely persists a 32-byte secret', async () => {
+  const fixture = memoryIdentityFixture();
+  const service = fixture.load();
+
+  const identity = await service.getOrRegisterMemoryIdentity(
+    'test-token', fixture.post
+  );
+
+  assert.match(identity.secret, /^[a-f0-9]{64}$/);
+  assert.equal(identity.ownerId, 'owner-1');
+  assert.equal(fixture.storage.size, 2);
+  assert.equal(fixture.generated(), 1);
+
+  assert.equal(
+    fixture.requests[0].memory_secret,
+    identity.secret
+  );
+});
+
+test('memory identity survives a mobile application restart', async () => {
+  const fixture = memoryIdentityFixture();
+
+  const first = await fixture.load()
+    .getOrRegisterMemoryIdentity('token-one', fixture.post);
+
+  const second = await fixture.load()
+    .getOrRegisterMemoryIdentity('token-two', fixture.post);
+
+  assert.equal(first.ownerId, second.ownerId);
+  assert.equal(first.secret, second.secret);
+  assert.equal(fixture.generated(), 1);
+
+  assert.equal(
+    fixture.requests[1].memory_owner_id,
+    first.ownerId
+  );
+});
+
+test('memory identity remains isolated between backend URLs', async () => {
+  const fixture = memoryIdentityFixture();
+  const service = fixture.load();
+
+  const first = await service.getOrRegisterMemoryIdentity(
+    'token-one', fixture.post
+  );
+
+  fixture.switchBackend(
+    'http://192.168.1.26:8000/api/v1'
+  );
+
+  const second = await service.getOrRegisterMemoryIdentity(
+    'token-two', fixture.post
+  );
+
+  assert.notEqual(first.secret, second.secret);
+  assert.notEqual(first.ownerId, second.ownerId);
+  assert.equal(fixture.storage.size, 4);
+
+  fixture.switchBackend(
+    'http://192.168.1.25:8000/api/v1'
+  );
+
+  const restored = await service.getOrRegisterMemoryIdentity(
+    'token-three', fixture.post
+  );
+
+  assert.equal(restored.ownerId, first.ownerId);
+  assert.equal(restored.secret, first.secret);
+});
+
+test('concurrent memory registration shares one operation', async () => {
+  const fixture = memoryIdentityFixture();
+  const service = fixture.load();
+
+  const identities = await Promise.all([
+    service.getOrRegisterMemoryIdentity(
+      'test-token', fixture.post
+    ),
+    service.getOrRegisterMemoryIdentity(
+      'test-token', fixture.post
+    ),
+    service.getOrRegisterMemoryIdentity(
+      'test-token', fixture.post
+    ),
+  ]);
+
+  assert.equal(fixture.generated(), 1);
+  assert.equal(fixture.requests.length, 1);
+
+  assert.ok(identities.every(
+    identity =>
+      identity.ownerId === identities[0].ownerId &&
+      identity.secret === identities[0].secret
+  ));
+});
+
+test('memory registration failure preserves the secret for retry', async () => {
+  const fixture = memoryIdentityFixture();
+  const service = fixture.load();
+
+  let originalSecret;
+
+  await assert.rejects(
+    service.getOrRegisterMemoryIdentity(
+      'test-token',
+      async body => {
+        originalSecret = body.memory_secret;
+        throw new Error('Registration unavailable');
+      }
+    ),
+    /Registration unavailable/
+  );
+
+  const recovered = await service.getOrRegisterMemoryIdentity(
+    'test-token', fixture.post
+  );
+
+  assert.equal(recovered.secret, originalSecret);
+  assert.equal(fixture.generated(), 1);
+});
+
+test('memory identity rejects unexpected owner replacement', async () => {
+  const fixture = memoryIdentityFixture();
+  const service = fixture.load();
+
+  const original = await service.getOrRegisterMemoryIdentity(
+    'test-token', fixture.post
+  );
+
+  await assert.rejects(
+    service.getOrRegisterMemoryIdentity(
+      'test-token',
+      async () => ({ memory_owner_id: 'different-owner' })
+    ),
+    /Memory owner identity changed/
+  );
+
+  const restored = await service.getOrRegisterMemoryIdentity(
+    'test-token', fixture.post
+  );
+
+  assert.equal(restored.ownerId, original.ownerId);
+  assert.equal(restored.secret, original.secret);
+});
+
+test('memory identity rejects incomplete stored credentials', async () => {
+  const fixture = memoryIdentityFixture();
+  const service = fixture.load();
+
+  await service.getOrRegisterMemoryIdentity(
+    'test-token', fixture.post
+  );
+
+  for (const key of fixture.storage.keys()) {
+    if (key.endsWith('.secret')) {
+      fixture.storage.delete(key);
+    }
+  }
+
+  await assert.rejects(
+    service.getOrRegisterMemoryIdentity(
+      'test-token', fixture.post
+    ),
+    /Stored memory credentials are incomplete/
+  );
+
+  assert.equal(fixture.generated(), 1);
+  assert.equal(fixture.requests.length, 1);
+});
+
+test('memory identity requires mobile authentication', async () => {
+  const fixture = memoryIdentityFixture();
+
+  await assert.rejects(
+    fixture.load().getOrRegisterMemoryIdentity(
+      '', fixture.post
+    ),
+    /Mobile authentication required/
+  );
+
+  assert.equal(fixture.requests.length, 0);
+  assert.equal(fixture.storage.size, 0);
+});
+
+test('memory API preserves bearer and ownership headers', async () => {
+  const calls = [];
+
+  const api = loadMobile(
+    'services/walklinApi.ts',
+    {},
+    {
+      fetch: async (url, options) => {
+        calls.push({ url, options });
+
+        let result = {};
+
+        if (url.endsWith('/sessions')) {
+          result = { session_id: 'session-one' };
+        } else if (url.endsWith('/memory/identity')) {
+          result = { memory_owner_id: 'owner-one' };
+        } else if (url.endsWith('/memory/settings')) {
+          result = {
+            image_retrieval_enabled:
+              options.method === 'PUT'
+          };
+        } else if (url.endsWith('/memory/ask')) {
+          result = {
+            status: 'no_evidence',
+            answer: 'No matching evidence.',
+            explanation: 'No matching frames.',
+            results: [],
+          };
+        }
+
+        return new Response(JSON.stringify(result));
+      },
+    }
+  );
+
+  const identity = {
+    ownerId: 'owner-one',
+    secret: 'test-only-memory-secret',
+  };
+
+  const device = {
+    device_id: 'phone-one',
+    access_token: 'test-bearer',
+  };
+
+  await api.registerMemoryIdentity(
+    device.access_token, identity.secret
+  );
+
+  await api.createSession(device, 'en', identity);
+
+  const initial = await api.getMemorySettings(
+    device.access_token, identity
+  );
+
+  assert.equal(initial.image_retrieval_enabled, false);
+
+  const updated = await api.setMemorySettings(
+    device.access_token, identity, true
+  );
+
+  assert.equal(updated.image_retrieval_enabled, true);
+
+  const answer = await api.askHistoricalMemory(
+    device.access_token,
+    identity,
+    'Where did I last see my keys?',
+    'en'
+  );
+
+  assert.equal(answer.status, 'no_evidence');
+  assert.equal(answer.results.length, 0);
+
+  for (const call of calls) {
+    assert.equal(
+      call.options.headers.Authorization,
+      'Bearer test-bearer'
+    );
+
+    assert.ok(!call.url.includes(identity.secret));
+  }
+
+  for (const call of calls.slice(1)) {
+    assert.equal(
+      call.options.headers['X-Walklin-Memory-Id'],
+      identity.ownerId
+    );
+
+    assert.equal(
+      call.options.headers['X-Walklin-Memory-Secret'],
+      identity.secret
+    );
+  }
+
+  assert.deepEqual(
+    JSON.parse(calls[3].options.body),
+    { image_retrieval_enabled: true }
+  );
+
+  assert.ok(calls[4].url.endsWith('/memory/ask'));
+
+  assert.equal(
+    JSON.parse(calls[4].options.body).query_text,
+    'Where did I last see my keys?'
+  );
+});
+
+test('memory API does not expose credentials in authentication errors', async () => {
+  const secret = 'private-memory-test-secret';
+
+  const api = loadMobile(
+    'services/walklinApi.ts',
+    {},
+    {
+      fetch: async () => new Response(
+        JSON.stringify({ detail: secret }),
+        { status: 401 }
+      ),
+    }
+  );
+
+  await assert.rejects(
+    api.getMemorySettings(
+      'test-token',
+      { ownerId: 'owner-one', secret }
+    ),
+    error =>
+      error.status === 401 &&
+      !error.message.includes(secret)
+  );
+});
+
+test('memory API distinguishes a stale bearer from rejected persistent identity without exposing details', async () => {
+  let detail = 'Invalid or expired access token.';
+  const api = loadMobile(
+    'services/walklinApi.ts',
+    {},
+    { fetch: async () => new Response(JSON.stringify({ detail }), { status: 401 }) }
+  );
+  const identity = { ownerId: 'owner-one', secret: 'private-memory-secret' };
+  await assert.rejects(api.getMemorySettings('old-bearer', identity), error =>
+    error.status === 401 && error.code === 'invalid_bearer' && !error.message.includes(detail));
+  detail = 'Invalid persistent memory credentials';
+  await assert.rejects(api.getMemorySettings('fresh-bearer', identity), error =>
+    error.status === 401 && error.code === 'invalid_memory_identity' && !error.message.includes(detail));
 });

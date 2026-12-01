@@ -9,7 +9,7 @@ Run backend tests from backend so app is importable:
 
 ~~~powershell
 cd backend
-.\.venv\Scripts\python.exe -m pytest -q
+.\.venv312\Scripts\python.exe -m pytest -q
 cd ..
 ~~~
 
@@ -32,7 +32,7 @@ backend and exercises synthetic WebRTC without a database.
 
 ~~~powershell
 $env:WALKLIN_MULTIMEDIA_MODE = 'disabled'
-& .\backend\.venv\Scripts\python.exe tests/backend_compatibility.py
+& .\backend\.venv312\Scripts\python.exe tests/backend_compatibility.py
 ~~~
 
 The backend suite includes authentication, session ownership, WebRTC
@@ -42,7 +42,7 @@ multimedia coordinator tests. PostgreSQL tests are opt-in:
 ~~~powershell
 $env:WALKLIN_RUN_POSTGRES_INTEGRATION = '1'
 cd backend
-.\.venv\Scripts\python.exe -m pytest -q tests/test_postgres_repository.py tests/test_postgres_coordinator_integration.py
+.\.venv312\Scripts\python.exe -m pytest -q tests/test_postgres_repository.py tests/test_postgres_coordinator_integration.py
 cd ..
 ~~~
 

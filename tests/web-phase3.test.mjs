@@ -4,7 +4,10 @@ import { pageFromHash, routes } from '../web/src/services/navigation.ts';
 import { watchBackend } from '../web/src/services/health.ts';
 
 test('web deep links resolve every destination and reject unknown fragments', () => {
-  for (const [page, hash] of Object.entries(routes)) assert.equal(pageFromHash(hash), page);
+  for (const [page, hash] of Object.entries(routes)) {
+    assert.equal(pageFromHash(hash), page === 'Live Session' ? 'Dashboard' : page);
+  }
+  assert.equal(pageFromHash('#live'), 'Dashboard', 'the previous live route remains an alias for the camera-first dashboard');
   assert.equal(pageFromHash('#unknown'), 'Dashboard');
   assert.equal(pageFromHash(''), 'Dashboard');
 });

@@ -149,7 +149,7 @@ The updated Faster-Whisper STT worker returns an optional additive field:
   "text":"Approve this dashboard request",
   "language":"en",
   "status":"text_found",
-  "model":"base",
+  "model":"small",
   "recognition_evidence":{
     "segment_count":1,
     "min_avg_logprob":-0.15,
@@ -165,17 +165,26 @@ NOT a claim of certainty**. Each request must satisfy:
 - `status=text_found` and nonempty text;
 - expected `en`/`fr` language;
 - 1 or 2 Whisper segments;
-- min segment `avg_logprob >= -0.45`;
+- dashboard voice uses the multilingual `small` model on CPU/int8; ordinary
+  session transcription continues to use the configured default model;
+- min segment `avg_logprob >= -0.70` for dashboard voice (ordinary routes and
+  the model's own decoding fallback remain unchanged);
 - max `no_speech_prob <= 0.25`;
 - max compression ratio `<= 2.2`;
 - audio duration between 0.4 and 12 seconds;
 - all metrics present, finite and valid;
 - full-utterance explicit intent/confirmation match.
 
-These conservative thresholds are heuristics and may produce false
-rejections. **Old worker images without `recognition_evidence` always fail
-closed**, so the STT Docker container must be rebuilt. No Gemini, YOLO or
-camera frame is involved.
+These scores are heuristics, not calibrated correctness probabilities. The
+`-0.70` dashboard-voice floor is a provisional value based on one labeled
+Samsung recording: `small` transcribed the explicit command exactly at
+`-0.637` while passing the other gates. The `base` model produced a false
+transcription on that same clip. This one sample does not establish false
+acceptance rates; retain the two independent utterances and exact phrase
+classifier, and collect negative speech examples before treating this floor
+as broadly calibrated. **Old worker images without the model override and
+`recognition_evidence` fail closed.** No Gemini, YOLO or camera frame is
+involved.
 
 ## Error codes
 

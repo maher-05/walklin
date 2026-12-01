@@ -123,7 +123,7 @@ export function createWakeController({ engine, eligibility, canRecord, record, p
       });
     } else {
       update({ count: state.count + 1 });
-      if (canRecord() && !handoff) void activate(true);
+      if (eligibility() === 'ready' && canRecord() && !handoff) void activate(true);
       else {
         const attempt = generation;
         void release().then(released => {

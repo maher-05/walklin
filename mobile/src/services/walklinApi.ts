@@ -8,6 +8,10 @@ export type PairedDevice = {
   expires_in_seconds: number;
   device_id: string;
 };
+export type MemoryIdentity = { ownerId: string; secret: string };
+export type MemorySettings = { image_retrieval_enabled: boolean };
+export type MemoryResult = { frame_id: string; session_id: string; captured_at: string; semantic_similarity: number | null; ocr_texts: string[]; object_labels: string[]; supporting_ocr_texts: string[]; supporting_object_labels: string[]; status: 'confirmed' | 'uncertain' | 'no_evidence'; verified: boolean; explanation: string };
+export type MemoryAnswer = { results: MemoryResult[]; status: 'confirmed' | 'uncertain' | 'no_evidence'; explanation: string; answer: string };
 
 export type WalklinSession = {
   session_id: string;
@@ -153,7 +157,12 @@ const pairingDetails = new Map([
   ['Invalid pairing code.', 'pairing_code_invalid'],
 ]);
 
-export class RequestTimeoutError extends Error {}
+const authenticationDetails = new Map([
+  ['Invalid or expired access token.', 'invalid_bearer'],
+  ['Invalid persistent memory credentials', 'invalid_memory_identity'],
+]);
+
+export class RequestTimeoutError extends Error { }
 
 /** Client-side cancellation; this does not claim to cancel server processing. */
 export class RequestCancelledError extends Error {
@@ -169,7 +178,7 @@ export async function apiRequest<T>(
 ): Promise<T> {
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new Error('Invalid backend request path.');
   const baseUrl = getApiBaseUrl();
-  const request = backendConnection.beginRequest(token, path !== '/health' && options.method !== undefined && options.method !== 'GET');
+  const request = backendConnection.beginRequest(token, path !== '/health' && path !== '/pairing/mobile/auto-enroll' && options.method !== undefined && options.method !== 'GET');
   try {
     return await requestBackend(baseUrl, path, options, token, timeoutMs, send, request.signal);
   } finally {
@@ -196,7 +205,7 @@ async function requestBackend<T>(
   owner?.addEventListener('abort', cancel, { once: true });
   const cancelled = () => callerSignal?.aborted || owner?.aborted;
   const timeout = setTimeout(cancel, timeoutMs);
-  let rejectAborted: () => void = () => {};
+  let rejectAborted: () => void = () => { };
   const aborted = new Promise<never>((_, reject) => {
     rejectAborted = () => reject(new RequestCancelledError());
     controller.signal.addEventListener('abort', rejectAborted, { once: true });
@@ -212,6 +221,7 @@ async function requestBackend<T>(
         signal: controller.signal,
         headers: {
           ...(typeof FormData !== 'undefined' && options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+          ...options.headers,
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
       });
@@ -234,8 +244,9 @@ async function requestBackend<T>(
       const details = path === '/pairing/exchange' ? pairingDetails : aiDetails;
       const errorCode = typeof detail === 'string' ? details.get(detail) :
         typeof code === 'string' && /^[a-z_]{1,80}$/.test(code) ? code : undefined;
+      const authCode = typeof detail === 'string' ? authenticationDetails.get(detail) : undefined;
       const askRouteMissing = response.status === 404 && /^\/sessions\/[^/]+\/ask$/.test(path) && !errorCode;
-      throw new ApiError(response.status, askRouteMissing ? 'ask_unavailable' : errorCode);
+      throw new ApiError(response.status, askRouteMissing ? 'ask_unavailable' : errorCode ?? authCode);
     }
 
     if (expectedStatus !== undefined && response.status !== expectedStatus) throw new Error('Unexpected backend response status.');
@@ -368,7 +379,7 @@ export async function askWalklin(
   signal?: AbortSignal,
 ): Promise<AskResponse> {
   const trimmed = question.trim();
-  if (!trimmed || trimmed.length > 300) throw new Error('Enter a question of 1 to 300 characters.');
+  if (!trimmed || Array.from(trimmed).length > 300) throw new Error('Enter a question of 1 to 300 characters.');
   const result = await apiRequest<AskResponse>(
     `/sessions/${encodeURIComponent(sessionId)}/ask`,
     { method: 'POST', body: JSON.stringify({ question: trimmed, cloud_consent: cloudConsent }), signal },
@@ -376,11 +387,11 @@ export async function askWalklin(
     70000,
   );
   if (!result || result.session_id !== sessionId || typeof result.request_id !== 'string' ||
-      result.question !== trimmed || typeof result.answer !== 'string' || !result.answer.trim() ||
-      typeof result.language !== 'string' || typeof result.provider !== 'string' ||
-      typeof result.uncertainty !== 'string' || typeof result.cloud_used !== 'boolean' ||
-      !Number.isFinite(result.processing_ms) || !Number.isFinite(Date.parse(result.source_frame_captured_at)) ||
-      !['object_detection', 'ocr', 'visual_question', 'local_fallback', 'unsupported'].includes(result.capability)) {
+    result.question !== trimmed || typeof result.answer !== 'string' || !result.answer.trim() ||
+    typeof result.language !== 'string' || typeof result.provider !== 'string' ||
+    typeof result.uncertainty !== 'string' || typeof result.cloud_used !== 'boolean' ||
+    !Number.isFinite(result.processing_ms) || !Number.isFinite(Date.parse(result.source_frame_captured_at)) ||
+    !['object_detection', 'ocr', 'visual_question', 'local_fallback', 'unsupported'].includes(result.capability)) {
     throw new Error('The Application Backend returned an invalid Ask Walklin response.');
   }
   return result;
@@ -390,7 +401,7 @@ type HealthResponse = { service: string; status: string; version: string };
 
 function validateHealth(response: HealthResponse): HealthResponse {
   if (response?.service !== 'walklin-backend' || response.status !== 'ok' ||
-      typeof response.version !== 'string' || !response.version.trim()) {
+    typeof response.version !== 'string' || !response.version.trim()) {
     throw new Error('Unexpected Walklin health response.');
   }
   return response;
@@ -412,36 +423,30 @@ export async function hasCameraFrame(sessionId: string, token: string, signal: A
   return stats.buffered_frames > 0;
 }
 
-export async function pairMobile(pairingCode: string): Promise<PairedDevice> {
-  if (!/^\d{6}$/.test(pairingCode)) {
-    throw new Error('Pairing code must contain exactly six digits.');
-  }
-
+export async function autoEnrollMobile(signal?: AbortSignal): Promise<PairedDevice> {
   const owner = backendConnection.getSignal();
-  const device = await apiRequest<PairedDevice>('/pairing/exchange', {
-    method: 'POST',
-    body: JSON.stringify({
-      pairing_code: pairingCode,
-      device_name: 'Walklin Android Phone',
-      client_type: 'mobile',
-    }),
-  });
-
-  if (!device?.access_token || !device?.device_id) {
-    throw new Error('The backend returned an invalid pairing response.');
+  const device = await apiRequest<PairedDevice>('/pairing/mobile/auto-enroll', {
+    method: 'POST', expectedStatus: 201, signal,
+    body: JSON.stringify({ device_name: 'Walklin Android Phone' }),
+  }, undefined, 8000);
+  if (!device || typeof device.access_token !== 'string' || !device.access_token ||
+    typeof device.device_id !== 'string' || !device.device_id || device.token_type !== 'bearer' ||
+    !Number.isFinite(device.expires_in_seconds) || device.expires_in_seconds <= 0) {
+    throw new Error('Invalid mobile enrollment response.');
   }
-  if (!backendConnection.authorize(device.access_token, owner)) throw new RequestCancelledError();
+  if (signal?.aborted || !backendConnection.authorize(device.access_token, owner)) throw new RequestCancelledError();
   return device;
 }
 
 export async function createSession(
   device: PairedDevice,
-  language: 'en' | 'fr'
+  language: 'en' | 'fr', identity?: MemoryIdentity
 ): Promise<WalklinSession> {
   const session = await apiRequest<WalklinSession>(
     '/sessions',
     {
       method: 'POST',
+      headers: identity ? { 'X-Walklin-Memory-Id': identity.ownerId, 'X-Walklin-Memory-Secret': identity.secret } : undefined,
       body: JSON.stringify({
         device_id: device.device_id,
         language,
@@ -455,6 +460,22 @@ export async function createSession(
     throw new Error('The backend did not return a session ID.');
   }
   return session;
+}
+
+export async function registerMemoryIdentity(token: string, memory_secret: string, memory_owner_id?: string) {
+  return apiRequest<{ memory_owner_id: string }>('/memory/identity', { method: 'POST', body: JSON.stringify({ memory_secret, memory_owner_id }) }, token);
+}
+export async function getMemorySettings(token: string, identity: MemoryIdentity) {
+  return memoryRequest<MemorySettings>('/memory/settings', token, identity);
+}
+export async function setMemorySettings(token: string, identity: MemoryIdentity, enabled: boolean) {
+  return memoryRequest<MemorySettings>('/memory/settings', token, identity, { method: 'PUT', body: JSON.stringify({ image_retrieval_enabled: enabled }) });
+}
+export async function askHistoricalMemory(token: string, identity: MemoryIdentity, query_text: string, language: 'en' | 'fr') {
+  return memoryRequest<MemoryAnswer>('/memory/ask', token, identity, { method: 'POST', body: JSON.stringify({ query_text, language }) });
+}
+async function memoryRequest<T>(path: string, token: string, identity: MemoryIdentity, options: RequestInit = {}) {
+  return apiRequest<T>(path, { ...options, headers: { ...options.headers, 'X-Walklin-Memory-Id': identity.ownerId, 'X-Walklin-Memory-Secret': identity.secret } }, token);
 }
 
 export async function endSession(

@@ -16,7 +16,7 @@ const labels = {
     saved: 'Connection saved.', saveError: 'Could not save the connection. Try again.',
     active: 'Stop the camera session before changing the backend.',
     busy: 'Wait for the current operation to finish before changing the backend.',
-    confirm: 'Changing the backend clears this phone’s pairing and session data. Pair the phone again after saving.',
+    confirm: 'Changing the backend clears phone authorization and session data. The phone will connect to the new backend automatically.',
     cancel: 'Cancel',
     missing: 'Enter the backend API URL.',
     absolute: 'Enter a complete HTTP or HTTPS URL with a valid host.',
@@ -33,7 +33,7 @@ const labels = {
     saved: 'Connexion enregistrée.', saveError: 'Impossible d’enregistrer la connexion. Réessayez.',
     active: 'Arrêtez la session caméra avant de changer de serveur.',
     busy: 'Attendez la fin de l’opération en cours avant de changer de serveur.',
-    confirm: 'Le changement de serveur efface l’association et les données de session. Associez à nouveau le téléphone après l’enregistrement.',
+    confirm: 'Le changement de serveur efface l’association et les données de session. Le t\u00e9l\u00e9phone se connectera automatiquement au nouveau serveur.',
     cancel: 'Annuler',
     missing: 'Saisissez l’URL de l’API du serveur.',
     absolute: 'Saisissez une URL HTTP ou HTTPS complète avec un hôte valide.',
@@ -56,7 +56,7 @@ export default function BackendConnectionSettings() {
 
   const value = draft ?? connection.url ?? '';
   const active = Boolean(assistant.activeSession || assistant.cameraStream);
-  const blocked = connection.busy || assistant.pairingBusy || assistant.isStarting || !assistant.canSwitchBackend();
+  const blocked = connection.busy || assistant.isStarting || !assistant.canSwitchBackend();
   const disabled = !connection.ready || active || blocked || connection.switching || testing;
 
   async function testConnection() {

@@ -65,17 +65,17 @@ For a local real-multimedia backend, create or update the backend environment
 from the repository root (PowerShell):
 
 ```powershell
-py -3.11 -m venv backend/.venv
-backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt
-backend/.venv/Scripts/python.exe -m pip check
+py -3.12 -m venv backend/.venv312
+backend/.venv312/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
+backend/.venv312/Scripts/python.exe -m pip check
 ```
 
 The direct multimedia package has a separate environment. Use it only when
 running the package or its optional OpenCLIP indexing tools directly; do not
-install its requirements into `backend/.venv`:
+install its requirements into `backend/.venv312`:
 
 ```powershell
-py -3.11 -m venv multimedia/.venv
+py -3.12 -m venv multimedia/.venv
 multimedia/.venv/Scripts/python.exe -m pip install -r multimedia/requirements.txt
 multimedia/.venv/Scripts/python.exe -m pip check
 ```
@@ -93,7 +93,7 @@ OpenCLIP indexing is opt-in. After installing `multimedia/.venv`, set
 hybrid launcher preserves that explicit value; when it is absent, indexing stays
 disabled. The backend starts a reusable worker with
 `multimedia/.venv/Scripts/python.exe` (or the path in
-`WALKLIN_MULTIMEDIA_PYTHON`) and never installs OpenCLIP into `backend/.venv`.
+`WALKLIN_MULTIMEDIA_PYTHON`) and never installs OpenCLIP into `backend/.venv312`.
 The first worker start may load/download the configured OpenCLIP weights into
 the multimedia user's model cache; verify disk space first and keep the cache
 outside Git.
@@ -126,10 +126,30 @@ PostgreSQL credentials must match the actual role and database. Editing an
 environment file does not change an existing PostgreSQL user's password or
 volume; inspect the running container before changing credentials.
 
-Automatic OCR/YOLO analysis is opt-in. Leave `WALKLIN_AUTO_ANALYSIS_ENABLED=0`
-until Zeinab's face-redaction boundary is validated: `WALKLIN_MULTIMEDIA_MODE=real`
-already persists selected JPEGs independently of this flag. When explicitly
-enabled, stored frames are processed through bounded background queues and the
-results are written against the exact stored `frame_id`; Gemini is never called
+Automatic OCR/YOLO analysis is opt-in. `WALKLIN_MULTIMEDIA_MODE=real` persists
+accepted JPEGs independently of the automatic-analysis flag. When enabled,
+stored frames are processed through bounded background queues and results are
+written against the exact stored `frame_id`; Gemini is never called
 automatically. Queue capacity, worker count, cooldown and timeout values bound
 CPU work, and full/closed-session jobs are dropped rather than accumulated.
+
+## Historical Memory and stored-image privacy
+
+The mobile Image Retrieval setting is off by default and is synchronized with
+`GET/PUT /api/v1/memory/settings`. It controls historical search and memory
+indexing; it is not a deletion switch. When real multimedia storage is enabled,
+accepted sampled frames may be written as JPEGs with timestamps, session/owner
+association and derived OCR/YOLO evidence even while retrieval is off. Embedding
+indexing additionally requires the owner setting and an available OpenCLIP
+worker. The phone stores its persistent memory secret and owner ID in Android
+secure storage, scoped to the backend; bearer renewal does not replace that
+identity. Secrets never belong in AsyncStorage, URLs, logs, screenshots or
+analytics.
+
+Stored frames pass through the face-blurring boundary, which fails closed when
+processing fails. The Haar-cascade blur can miss faces and is not anonymization.
+Retention is not an automatic user deletion guarantee. Preserve database and
+JPEG data; use the reviewed retention procedure only with explicit authorization.
+For an existing database, inspect its migration state before any migration.
+Migration 006 is required on new databases for persistent owners/settings and
+session ownership; never reapply the fresh-database migration sequence blindly.

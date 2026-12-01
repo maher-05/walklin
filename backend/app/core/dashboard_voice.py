@@ -94,37 +94,48 @@ def classify(text: str, *, stage: Literal["intent", "confirmation"], language: s
     return "approve" if a and not r else "reject" if r and not a else None
 
 
-def sufficient_evidence(result: dict, expected_language: str) -> bool:
+def evidence_rejection_reason(
+    result: dict, expected_language: str, confidence_floor: float = -0.45,
+) -> str | None:
     """Conservative heuristics, NOT a calibrated accuracy or identity score.
 
     Older workers without segment evidence fail closed. Quality thresholds
     deliberately favor rejecting valid speech over accidental authorization.
     """
     if result.get("status") != "text_found" or not str(result.get("text", "")).strip():
-        return False
+        return "empty_transcription"
     if result.get("language") != expected_language:
-        return False
+        return "language_mismatch"
     metrics = result.get("recognition_evidence")
     if not isinstance(metrics, dict):
-        return False
+        return "missing_quality_metadata"
+    if any(name not in metrics for name in (
+        "segment_count", "min_avg_logprob", "max_no_speech_prob",
+        "max_compression_ratio", "duration_seconds",
+    )):
+        return "missing_quality_metadata"
     try:
         segments = metrics["segment_count"]
         logprob = float(metrics["min_avg_logprob"])
         silence = float(metrics["max_no_speech_prob"])
         compression = float(metrics["max_compression_ratio"])
         duration = float(metrics["duration_seconds"])
-        if type(segments) is not int or not 1 <= segments <= 2:
-            return False
         if not all(math.isfinite(value) for value in (logprob, silence, compression, duration)):
-            return False
-        return (
-            logprob >= -0.45
-            and 0 <= silence <= 0.25
-            and 0 < compression <= 2.2
-            and 0.4 <= duration <= 12.0
-        )
+            return "invalid_quality_metadata"
+        if duration < 0.4:
+            return "insufficient_audio_duration"
+        if type(segments) is not int or not 1 <= segments <= 2:
+            return "confidence_or_speech_quality_rejected"
+        if logprob < confidence_floor or not 0 <= silence <= 0.25 or not 0 < compression <= 2.2 or duration > 12.0:
+            return "confidence_or_speech_quality_rejected"
+        return None
     except (KeyError, TypeError, ValueError, OverflowError):
-        return False
+        return "invalid_quality_metadata"
+
+
+def sufficient_evidence(result: dict, expected_language: str, confidence_floor: float = -0.45) -> bool:
+    """Compatibility predicate for the conservative evidence policy."""
+    return evidence_rejection_reason(result, expected_language, confidence_floor) is None
 
 
 @dataclass(frozen=True)

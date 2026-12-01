@@ -8,7 +8,7 @@ import { BackendSwitchBlockedError, createBackendConnection, resolveApiBaseUrl }
 const first = 'http://192.168.1.25:8000/api/v1';
 const second = 'https://another.example/prefix/api/v1';
 const health = { service: 'walklin-backend', status: 'ok', version: '1.0.0' };
-const response = data => ({ ok: true, status: 200, text: async () => JSON.stringify(data) });
+const response = (data, status = 200) => ({ ok: true, status, text: async () => JSON.stringify(data) });
 
 function storage(saved = null) {
   return {
@@ -134,12 +134,15 @@ test('a switch aborts in-flight reads, rejects old tokens and sends shared trans
   const api = adapter(connection, async (url, options) => {
     calls.push([url, options]);
     if (url.startsWith(first) && url.endsWith('/health')) return new Promise(resolve => { resolveOld = resolve; });
-    if (url.endsWith('/pairing/exchange')) return response({ access_token: url.startsWith(first) ? 'old' : 'new', device_id: 'device' });
+    if (url.endsWith('/pairing/mobile/auto-enroll')) return response({
+      access_token: url.startsWith(first) ? 'old' : 'new',
+      token_type: 'bearer', expires_in_seconds: 3600, device_id: 'device',
+    }, 201);
     if (url.endsWith('/webrtc/offer')) return response({ type: 'answer', sdp: 'remote' });
     if (url.endsWith('/health')) return response(health);
     return response({ session_id: 'session' });
   });
-  const previous = await api.pairMobile('123456');
+  const previous = await api.autoEnrollMobile();
   const stale = api.checkBackend();
   const cancelled = assert.rejects(stale, api.RequestCancelledError);
   await connection.save(second, disk, () => true, () => {});
@@ -149,7 +152,7 @@ test('a switch aborts in-flight reads, rejects old tokens and sends shared trans
   await assert.rejects(api.createSession(previous, 'en'), /Pair this phone/);
   assert.equal(calls.length, 2);
   await api.checkBackend();
-  const next = await api.pairMobile('654321');
+  const next = await api.autoEnrollMobile();
   await api.createSession(next, 'fr');
   await api.sendWebRTCOffer('session', next.access_token, 'local');
   await api.endSession('session', next.access_token);

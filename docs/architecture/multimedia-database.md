@@ -128,13 +128,13 @@ not expose any public debug endpoint or change mobile/dashboard payloads.
 
 ## Enabling real V1 storage locally
 
-Use Python 3.11 and install the maintained requirements from both packages
+Use the verified Python 3.12 backend environment and install the maintained requirements from both packages
 into the same local backend environment. This does not install AI models.
 
 ```powershell
 cd walklin
-py -3.11 -m venv backend/.venv
-.\backend\.venv\Scripts\Activate.ps1
+py -3.12 -m venv backend/.venv312
+.\backend\.venv312\Scripts\Activate.ps1
 python -m pip install -r backend/requirements-dev.txt
 python -m pip install -r multimedia/requirements.txt
 

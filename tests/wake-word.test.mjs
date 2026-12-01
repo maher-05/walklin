@@ -86,6 +86,18 @@ test('permission denial, speech and local playback block the wake listener', asy
   assert.deepEqual(h.calls, []);
 });
 
+test('late wake events release the detector when recording, speech or permission changed', async () => {
+  for (const [field, value] of [['recording', true], ['speaking', true], ['playing', true], ['permission', false]]) {
+    const h = setup();
+    await h.controller.start();
+    h.gate[field] = value;
+    h.controller.onEvent({ runId: h.id, kind: 'wake' });
+    await flush();
+    assert.deepEqual(h.calls, [['start', h.id], ['stop', h.id]]);
+    assert.equal(h.controller.snapshot().released, true);
+  }
+});
+
 test('native startup failures preserve the diagnostic category and release before retry', async () => {
   for (const code of ['engine', 'audio', 'permission', 'runtime']) {
     const h = setup();
@@ -219,12 +231,14 @@ test('Hands-Free Mode is off by default, requires an active session, and stops w
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
   } }).outputText;
   const calls = [], slots = [];
-  let cursor, effects, listener, id, interval;
+  let enabled = false, active = false;
+  let cursor, effects, listener, id, interval, onFocus, releaseFocus;
+  let nativeListeners = 0;
   const native = {
     isAvailable: () => true,
     async start(runId) { id = runId; calls.push('arm'); },
     async stop() { calls.push('release'); },
-    addListener(_, callback) { listener = callback; return { remove() {} }; },
+    addListener(_, callback) { nativeListeners++; listener = callback; return { remove() {} }; },
   };
   const audio = {
     micPermission: true, recordingBusy: false, recordingBusyRef: { current: false },
@@ -251,10 +265,13 @@ test('Hands-Free Mode is off by default, requires an active session, and stops w
     },
     'react-native': { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) }, Platform: { OS: 'android' }, Linking: { openSettings: async () => {} }, Switch: 'Switch', Text: 'Text', TextInput: 'TextInput', View: 'View' },
     expo: { requireOptionalNativeModule: () => native },
-    'expo-router': { useFocusEffect: fn => { effects.push(fn); } },
+    'expo-router': { useFocusEffect: fn => {
+      if (!onFocus) effects.push(() => { releaseFocus = fn(); });
+      onFocus = fn;
+    } },
     '../state/AssistantProvider': { useWalklin: () => ({
-      preferences: { language: 'English', wakeEnabled: true, voiceFeedbackEnabled: true, loaded: true }, assistant: {
-        state: 'active', activeSession: { session_id: 's' }, pairedDevice: { access_token: 'owner' }, permission: { granted: true },
+      preferences: { language: 'English', wakeEnabled: enabled, voiceFeedbackEnabled: true, loaded: true }, assistant: {
+        state: active ? 'active' : 'inactive', activeSession: active ? { session_id: 's' } : null, pairedDevice: { access_token: 'owner' }, permission: { granted: true },
         ownsActiveCamera: () => true, audio,
       },
     }) },
@@ -286,22 +303,36 @@ test('Hands-Free Mode is off by default, requires an active session, and stops w
     return tree;
   }
   const button = (tree, label) => find(tree, node => node?.props?.label === label);
-  const tree = render();
-  assert.ok(button(tree, 'Ask Walklin'));
-  const handsFree = find(tree, node => node?.type === 'Switch' && node.props.accessibilityLabel === 'Enable Hands-Free Mode');
-  assert.ok(handsFree);
-  assert.equal(handsFree.props.value, false);
+  render();
   interval();
   await flush();
-  assert.deepEqual(calls, [], 'wake listener remains off until explicit opt-in');
-  handsFree.props.onValueChange(true);
+  assert.deepEqual(calls, []);
+  enabled = true;
+  render();
+  interval();
+  await flush();
+  assert.deepEqual(calls, [], 'enabled preference alone must never start the microphone');
+  active = true;
+  const tree = render();
+  assert.ok(button(tree, 'Ask Walklin'));
+  assert.equal(find(tree, node => node?.type === 'Switch'), undefined);
+  interval();
   await flush();
   assert.deepEqual(calls, ['arm']);
   assert.equal(typeof listener, 'function');
-  const enabled = render();
-  const enabledSwitch = find(enabled, node => node?.type === 'Switch' && node.props.accessibilityLabel === 'Enable Hands-Free Mode');
-  enabledSwitch.props.onValueChange(false);
+  releaseFocus();
   await flush();
-  assert.deepEqual(calls, ['arm', 'release']);
-  assert.equal(imports['../constants/aiCopy'].English.question, 'Question');
+  interval();
+  await flush();
+  assert.deepEqual(calls, ['arm', 'release'], 'navigation away disarms without rearming on the other tab');
+  releaseFocus = onFocus();
+  interval();
+  await flush();
+  assert.deepEqual(calls, ['arm', 'release', 'arm']);
+  assert.equal(nativeListeners, 1);
+  enabled = false;
+  render();
+  interval();
+  await flush();
+  assert.deepEqual(calls, ['arm', 'release', 'arm', 'release']);
 });

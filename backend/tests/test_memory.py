@@ -4,13 +4,16 @@ import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from app.api import memory
 from app.core.auth import PairedClient
 from app.memory.store import MemoryOwner, MemorySettings
+from app.multimedia.coordinator import MultimediaCoordinator
 from app.multimedia.contracts import StoredFrame
-from app.multimedia.runtime import MultimediaRuntime, multimedia_runtime
+from app.multimedia.mock_repository import MockMultimediaRepository
+from app.multimedia.runtime import AutomaticAnalysis, MultimediaRuntime, multimedia_runtime
 
 
 OWNER = MemoryOwner("mem_test")
@@ -71,6 +74,154 @@ def test_search_uses_owner_filter_and_supports_camera_off(monkeypatch: pytest.Mo
     assert response.status == "confirmed"
     assert captured["owner_id"] == "mem_test"
     assert response.results[0].session_id == "old-session"
+
+
+def test_bottle_yolo_evidence_confirms_the_matching_historical_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Repository:
+        def search_multimedia_frames(self, *args, **kwargs):
+            return [{
+                "frame_id": "39", "session_id": "old-session",
+                "captured_at": datetime(2026, 11, 29, 23, 50, 55, tzinfo=timezone.utc),
+                "semantic_similarity": 0.279, "ocr_texts": [],
+                "object_labels": ["bottle"], "ocr_match": False, "object_match": True,
+                "combined_score": 0.278, "verified": True, "status": "confirmed",
+                "supporting_ocr_texts": [], "supporting_object_labels": ["bottle"],
+                "ocr_evidence": [],
+                "object_evidence": [{"label": "bottle", "confidence": 0.553}],
+            }]
+
+    original = multimedia_runtime.coordinator
+    original_indexer = multimedia_runtime.embedding_indexer
+    multimedia_runtime.coordinator = SimpleNamespace(repository=Repository())
+    multimedia_runtime.embedding_indexer = None
+    monkeypatch.setattr(memory.memory_store, "get_settings", lambda owner_id: MemorySettings(True))
+    try:
+        async def scenario():
+            return await memory._search(OWNER, memory.MemorySearchRequest(query_text="Where did I last see my bottle?"))
+
+        response = asyncio.run(scenario())
+    finally:
+        multimedia_runtime.coordinator = original
+        multimedia_runtime.embedding_indexer = original_indexer
+
+    assert response.status == "confirmed"
+    assert response.results[0].frame_id == "39"
+    assert response.results[0].object_match is True
+    assert response.results[0].yolo_evidence[0]["confidence"] == 0.553
+
+
+def test_semantically_similar_frame_without_object_or_ocr_evidence_stays_uncertain(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Repository:
+        def search_multimedia_frames(self, *args, **kwargs):
+            return [{
+                "frame_id": "29", "session_id": "old-session",
+                "captured_at": datetime(2026, 11, 29, 23, 50, tzinfo=timezone.utc),
+                "semantic_similarity": 0.293, "ocr_texts": [], "object_labels": [],
+                "ocr_match": False, "object_match": False, "combined_score": 0.176,
+                "verified": False, "status": "uncertain", "supporting_ocr_texts": [],
+                "supporting_object_labels": [], "ocr_evidence": [], "object_evidence": [],
+            }]
+
+    original = multimedia_runtime.coordinator
+    original_indexer = multimedia_runtime.embedding_indexer
+    multimedia_runtime.coordinator = SimpleNamespace(repository=Repository())
+    multimedia_runtime.embedding_indexer = None
+    monkeypatch.setattr(memory.memory_store, "get_settings", lambda owner_id: MemorySettings(True))
+    try:
+        async def scenario():
+            return await memory._search(OWNER, memory.MemorySearchRequest(query_text="Where did I last see my bottle?"))
+
+        response = asyncio.run(scenario())
+    finally:
+        multimedia_runtime.coordinator = original
+        multimedia_runtime.embedding_indexer = original_indexer
+
+    assert response.status == "uncertain"
+    assert response.results[0].verified is False
+
+
+def test_automatic_yolo_evidence_is_retrievable_after_camera_session_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Gate:
+        def __init__(self, response):
+            self.response = response
+
+        async def run(self, *args):
+            return self.response
+
+    class HistoricalRepository(MockMultimediaRepository):
+        def search_multimedia_frames(self, embedding, query, limit, session_id, start, end, *, owner_id):
+            assert owner_id == OWNER.owner_id
+            matching = []
+            for stored_id, stored in self._by_id.items():
+                if session_id and stored.stored.session_id != session_id:
+                    continue
+                objects = list(self._objects_by_frame.get(stored_id, []))
+                labels = [str(item["label"]) for item in objects]
+                bottle = "bottle" in query.lower() and "bottle" in labels
+                matching.append({
+                    "frame_id": stored_id,
+                    "session_id": stored.stored.session_id,
+                    "captured_at": stored.stored.captured_at,
+                    "semantic_similarity": None,
+                    "ocr_texts": [],
+                    "object_labels": labels,
+                    "ocr_match": False,
+                    "object_match": bottle,
+                    "combined_score": 0.5 if bottle else 0.1,
+                    "verified": bottle,
+                    "status": "confirmed" if bottle else "uncertain",
+                    "supporting_ocr_texts": [],
+                    "supporting_object_labels": ["bottle"] if bottle else [],
+                    "ocr_evidence": [],
+                    "object_evidence": objects,
+                })
+            return sorted(matching, key=lambda item: item["combined_score"], reverse=True)[:limit]
+
+    async def scenario():
+        repository = HistoricalRepository()
+        coordinator = MultimediaCoordinator(repository)
+        await coordinator.start()
+        await coordinator.session_created("camera-session")
+        automatic = AutomaticAnalysis(coordinator, cooldown_seconds=0)
+        monkeypatch.setattr("app.api.ocr.ocr_flight_gate", Gate({"text": ""}))
+        monkeypatch.setattr("app.api.objects.detection_flight_gate", Gate({
+            "image_width": 16,
+            "image_height": 16,
+            "detections": [{"label": "bottle", "confidence": 0.8, "bbox_xyxy": [1, 2, 8, 12]}],
+        }))
+        monkeypatch.setattr("app.api.sessions.lookup_session", lambda _session_id: SimpleNamespace(language="en"))
+        await automatic.start()
+        coordinator.set_frame_stored_callback(automatic.submit)
+        image = np.zeros((16, 16, 3), dtype=np.uint8)
+        image[::2, ::2] = 255
+        captured = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+        assert coordinator.submit_sample("camera-session", captured, image)
+        await coordinator.queue.join()
+        await automatic.queue.join()
+        source = coordinator.get_source_frame("camera-session", captured)
+        assert source is not None
+        assert repository._objects_by_frame[source.frame_id][0]["label"] == "bottle"
+        await coordinator.end_session("camera-session")
+
+        original_coordinator = multimedia_runtime.coordinator
+        original_indexer = multimedia_runtime.embedding_indexer
+        multimedia_runtime.coordinator = coordinator
+        multimedia_runtime.embedding_indexer = None
+        monkeypatch.setattr(memory.memory_store, "get_settings", lambda owner_id: MemorySettings(True))
+        try:
+            answer = await memory._search(OWNER, memory.MemorySearchRequest(query_text="Where did I see my bottle?"))
+        finally:
+            multimedia_runtime.coordinator = original_coordinator
+            multimedia_runtime.embedding_indexer = original_indexer
+            await automatic.shutdown()
+            await coordinator.shutdown()
+
+        assert answer.status == "confirmed"
+        assert answer.results[0].frame_id == source.frame_id
+        assert answer.results[0].session_id == "camera-session"
+        assert answer.results[0].yolo_evidence[0]["label"] == "bottle"
+
+    asyncio.run(scenario())
 
 
 def test_enable_setting_requires_runtime_indexing(monkeypatch: pytest.MonkeyPatch) -> None:

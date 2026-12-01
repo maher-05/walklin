@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { AppState, Linking, Platform, Switch, Text, TextInput, View } from 'react-native';
+import { AppState, Linking, Platform, Text, TextInput } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 import { useFocusEffect } from 'expo-router';
 import { useWalklin } from '../state/AssistantProvider';
@@ -83,14 +83,8 @@ export default function WakeWordControls() {
   const [turn, setTurn] = useState(initialConversation);
   const [draft, setDraft] = useState('');
   const sessionId = assistant.activeSession?.session_id ?? null;
-  const [consentSession, setConsentSession] = useState<string | null>(null);
-  const [handsFreeSession, setHandsFreeSession] = useState<string | null>(null);
-  const consent = sessionId !== null && consentSession === sessionId;
-  const handsFree = sessionId !== null && handsFreeSession === sessionId;
-  const handsFreeRef = useRef<string | null>(null);
   const [transitioning, setTransitioning] = useState(false);
   const latest = useRef({ assistant, preferences, t, ai });
-  const consentRef = useRef<string | null>(null);
   const focused = useRef(false);
   const controller = useRef<ReturnType<typeof createWakeController> | null>(null);
   const conversation = useRef<ReturnType<typeof createConversation> | null>(null);
@@ -111,7 +105,7 @@ export default function WakeWordControls() {
     };
     const canWake = () => {
       const { assistant: a, preferences: p } = latest.current;
-      return p.loaded && p.wakeEnabled && handsFreeRef.current === a.activeSession?.session_id && ready() && a.audio.micPermission === true;
+      return p.loaded && p.wakeEnabled && ready() && a.audio.micPermission === true;
     };
     const allowed = () => !transition && !session.active() && !latest.current.assistant.audio.hasActiveAudio() && !isSpeechActive();
     const waitForFrame = async (id: string, token: string, signal: AbortSignal) => {
@@ -131,7 +125,7 @@ export default function WakeWordControls() {
       if (latest.current.assistant.audio.hasActiveAudio() || isSpeechActive()) return Promise.resolve(false);
       return speakToCompletion(answer.answer, answer.language.toLowerCase().startsWith('fr') ? 'french' : 'english', signal);
     };
-    const turnApi = (allowCloud: boolean): ConversationSession | null => {
+    const turnApi = (): ConversationSession | null => {
       const { activeSession, pairedDevice } = latest.current.assistant;
       if (!ready() || !activeSession || !pairedDevice) return null;
       const id = activeSession.session_id;
@@ -141,10 +135,7 @@ export default function WakeWordControls() {
         ask: async (question, signal) => {
           await waitForFrame(id, token, signal);
           if (signal.aborted || !ready()) throw new ApiError(409, 'no_frame');
-          const cloudAllowed = allowCloud && consentRef.current === id;
-          consentRef.current = null;
-          setConsentSession(null);
-          const result = await askWalklin(id, token, question, cloudAllowed, signal);
+          const result = await askWalklin(id, token, question, latest.current.preferences.getCloudConsent(), signal);
           return result;
         },
         speak,
@@ -190,7 +181,8 @@ export default function WakeWordControls() {
       canRecord: () => allowed() && ready(),
       eligibility: () => canWake() && allowed() ? 'ready' : 'busy',
       record: async (release, current, automatic) => {
-        if (!current() || !ready()) return false;
+        const eligible = () => current() && ready() && (!automatic || canWake());
+        if (!eligible()) return false;
         if (automatic) {
           const { activeSession, pairedDevice } = latest.current.assistant;
           if (!activeSession || !pairedDevice) return false;
@@ -202,7 +194,7 @@ export default function WakeWordControls() {
           const { t: labels, preferences: p } = latest.current;
           try {
             await waitForFrame(id, token, response.signal);
-            if (response.signal.aborted || !current() || !ownsPrompt()) return false;
+            if (response.signal.aborted || !eligible() || !ownsPrompt()) return false;
             await speak({ answer: labels.prompt, language: p.language === 'French' ? 'fr' : 'en' }, response.signal);
           } catch (error) {
             if (response.signal.aborted || !current() || !ownsPrompt()) return false;
@@ -213,11 +205,11 @@ export default function WakeWordControls() {
             if (prompt === response) prompt = null;
           }
         }
-        if (!current() || !ready()) return false;
+        if (!eligible()) return false;
         const { audio } = latest.current.assistant;
-        const started = await audio.startRecording(release, () => current() && ready());
+        const started = await audio.startRecording(release, eligible);
         if (!started) return false;
-        const api = current() ? turnApi(true) : null;
+        const api = current() ? turnApi() : null;
         const began = api && session.begin({
           status: () => {
             const sample = latest.current.assistant.audio.recorderState;
@@ -270,11 +262,11 @@ export default function WakeWordControls() {
     actions.current = {
       cancel,
       submit: draft => { void runAfterRelease(() => {
-        const api = turnApi(true);
+        const api = turnApi();
         if (api && session.submit(draft, api)) setDraft('');
       }); },
       retry: () => { void runAfterRelease(() => {
-        const api = turnApi(false);
+        const api = turnApi();
         if (api) session.retry(api);
       }); },
       replay: () => { void runAfterRelease(async signal => {
@@ -315,8 +307,6 @@ export default function WakeWordControls() {
     return () => {
       focused.current = false;
       actions.current?.cancel();
-      consentRef.current = null;
-      setConsentSession(null);
     };
   }, []));
 
@@ -324,8 +314,6 @@ export default function WakeWordControls() {
   const token = assistant.pairedDevice?.access_token;
   useLayoutEffect(() => () => {
     conversation.current?.reset();
-    consentRef.current = null;
-    setConsentSession(null);
     setDraft('');
   }, [id, token]);
 
@@ -343,20 +331,10 @@ export default function WakeWordControls() {
     {ready && <Button label={recording ? t.finish : t.ask} disabled={!recording && (busy || audio.micPermission !== true)}
       onPress={() => recording ? conversation.current?.finish() : void controller.current?.activate()} />}
     {stage !== '' && <Text accessibilityLiveRegion={turn.phase === 'speaking' && preferences.voiceFeedbackEnabled ? 'none' : 'polite'} style={styles.sectionTitle}>{stage}</Text>}
-    {ready && engine?.isAvailable() && <View style={styles.row}>
-      <Text style={[styles.body, { flex: 1 }]}>{preferences.language === 'French' ? 'Mode mains libres' : 'Hands-Free Mode'}</Text>
-      <Switch accessibilityLabel={preferences.language === 'French' ? 'Activer le mode mains libres' : 'Enable Hands-Free Mode'}
-        value={handsFree} onValueChange={value => {
-          handsFreeRef.current = value ? id : null;
-          setHandsFreeSession(value ? id ?? null : null);
-          if (!value) { conversation.current?.cancel(); void controller.current?.stop(); }
-          else if (ready && preferences.wakeEnabled && audio.micPermission === true) void controller.current?.start();
-        }} />
-    </View>}
     {!busy && wakeStatus !== '' && <Text accessibilityLiveRegion="polite" style={styles.body}>{wakeStatus}</Text>}
-    {ready && handsFree && preferences.wakeEnabled && engine?.isAvailable() && audio.micPermission !== true &&
+    {ready && audio.micPermission !== true &&
       <Button label={t.permission} variant="secondary" disabled={audio.recordingBusy} onPress={() => { void audio.requestMicPermission(); }} />}
-    {ready && handsFree && preferences.wakeEnabled && engine?.isAvailable() && audio.micPermission !== true &&
+    {ready && preferences.wakeEnabled && engine?.isAvailable() && audio.micPermission !== true &&
       <Button label={assistant.permission?.canAskAgain === false ? shared.openSettings : t.cameraPermission} variant="secondary"
         onPress={() => { void (assistant.permission?.canAskAgain === false ? Linking.openSettings() : assistant.requestPermission()).catch(() => {}); }} />}
     {(busy && (turn.phase !== 'idle' || transitioning || startingMic)) &&
@@ -368,7 +346,7 @@ export default function WakeWordControls() {
     }} />}
     {wake.error && wake.error in t.wakeErrors && !audio.audioError &&
       <Notice text={t.wakeErrors[wake.error as keyof typeof t.wakeErrors]} error />}
-    {(wake.error === 'runtime' || wake.error === 'engine' || wake.error === 'audio') && handsFree && preferences.wakeEnabled &&
+    {(wake.error === 'runtime' || wake.error === 'engine' || wake.error === 'audio') && preferences.wakeEnabled &&
       <Button label={t.retryWake} variant="secondary" onPress={() => { void controller.current?.start(); }} />}
     {ready && <>
       {turn.question !== '' && <Text selectable style={styles.body}>{t.question}{'\n'}{turn.question}</Text>}
@@ -381,12 +359,6 @@ export default function WakeWordControls() {
       <TextInput style={styles.input} accessibilityLabel={ai.question} placeholder={ai.question} placeholderTextColor={styles.body.color}
         maxLength={300} value={draft} onChangeText={setDraft} editable={!busy} returnKeyType="send" onSubmitEditing={() => actions.current?.submit(draft)} />
       <Button label={ai.questions} variant="secondary" disabled={busy || !draft.trim()} onPress={() => actions.current?.submit(draft)} />
-      <View style={styles.row}><Text style={[styles.body, { flex: 1 }]}>{ai.cloud}</Text>
-        <Switch accessibilityLabel={t.cloud} value={consent} disabled={busy && !consent} onValueChange={value => {
-          consentRef.current = value ? id ?? null : null;
-          setConsentSession(value ? id ?? null : null);
-          if (!value && turn.phase === 'asking') actions.current?.cancel();
-        }} /></View>
     </>}
   </Card>;
 }

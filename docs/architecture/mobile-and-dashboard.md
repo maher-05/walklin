@@ -12,8 +12,12 @@ session, and WebRTC contracts.
 - Local recording, transcription requests, OCR/YOLO development controls, and
   speech output remain explicit user actions.
 - The phone API base is a public URL such as
-  http://192.168.x.x:8000/api/v1; worker tokens and Gemini keys never enter
-  mobile configuration.
+  http://<backend-lan-ip>:<backend-port>/api/v1 (port 8000 by default);
+  worker tokens and Gemini keys never enter mobile configuration.
+- Historical Memory uses a persistent owner identity and secret in Android
+  secure storage. Settings are backend authoritative and Image Retrieval is
+  off by default. New sessions associate frames with the owner; historical
+  questions can be asked without a live camera session.
 
 ## Dashboard
 
@@ -36,3 +40,5 @@ test a second session/reconnection.
 See [installation](../getting-started/installation.md),
 [testing](../development/testing.md), and the
 [secure linking API reference](../../backend/docs/dashboard-linking.md).
+See the [Historical Memory API contract](../../backend/docs/memory-retrieval-api.md)
+and [privacy/configuration guide](../getting-started/environment-configuration.md).

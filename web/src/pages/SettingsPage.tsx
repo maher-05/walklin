@@ -56,7 +56,7 @@ export default function SettingsPage({
         <p className="eyebrow">{t.privacy.toUpperCase()}</p>
         <h3>{language === 'fr' ? 'Connexion et confidentialité' : 'Connection and privacy'}</h3>
         <label><input type="checkbox" checked={reducedMotion} onChange={event => onMotionChange(event.target.checked)} /> {language === 'fr' ? 'Réduire les animations' : 'Reduce motion'}</label>
-        <p>{language === 'fr' ? 'Vérifiez le serveur, le Wi-Fi et l’autorisation du téléphone. Après actualisation, appairez à nouveau ce navigateur.' : 'Check the backend, Wi-Fi and phone approval. After refresh, pair this browser again.'}</p>
+        <p>{language === 'fr' ? 'Vérifiez le serveur, le Wi-Fi et l’autorisation du téléphone. Après actualisation, demandez de nouveau l\u2019acc\u00e8s au t\u00e9l\u00e9phone.' : 'Check the backend, Wi-Fi and phone approval. After refresh, request access from a phone again.'}</p>
         <p>{t.privacyDesc}</p>
         {onSignOut ? <button type="button" className="secondary-button" onClick={onSignOut}>
           {language === 'fr' ? 'Déconnecter ce navigateur' : 'Sign out of this browser'}

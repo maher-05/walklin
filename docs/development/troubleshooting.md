@@ -52,7 +52,7 @@ the matching manager; never kill a PID merely because its port matches.
   Inspect container environment and database access before changing anything.
 - Missing historical JPEG: Stage 8 preview reports missing paths; do not
   delete rows or run retention cleanup as a workaround.
-- Fresh database: apply schema.sql and migrations 001--005 in order once.
+- Fresh database: apply schema.sql and migrations 001--006 in order once.
   Existing databases require constraint/table inspection first.
 
 ## Gemini and local fallback

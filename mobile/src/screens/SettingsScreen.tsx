@@ -1,5 +1,4 @@
 import { router } from 'expo-router';
-import aiCopy from '../constants/aiCopy';
 import { Linking, Pressable, Switch, Text, View } from 'react-native';
 import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Heading, Notice, Screen, styles } from '../components/ui';
@@ -9,16 +8,19 @@ import colors from '../constants/colors';
 import type { SpeechSpeed } from '../services/speechService';
 import SessionControl from '../components/SessionControl';
 import BackendConnectionSettings from '../components/BackendConnectionSettings';
+import MemoryFeatures from '../components/MemoryFeatures';
 
 export default function SettingsScreen() {
   const { preferences: p, assistant: a } = useWalklin();
   const t = copy[p.language];
   const french = p.language === 'French';
-  const wakeLabel = french ? 'Écouter Hey Walklin' : 'Listen for Hey Walklin';
+  const cloudLabel = french ? 'Autoriser Gemini' : 'Allow Gemini';
+  const wakeLabel = french ? 'Mode mains libres' : 'Hands-Free Mode';
   return <Screen>
     <Heading eyebrow={t.preferences} title={t.settings} description={t.settingsIntro} />
     <SessionControl />
     <BackendConnectionSettings />
+    <MemoryFeatures />
     {p.saveFailed && <Notice text={t.saveError} error />}
     <Card><Text style={styles.sectionTitle}>{t.language}</Text><Text style={styles.body}>{t.languageHint}</Text>
       <View accessibilityRole="radiogroup" style={{ gap: 10 }}>{(['English', 'French'] as const).map(language => <Pressable key={language} accessibilityRole="radio" accessibilityState={{ checked: p.language === language }}
@@ -40,9 +42,13 @@ export default function SettingsScreen() {
         <Switch accessibilityLabel={wakeLabel} value={p.wakeEnabled} disabled={!p.loaded} onValueChange={p.setWakeEnabled} />
       </View>
       <Text style={styles.body}>{french ? "L'\u00e9coute Hey Walklin fonctionne uniquement pendant une session assistant active avec le mode mains libres activ\u00e9." : 'Hey Walklin listening runs only during an active assistant session with Hands-Free Mode enabled.'}</Text>
-      <Text style={styles.body}>{aiCopy[p.language].cloud}</Text>
       <Button label={t.manageAccess} variant="secondary" onPress={() => router.push('/dashboards')} />
-      {a.pairedDevice && <Button label={french ? 'Déconnecter ce téléphone' : 'Unpair this phone'} variant="danger" busy={a.isStarting}
+      <View style={styles.row}><Text style={[styles.label, { flex: 1 }]}>{cloudLabel}</Text>
+        <Switch accessibilityLabel={cloudLabel} accessibilityHint={french ? 'Envoie les images et les questions \u00e0 Gemini.' : 'Allows camera images and questions to be sent to Gemini.'}
+          value={p.cloudConsent} disabled={!p.loaded} onValueChange={p.setCloudConsent} />
+      </View>
+      <Text style={styles.body}>{french ? 'Autorise l\u2019envoi des images de la cam\u00e9ra et des questions \u00e0 Gemini.' : 'Allows camera images and questions to be sent to Gemini.'}</Text>
+      {a.pairedDevice && <Button label={french ? 'Déconnecter ce téléphone' : 'Disconnect this phone'} variant="danger" busy={a.isStarting}
         onPress={() => { void a.unpair(); }} />}
     </Card>
   </Screen>;

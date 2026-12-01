@@ -5,7 +5,11 @@ param(
     [string]$LanIp,
     [ValidateSet("Docker", "Windows")]
     [string]$YoloRuntime = "Docker",
-    [switch]$WithMetro
+    [switch]$WithMetro,
+    [switch]$WithLocalWeb,
+    [string]$BackendPython,
+    [ValidateRange(1, 65535)]
+    [int]$BackendPort = 8000
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,17 +20,27 @@ $script:DockerEnvFile = Join-Path $script:RepoRoot "docker\.env.docker"
 $script:BackendRoot = Join-Path $script:RepoRoot "backend"
 $script:AiRoot = Join-Path $script:RepoRoot "ai_engine"
 $script:MobileRoot = Join-Path $script:RepoRoot "mobile"
+$script:WebRoot = Join-Path $script:RepoRoot "web"
 $script:StateRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Walklin" } else { Join-Path $env:TEMP "Walklin" }
 $script:StatePath = Join-Path $script:StateRoot "hybrid-state.json"
 $script:Services = @(
     [pscustomobject]@{ Name = "YOLO"; Port = 8091; Health = "http://127.0.0.1:8091/docs"; Work = $script:AiRoot; Python = (Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe"); App = "detection_worker:app" },
-    [pscustomobject]@{ Name = "Backend"; Port = 8000; Health = "http://127.0.0.1:8000/api/v1/health"; Work = $script:BackendRoot; Python = (Join-Path $script:BackendRoot ".venv\Scripts\python.exe"); App = "app.main:app" },
-    [pscustomobject]@{ Name = "Metro"; Port = 8081; Health = "http://127.0.0.1:8081"; Work = $script:MobileRoot; Python = $null; App = $null }
+    [pscustomobject]@{ Name = "Backend"; Port = $BackendPort; Health = "http://127.0.0.1:${BackendPort}/api/v1/health"; Work = $script:BackendRoot; Python = (Join-Path $script:BackendRoot ".venv312\Scripts\python.exe"); App = "app.main:app" },
+    [pscustomobject]@{ Name = "Metro"; Port = 8081; Health = "http://127.0.0.1:8081"; Work = $script:MobileRoot; Python = $null; App = $null },
+    [pscustomobject]@{ Name = "Web"; Port = 5173; Health = "http://127.0.0.1:5173/api/v1/health"; Work = $script:WebRoot; Python = $null; App = $null }
 )
 
 function Fail([string]$Message) { throw $Message }
 function Require-File([string]$Path, [string]$Description) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Fail "$Description not found: $Path" }
+}
+function Require-BackendPostgresDriver([string]$Python) {
+    # Fail before starting Uvicorn if the selected environment cannot use the
+    # PostgreSQL adapter required by memory storage and automatic analysis.
+    & $Python -c "import psycopg" *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Fail "Backend Python is missing psycopg. Install the declared dependencies with: `"$Python`" -m pip install -r `"$(Join-Path $script:BackendRoot 'requirements.txt')`""
+    }
 }
 function Ensure-StateDirectory {
     if (-not (Test-Path -LiteralPath $script:StateRoot -PathType Container)) {
@@ -35,14 +49,17 @@ function Ensure-StateDirectory {
 }
 function Read-State {
     if (-not (Test-Path -LiteralPath $script:StatePath -PathType Leaf)) { return $null }
-    try { Get-Content -LiteralPath $script:StatePath -Raw | ConvertFrom-Json }
+    try {
+        $state = Get-Content -LiteralPath $script:StatePath -Raw | ConvertFrom-Json
+        if ($state.RepoRoot -eq $script:RepoRoot) { $state }
+    }
     catch { Write-Warning "Ignoring unreadable hybrid state; stale processes will not be stopped automatically."; return $null }
 }
-function Write-State($Entries) {
+function Write-State($Entries, [string]$LanAddress) {
     Ensure-StateDirectory
     $temporaryPath = "$($script:StatePath).$PID.tmp"
     try {
-        [pscustomobject]@{ RepoRoot = $script:RepoRoot; CreatedUtc = [DateTime]::UtcNow.ToString("o"); Services = @($Entries) } |
+        [pscustomobject]@{ RepoRoot = $script:RepoRoot; CreatedUtc = [DateTime]::UtcNow.ToString("o"); LanIp = $LanAddress; Services = @($Entries) } |
             ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $temporaryPath -Encoding UTF8
         Move-Item -LiteralPath $temporaryPath -Destination $script:StatePath -Force
     } finally {
@@ -134,10 +151,9 @@ function Validate-Configuration([string]$DetectionRuntime, [bool]$EnableMetro) {
     # CPU image processing: skip OpenCV OpenCL driver initialization on Windows.
     $env:OPENCV_OPENCL_RUNTIME = "disabled"
     $env:WALKLIN_STT_ENGINE_URL = "http://127.0.0.1:8092/v1/transcribe"
-    $env:WALKLIN_BACKEND_PROXY_TARGET = "http://host.docker.internal:8000"
+    $env:WALKLIN_BACKEND_PROXY_TARGET = "http://host.docker.internal:$BackendPort"
     $env:WALKLIN_DETECTION_MODEL_PATH = Join-Path $script:AiRoot "models\yolo26n.pt"
     Require-File $env:WALKLIN_DETECTION_MODEL_PATH "YOLO checkpoint"
-    Require-File (Join-Path $script:BackendRoot ".venv\Scripts\python.exe") "Backend Python interpreter"
     if ($DetectionRuntime -eq "Windows") {
         Require-File (Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe") "Windows YOLO Python interpreter"
     }
@@ -172,7 +188,7 @@ function Start-Window([string]$Name, [string]$Work, [string]$Command) {
     # recognized and cleaned up by Stop-TrackedServices.
     $escapedRepoRoot = $script:RepoRoot.Replace("'", "''")
     $fullCommand = "`$Host.UI.RawUI.WindowTitle = 'Walklin $Name - $escapedRepoRoot'; `$ErrorActionPreference = 'Continue'; $Command"
-    $process = Start-Process -FilePath "powershell.exe" -WorkingDirectory $Work -ArgumentList @("-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", $fullCommand) -PassThru
+    $process = Start-Process -FilePath "powershell.exe" -WindowStyle Hidden -WorkingDirectory $Work -ArgumentList @("-NoLogo", "-NoExit", "-ExecutionPolicy", "Bypass", "-Command", $fullCommand) -PassThru
     if (-not $process) { Fail "Could not start $Name." }
     [pscustomobject]@{ Name = $Name; Pid = [int]$process.Id; StartedUtc = $process.StartTime.ToUniversalTime().ToString("o") }
 }
@@ -209,24 +225,56 @@ function Show-Status([string]$LanAddress) {
     }
     Write-Host ("{0,-8} {1,-7} {2}" -f "YOLO", 8091, $yoloStatus)
     foreach ($service in $script:Services) {
-        if ($service.Name -eq "YOLO") { continue }
+        if ($service.Name -eq "YOLO" -or ($service.Name -eq "Web" -and -not $WithLocalWeb -and -not ($trackedEntries | Where-Object Name -eq "Web"))) { continue }
         $pids = @(Get-ListeningPids $service.Port)
         $state = if ($pids.Count -eq 0) { "STOPPED" } elseif (@($pids | Where-Object { Test-OwnedProcess $_ }).Count -eq $pids.Count) { "READY (transport)" } else { "BLOCKED/UNKNOWN" }
+        if ($state -eq "READY (transport)" -and $service.Name -in @("Backend", "Web")) {
+            $state = if (Wait-Http $service.Health 2) { "READY (HTTP)" } else { "STARTING/UNHEALTHY" }
+        }
         $pidText = if ($pids.Count -gt 0) { " [PID $($pids -join ',')]" } else { "" }
         Write-Host ("{0,-8} {1,-7} {2}{3}" -f $service.Name, $service.Port, $state, $pidText)
     }
-    if ($LanAddress) { Write-Host "Samsung API: http://${LanAddress}:8000/api/v1" }
+    if ($LanAddress) { Write-Host "Samsung API: http://${LanAddress}:${BackendPort}/api/v1" }
 }
 
 $mutex = New-Object Threading.Mutex($false, "Local\WalklinHybridManager")
 if (-not $mutex.WaitOne(0)) { Fail "Another hybrid service-manager invocation is already running." }
 $started = @()
+$trackedEntries = @()
+$stateUpdated = $false
 try {
-    if ($Mode -eq "Status") { Show-Status; exit 0 }
+    $previousState = Read-State
+    $trackedEntries = @($previousState.Services | Where-Object { $_ -and (Test-StateProcess ([int]$_.Pid)) })
+    $trackedBackend = $trackedEntries | Where-Object Name -eq "Backend" | Select-Object -First 1
+    $backendService = $script:Services | Where-Object Name -eq "Backend"
+    if ($trackedBackend -and $Mode -in @("Stop", "Status") -and -not $PSBoundParameters.ContainsKey("BackendPort")) {
+        $BackendPort = [int]$trackedBackend.Port
+        $backendService.Port = $BackendPort
+        $backendService.Health = "http://127.0.0.1:${BackendPort}/api/v1/health"
+    }
+    $statusLanIp = if ($LanIp) { Resolve-LanIp $LanIp } else { $previousState.LanIp }
+    if ($Mode -eq "Status") { Show-Status $statusLanIp; exit 0 }
+    if ($BackendPort -in @(5433, 5173, 8081, 8090, 8091, 8092)) { Fail "Backend port $BackendPort is reserved for another hybrid service." }
+    if ($trackedBackend -and $trackedBackend.Port -ne $BackendPort -and $Mode -ne "Restart") {
+        Fail "Walklin is tracked on port $($trackedBackend.Port). Use that port to stop it, or use Restart to switch ports."
+    }
     if ($Mode -eq "Stop") { Stop-TrackedServices; Show-Status; exit 0 }
-    if ($Mode -eq "Restart") { Stop-TrackedServices }
+    if (@(Get-ListeningPids $BackendPort | Where-Object { -not (Test-OwnedProcess $_) }).Count -gt 0) {
+        Fail "Backend port $BackendPort is occupied by an unknown process. No hybrid services were started."
+    }
     Validate-Configuration $YoloRuntime $WithMetro.IsPresent
+    if ($BackendPython) {
+        Require-File $BackendPython "Backend Python interpreter"
+        $backendService.Python = (Resolve-Path -LiteralPath $BackendPython).Path
+    }
+    Require-File $backendService.Python "Backend Python interpreter"
+    Require-BackendPostgresDriver $backendService.Python
+    if ($WithLocalWeb) {
+        Require-File (Join-Path $script:WebRoot "node_modules\.bin\vite.cmd") "Local Vite executable"
+    }
     $lanAddress = Resolve-LanIp $LanIp
+    if ($Mode -eq "Restart") { Stop-TrackedServices; $trackedEntries = @() }
+    elseif ($WithLocalWeb) { Invoke-Compose @("stop", "web") }
     $dockerYolo = Test-DockerYoloRunning
     $yoloListeners = @(Get-ListeningPids 8091)
     if ($YoloRuntime -eq "Docker") {
@@ -240,21 +288,24 @@ try {
     # contain their JavaScript bundle and do not need Metro.
     $runtimeServices = @($script:Services | Where-Object {
         ($_.Name -ne "YOLO" -or $YoloRuntime -eq "Windows") -and
-        ($_.Name -ne "Metro" -or $WithMetro.IsPresent)
+        ($_.Name -ne "Metro" -or $WithMetro.IsPresent) -and
+        ($_.Name -ne "Web" -or $WithLocalWeb.IsPresent)
     })
     foreach ($service in $runtimeServices) {
         $existing = @(Get-ListeningPids $service.Port)
         $unknown = @($existing | Where-Object { -not (Test-OwnedProcess $_) })
         if ($unknown.Count -gt 0) { Fail "$($service.Name) port $($service.Port) is occupied by an unknown process. No hybrid services were started." }
     }
+    $composeServices = @("postgres", "ocr", "stt")
     if ($YoloRuntime -eq "Docker") {
         Write-Host "Starting Dockerized CPU YOLO on localhost:8091. On the first run, build it with:"
         Write-Host "  docker compose -f docker-compose.yml -f multimedia/docker-compose.yml --env-file docker/.env.docker build yolo"
-        Invoke-Compose @("up", "-d", "--no-build", "postgres", "ocr", "stt", "yolo", "web")
+        $composeServices += "yolo"
     } else {
         Write-Host "Using Windows YOLO worker (fallback mode)."
-        Invoke-Compose @("up", "-d", "--no-build", "postgres", "ocr", "stt", "web")
     }
+    if (-not $WithLocalWeb) { $composeServices += "web" }
+    Invoke-Compose (@("up", "-d", "--no-build") + $composeServices)
     if (-not (Wait-Http "http://127.0.0.1:8090/docs" 45)) { Fail "Docker PaddleOCR did not become ready." }
     if (-not (Wait-Http "http://127.0.0.1:8092/docs" 30)) { Fail "Docker Speech did not become ready." }
     if ($YoloRuntime -eq "Docker" -and -not (Wait-Http "http://127.0.0.1:8091/health" 150)) {
@@ -271,23 +322,32 @@ try {
             $command = "& '$($service.Python)' -m uvicorn '$($service.App)' --app-dir '$($service.Work)' --host 127.0.0.1 --port $($service.Port)"
             $entry = Start-Window $service.Name $service.Work $command
         } elseif ($service.Name -eq "Backend") {
-            $command = "& '$($service.Python)' -m uvicorn '$($service.App)' --app-dir '$($service.Work)' --host 0.0.0.0 --port $($service.Port)"
+            $pythonPath = $service.Python.Replace("'", "''")
+            $command = "& '$pythonPath' -m uvicorn '$($service.App)' --app-dir '$($service.Work)' --host 0.0.0.0 --port $($service.Port)"
+            $entry = Start-Window $service.Name $service.Work $command
+        } elseif ($service.Name -eq "Web") {
+            $command = "Remove-Item Env:WALKLIN_AI_ENGINE_TOKEN,Env:WALKLIN_DETECTION_ENGINE_TOKEN,Env:WALKLIN_STT_ENGINE_TOKEN,Env:DB_PASSWORD,Env:GEMINI_API_KEY -ErrorAction SilentlyContinue; `$env:WALKLIN_BACKEND_PROXY_TARGET = 'http://127.0.0.1:$BackendPort'; & npm.cmd run dev -- --host 127.0.0.1 --port 5173 --strictPort"
             $entry = Start-Window $service.Name $service.Work $command
         } else {
-            $env:EXPO_PUBLIC_API_BASE_URL = "http://${lanAddress}:8000/api/v1"
+            $env:EXPO_PUBLIC_API_BASE_URL = "http://${lanAddress}:${BackendPort}/api/v1"
             $command = "Remove-Item Env:WALKLIN_AI_ENGINE_TOKEN,Env:WALKLIN_DETECTION_ENGINE_TOKEN,Env:WALKLIN_STT_ENGINE_TOKEN,Env:DB_PASSWORD,Env:GEMINI_API_KEY -ErrorAction SilentlyContinue; & npx.cmd expo start --dev-client --port 8081"
             $entry = Start-Window $service.Name $service.Work $command
         }
         $entry | Add-Member -NotePropertyName Port -NotePropertyValue $service.Port
         $started += $entry
-        Write-State $started
+        Write-State ($trackedEntries + $started) $lanAddress
+        $stateUpdated = $true
     }
     if ($YoloRuntime -eq "Windows" -and -not (Wait-Http "http://127.0.0.1:8091/health" 75)) {
         Fail "Windows YOLO did not load its checkpoint."
     }
-    if (-not (Wait-Http "http://127.0.0.1:8000/api/v1/health" 45)) { Fail "Windows FastAPI did not become ready." }
+    if (-not (Wait-Http $backendService.Health 45)) { Fail "Windows FastAPI did not become ready." }
+    if ($WithLocalWeb) {
+        if (-not (Wait-Http "http://127.0.0.1:5173/api/v1/health" 30)) { Fail "Local dashboard proxy did not become ready." }
+        Write-Host "Local dashboard: http://127.0.0.1:5173"
+    }
     Show-Status $lanAddress
-    Write-Host "Hybrid services ready. Samsung API: http://${lanAddress}:8000/api/v1"
+    Write-Host "Hybrid services ready."
     if ($WithMetro.IsPresent) {
         Write-Host "Expo Metro is running for the native development client on port 8081."
     } else {
@@ -298,13 +358,16 @@ try {
     if ($started.Count -gt 0) {
         foreach ($entry in $started) {
             $trackedProcessId = [int]$entry.Pid
-            if ((Get-Process -Id $trackedProcessId -ErrorAction SilentlyContinue) -and (Test-StateProcess $trackedProcessId)) {
+            if ((Get-Process -Id $trackedProcessId -ErrorAction SilentlyContinue) -and (Test-OwnedProcess $trackedProcessId)) {
                 try { & taskkill.exe /PID $trackedProcessId /T /F 2>$null | Out-Null }
                 catch { Write-Warning ("Could not stop tracked process {0}: {1}" -f $trackedProcessId, $_.Exception.Message) }
             }
         }
     }
-    Remove-State
+    if ($stateUpdated) {
+        if ($trackedEntries.Count -gt 0) { Write-State $trackedEntries $previousState.LanIp }
+        else { Remove-State }
+    }
     Write-Error ("Hybrid startup failed: {0}" -f $failureMessage) -ErrorAction Continue
     exit 1
 } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }

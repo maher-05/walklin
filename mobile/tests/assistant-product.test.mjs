@@ -106,7 +106,7 @@ import ts from 'typescript';
 import * as wakeWord from '../src/services/wakeWord.ts';
 import * as conversationService from '../src/services/conversation.ts';
 
-test('hands-free wake requires an active camera session and explicit opt-in, then releases on blur', async () => {
+test('saved hands-free opt-in arms with an active camera session and releases on blur', async () => {
   const source = readFileSync(new URL('../src/components/WakeWordControls.tsx', import.meta.url), 'utf8');
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -190,24 +190,9 @@ test('hands-free wake requires an active camera session and explicit opt-in, the
     exports, require: key => imports[key], __DEV__: false, AbortController,
     performance: { now: () => epoch }, setInterval: fn => { interval = fn; }, clearInterval() {},
   });
-  const tree = exports.default();
-  const findSwitch = node => {
-    if (!node || typeof node !== 'object') return null;
-    if (node.type === 'Switch') return node;
-    const children = node.props?.children;
-    for (const child of Array.isArray(children) ? children : [children]) {
-      const found = findSwitch(child);
-      if (found) return found;
-    }
-    return null;
-  };
+  exports.default();
   const cleanups = effects.map(effect => effect());
   interval();
-  await flush();
-  assert.deepEqual(calls, []);
-  const handsFreeSwitch = findSwitch(tree);
-  assert.ok(handsFreeSwitch, 'Hands-Free Mode switch is present for an active session');
-  handsFreeSwitch.props.onValueChange(true);
   await flush();
   assert.deepEqual(calls, ['arm']);
   listener({ runId, kind: 'wake' });

@@ -9,7 +9,7 @@ for the repository-wide setup; this file covers package-specific work only.
 
 ## Requirements and configuration
 
-- Python 3.11 and Docker Desktop with the pgvector image.
+- Python 3.12 for backend integration and Docker Desktop with the pgvector image.
 - `multimedia/.env` copied from `.env.example`, with credentials matching the
   actual PostgreSQL role and database.
 - Hybrid development uses host port 5433 and database `walklin`.
@@ -32,7 +32,7 @@ For a genuinely new database, use the canonical sequence in
 [the installation guide](../docs/getting-started/installation.md): start
 `multimedia/docker-compose.yml`, apply `database/schema.sql`, then apply
 migrations `001_unique_frame_timestamp.sql` through
-`005_retention_file_deletions.sql` in filename order.
+`006_persistent_memory_identity.sql` in filename order.
 
 For an existing database, inspect the current database, constraints, volume,
 and image paths first. Never reapply migrations blindly and never use

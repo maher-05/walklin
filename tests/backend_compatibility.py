@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
@@ -67,6 +68,51 @@ class BackendCompatibility(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preview.status_code, 200)
         approval = await self.client.post("/api/v1/mobile/dashboard-links/approve", headers=owner, json=payload)
         self.assertEqual(approval.status_code, 201)
+
+    async def test_reenrollment_creates_a_new_identity_without_inheriting_dashboard_access(self):
+        settings = {"WALKLIN_MOBILE_AUTO_ENROLL_ENABLED": "1", "WALKLIN_DASHBOARD_CODE_FREE_ENABLED": "1"}
+        async def enroll():
+            response = await self.client.post("/api/v1/pairing/mobile/auto-enroll", json={"device_name": "Same phone"})
+            self.assertEqual(response.status_code, 201)
+            device = response.json()
+            return device["device_id"], {"Authorization": "Bearer " + device["access_token"]}
+
+        with patch.dict("os.environ", settings):
+            original_id, original_headers = await enroll()
+            request = await self.client.post("/api/v1/dashboard/connection-requests", json={
+                "mobile_device_id": original_id, "dashboard_name": "Compatibility dashboard",
+            })
+            self.assertEqual(request.status_code, 201)
+            connection = request.json()
+            approval = await self.client.post(
+                f"/api/v1/mobile/dashboard-connection-requests/{connection['request_id']}/approve",
+                headers=original_headers,
+            )
+            self.assertEqual(approval.status_code, 201)
+            claim = await self.client.post(
+                f"/api/v1/dashboard/connection-requests/{connection['request_id']}/claim",
+                json={"claim_secret": connection["claim_secret"]},
+            )
+            self.assertEqual(claim.status_code, 200)
+            dashboard_headers = {"Authorization": "Bearer " + claim.json()["credentials"]["access_token"]}
+            replacement_id, replacement_headers = await enroll()
+            self.assertNotEqual(original_id, replacement_id)
+            phones = await self.client.get("/api/v1/dashboard/available-phones")
+            self.assertEqual({phone["device_id"] for phone in phones.json()["phones"]}, {original_id, replacement_id})
+            links = await self.client.get("/api/v1/mobile/dashboard-links", headers=original_headers)
+            self.assertEqual(len(links.json()["links"]), 1)
+            links = await self.client.get("/api/v1/mobile/dashboard-links", headers=replacement_headers)
+            self.assertEqual(links.json()["links"], [])
+            session = await self.client.post("/api/v1/sessions", headers=replacement_headers, json={
+                "device_id": replacement_id, "language": "en", "source_type": "phone",
+            })
+            self.assertEqual(session.status_code, 201)
+            session_id = session.json()["session_id"]
+            try:
+                denied = await self.client.get(f"/api/v1/sessions/{session_id}", headers=dashboard_headers)
+                self.assertEqual(denied.status_code, 404)
+            finally:
+                await self.client.post(f"/api/v1/sessions/{session_id}/end", headers=replacement_headers)
 
     async def test_health_and_public_schema(self):
         health = await self.client.get("/api/v1/health")

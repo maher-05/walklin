@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AccessibilityInfo, ActivityIndicator, Animated, KeyboardAvoidingView, Linking, Modal, Platform, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { AccessibilityInfo, ActivityIndicator, Animated, KeyboardAvoidingView, Linking, Modal, Platform, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Heading, Notice, styles } from './ui';
@@ -37,9 +37,6 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
   const audio = a.audio;
   const visualAnswer = a.visualAnswer;
   const cancelAiRequests = a.cancelAiRequests;
-  const [cloudConsentFor, setCloudConsentFor] = useState<string | null>(null);
-  const sessionId = a.activeSession?.session_id;
-  const cloudConsent = !!sessionId && cloudConsentFor === sessionId;
   const [questionText, setQuestionText] = useState('');
   const { pausePlayback, cancelRecording } = audio;
   const close = () => {
@@ -47,7 +44,6 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
     cancelAiRequests?.();
     void stopSpeaking();
     pausePlayback();
-    setCloudConsentFor(null);
     setQuestionText('');
     onClose();
   };
@@ -110,11 +106,9 @@ export default function LocalTools({ visible, onClose }: { visible: boolean; onC
             <Text style={styles.sectionTitle}>{t.visualQuestion}</Text>
             <Text style={styles.body}>{t.visualQuestionHint}</Text>
             <TextInput accessibilityLabel={t.questionPlaceholder} value={questionText || a.transcriptionText} onChangeText={setQuestionText} multiline maxLength={500} placeholder={t.questionPlaceholder} placeholderTextColor={colors.dim} style={[styles.input, { minHeight: 90, textAlignVertical: 'top' }]} />
-            <View style={[styles.row, { alignItems: 'center' }]}><Switch accessibilityLabel={t.cloudConsent} value={cloudConsent} disabled={!sessionId} onValueChange={value => setCloudConsentFor(value ? sessionId ?? null : null)} /><Text style={[styles.body, { flex: 1 }]}>{t.cloudConsent}</Text></View>
-            <Button label={a.askingVisualQuestion ? t.asking : t.askVisualQuestion} busy={a.askingVisualQuestion} disabled={!a.activeSession || !(questionText || a.transcriptionText).trim() || a.askingVisualQuestion} onPress={() => { setCloudConsentFor(null); void a.submitVisualQuestion(questionText || a.transcriptionText, cloudConsent).catch(() => {}); }} />
+            <Button label={a.askingVisualQuestion ? t.asking : t.askVisualQuestion} busy={a.askingVisualQuestion} disabled={!a.activeSession || !(questionText || a.transcriptionText).trim() || a.askingVisualQuestion} onPress={() => { void a.submitVisualQuestion(questionText || a.transcriptionText, p.getCloudConsent()).catch(() => {}); }} />
             {a.visualError && <Notice text={a.visualError} error />}
-            {a.visualAnswer && <><Text style={styles.label}>{t.answer}</Text><Text selectable style={styles.body}>{a.visualAnswer.answer}</Text><Text style={styles.body}>{a.visualAnswer.provider} · {a.visualAnswer.model} · {a.visualAnswer.processing_ms} ms</Text><Button label={t.speakAnswer} variant="secondary" disabled={a.speechStatus === 'speaking'} onPress={() => { void speak(a.visualAnswer!.answer, a.visualAnswer!.language.toLowerCase().startsWith('fr') ? 'french' : 'english'); }} /></>}
-            <Text style={styles.body}>{t.cloudConsentHint}</Text>
+            {a.visualAnswer && <><Text style={styles.label}>{t.answer}</Text><Text selectable style={styles.body}>{a.visualAnswer.answer}</Text><Text style={styles.body}>{a.visualAnswer.provider} · {a.visualAnswer.capability} · {a.visualAnswer.processing_ms} ms</Text><Button label={t.speakAnswer} variant="secondary" disabled={a.speechStatus === 'speaking'} onPress={() => { void speak(a.visualAnswer!.answer, a.visualAnswer!.language.toLowerCase().startsWith('fr') ? 'french' : 'english'); }} /></>}
           </Card>
           <Card><Text style={styles.sectionTitle}>{t.questions}</Text><Text style={styles.body}>{p.language === 'French' ? 'Brouillons locaux : aucun envoi à une IA.' : 'Local drafts: never submitted to AI.'}</Text><Text style={styles.body}>{t.questionsHint}</Text>
             {!q.loaded ? <Text style={styles.body}>{t.loading}</Text> : q.items.length === 0 ? <Text style={styles.body}>{t.noQuestions}</Text> : q.items.map(item => <View key={item.id} style={{ borderLeftWidth: 2, borderLeftColor: colors.primary, paddingLeft: 12, gap: 5 }}><Text selectable style={styles.label}>{item.text}</Text><Text style={styles.body}>{new Date(item.createdAt).toLocaleString(p.language === 'French' ? 'fr-FR' : 'en-US')}</Text><Button label={p.language === 'French' ? 'Modifier' : 'Edit'} variant="secondary" disabled={q.busy} onPress={() => q.edit(item)} /><Button label={p.language === 'French' ? 'Supprimer' : 'Delete'} variant="secondary" disabled={q.busy} onPress={() => { void q.remove(item.id); }} /></View>)}

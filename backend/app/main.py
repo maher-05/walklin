@@ -3,12 +3,15 @@
 # opportunistic OpenCL initialization BEFORE importing CV2 through other
 # modules; this avoids driver-dependent Windows GPU context warnings.
 import os
+import logging
 os.environ.setdefault("OPENCV_OPENCL_RUNTIME", "disabled")
 
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -69,6 +72,89 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+_MEMORY_DIAGNOSTIC_PATHS = frozenset({
+    "/api/v1/pairing/mobile/auto-enroll",
+    "/api/v1/memory/identity",
+    "/api/v1/memory/settings",
+    "/api/v1/memory/search",
+    "/api/v1/memory/ask",
+})
+_MEMORY_DIAGNOSTIC_REASONS = {
+    "Invalid or expired access token.": "invalid_bearer",
+    "Invalid persistent memory credentials": "invalid_memory_identity",
+    "Persistent memory credentials are required.": "memory_headers_missing",
+    "Persistent memory storage is unavailable": "memory_storage_unavailable",
+    "Only the owning mobile client can access phone memory": "mobile_client_required",
+    "Only a mobile client can register phone memory": "mobile_client_required",
+    "Image retrieval is disabled": "retrieval_disabled",
+    "OpenCLIP indexing is unavailable": "openclip_unavailable",
+    "Mobile auto-enrollment is disabled on this backend.": "auto_enrollment_disabled",
+    "Mobile enrollment requires a trusted local network.": "trusted_lan_required",
+    "Too many mobile enrollment requests. Try again shortly.": "enrollment_rate_limited",
+}
+
+
+def _memory_diagnostic_reason(status: int, detail: object) -> str:
+    if isinstance(detail, str) and detail in _MEMORY_DIAGNOSTIC_REASONS:
+        return _MEMORY_DIAGNOSTIC_REASONS[detail]
+    if status == 422:
+        return "request_validation_failed"
+    if status == 429:
+        return "rate_limited"
+    if status == 401:
+        return "unauthorized"
+    if status == 403:
+        return "forbidden"
+    if status >= 500:
+        return "server_error"
+    return "http_error"
+
+
+def _memory_diagnostic_logger() -> logging.Logger | None:
+    destination = os.getenv("WALKLIN_MEMORY_DIAGNOSTICS_LOG", "").strip()
+    if not destination:
+        return None
+    logger = logging.getLogger("walklin.memory_diagnostics")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if not logger.handlers:
+        try:
+            path = Path(destination)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handler = logging.FileHandler(path, encoding="utf-8")
+            handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+            logger.addHandler(handler)
+        except OSError:
+            logging.getLogger(__name__).warning("Could not initialize sanitized memory diagnostics log")
+            return None
+    return logger
+
+
+@app.middleware("http")
+async def log_sanitized_memory_responses(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path in _MEMORY_DIAGNOSTIC_PATHS:
+        logger = _memory_diagnostic_logger()
+        if logger is not None:
+            reason = getattr(request.state, "walklin_memory_diagnostic_reason", "ok")
+            logger.info("method=%s path=%s status=%d reason=%s", request.method, path, response.status_code, reason)
+    return response
+
+
+@app.exception_handler(HTTPException)
+async def log_memory_http_exception(request: Request, exc: HTTPException):
+    if request.url.path in _MEMORY_DIAGNOSTIC_PATHS:
+        request.state.walklin_memory_diagnostic_reason = _memory_diagnostic_reason(exc.status_code, exc.detail)
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def log_memory_validation_exception(request: Request, exc: RequestValidationError):
+    if request.url.path in _MEMORY_DIAGNOSTIC_PATHS:
+        request.state.walklin_memory_diagnostic_reason = "request_validation_failed"
+    return await request_validation_exception_handler(request, exc)
 
 
 class HealthResponse(BaseModel):

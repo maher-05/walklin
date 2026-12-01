@@ -20,6 +20,8 @@ from app.api.sessions import SessionStatus, lookup_session
 from app.core.auth import PairedClient, get_current_client
 from app.perception.grounded import FRENCH_LABELS, summary
 from app.streaming.manager import stream_manager
+from app.conversation.manager import conversation_manager
+from app.conversation.models import ConversationExchange
 
 router = APIRouter(prefix="/sessions", tags=["Grounded questions"])
 MAX_FRAME_AGE_SECONDS = 5.0
@@ -117,11 +119,12 @@ def _asked_label(question: str, language: str) -> str | None:
     return None
 
 
-@router.post("/{session_id}/questions", response_model=QuestionResponse)
-async def answer_question(
+async def _answer_question(
     session_id: str,
     request: QuestionRequest,
     client: Annotated[PairedClient, Depends(get_current_client)],
+    *,
+    capture_conversation: bool = True,
 ) -> QuestionResponse:
     session = lookup_session(session_id)
     if client.client_type != "mobile" or client.device_id != session.device_id:
@@ -138,6 +141,10 @@ async def answer_question(
     language = session.language
     intent = _intent(request.question)
     started = time.perf_counter()
+    exchange: ConversationExchange | None = (
+        conversation_manager.begin_exchange(session_id, request.question)
+        if capture_conversation else None
+    )
     try:
         if intent == "text":
             result = await ocr_flight_gate.run(image, language, 20.0)
@@ -177,15 +184,80 @@ async def answer_question(
                         answer = (f"Je détecte {count} {display}." if language == "fr" else f"I detect {count} {display}{'' if count == 1 else 's'}.")
                         uncertainty = "detections"
     except asyncio.TimeoutError:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant timed out while processing the question.")
         raise HTTPException(504, "Perception request timed out")
     except AIEngineBusy:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant is busy. Please try again.")
         raise HTTPException(429, "Perception engine is busy")
     except AIEngineTimeout:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant timed out while processing the question.")
         raise HTTPException(504, "Perception engine request timed out")
     except AIEngineUnavailable:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant is temporarily unavailable.")
         raise HTTPException(503, "Perception engine is unavailable")
     except AIEngineFailure:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant could not complete visual inference.")
         raise HTTPException(502, "Perception inference failed")
     if lookup_session(session_id).status != SessionStatus.ACTIVE:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant session ended before the answer was ready.")
         raise HTTPException(409, "Session ended while perception was processing")
-    return QuestionResponse(request_id=str(uuid4()), session_id=session_id, source_frame_captured_at=sample.captured_at, answer=answer, language=language, capability=capability, uncertainty=uncertainty, detections=detections, ocr_text=text, processing_ms=round((time.perf_counter() - started) * 1000, 2))
+    result = QuestionResponse(request_id=str(uuid4()), session_id=session_id, source_frame_captured_at=sample.captured_at, answer=answer, language=language, capability=capability, uncertainty=uncertainty, detections=detections, ocr_text=text, processing_ms=round((time.perf_counter() - started) * 1000, 2))
+    if exchange is not None:
+        conversation_manager.complete_exchange(
+            exchange,
+            text=result.answer,
+            request_id=result.request_id,
+            provider="local_ocr" if result.capability == "ocr" else "local_yolo" if result.capability == "object_detection" else "local_fallback",
+            capability=result.capability,
+            uncertainty=result.uncertainty,
+            processing_ms=result.processing_ms,
+            cloud_used=False,
+        )
+    return result
+
+
+@router.post("/{session_id}/questions", response_model=QuestionResponse)
+async def answer_question(
+    session_id: str,
+    request: QuestionRequest,
+    client: Annotated[PairedClient, Depends(get_current_client)],
+) -> QuestionResponse:
+    session = lookup_session(session_id)
+    if client.client_type != "mobile" or client.device_id != session.device_id:
+        raise HTTPException(403, "Only the owning mobile device can ask questions")
+    if session.status != SessionStatus.ACTIVE:
+        raise HTTPException(409, "Session has ended")
+    exchange = conversation_manager.begin_exchange(session_id, request.question)
+    try:
+        result = await _answer_question(
+            session_id, request, client, capture_conversation=False
+        )
+    except HTTPException as exc:
+        conversation_manager.fail_exchange(
+            exchange,
+            "The assistant timed out while processing the question."
+            if exc.status_code == 504
+            else "The assistant is busy. Please try again."
+            if exc.status_code == 429
+            else "The assistant is temporarily unavailable."
+            if exc.status_code == 503
+            else "The assistant could not complete the request.",
+        )
+        raise
+    conversation_manager.complete_exchange(
+        exchange,
+        text=result.answer,
+        request_id=result.request_id,
+        provider="local_ocr" if result.capability == "ocr" else "local_yolo" if result.capability == "object_detection" else "local_fallback",
+        capability=result.capability,
+        uncertainty=result.uncertainty,
+        processing_ms=result.processing_ms,
+        cloud_used=False,
+    )
+    return result

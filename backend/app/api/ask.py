@@ -21,6 +21,8 @@ from app.api.visual_questions import VisualQuestionRequest, visual_question
 from app.api.memory import MemorySearchRequest, _owner, ask_memory
 from app.api.sessions import lookup_session
 from app.core.auth import PairedClient, get_current_client
+from app.conversation.manager import conversation_manager
+from app.conversation.models import ConversationExchange
 
 router = APIRouter(prefix="/sessions", tags=["Unified assistant"])
 # Uvicorn config already enables this logger at INFO in the hybrid console.
@@ -48,6 +50,42 @@ class AskResponse(BaseModel):
 
 
 _GROUNDED_INTENTS = {"objects", "presence", "count", "text"}
+
+
+def _conversation_failure(status_code: int) -> str:
+    if status_code == 429:
+        return "The assistant is busy. Please try again."
+    if status_code == 504:
+        return "The assistant timed out while processing the question."
+    if status_code == 503:
+        return "The assistant is temporarily unavailable."
+    if status_code == 502:
+        return "The assistant could not complete visual inference."
+    if status_code == 409:
+        return "The assistant could not complete the request because the session or camera frame is unavailable."
+    return "The assistant could not complete the request."
+
+
+def _safe_begin(session_id: str, question: str) -> ConversationExchange:
+    try:
+        return conversation_manager.begin_exchange(session_id, question)
+    except Exception:
+        logger.exception("Conversation user-event publication failed")
+        return ConversationExchange(exchange_id=str(uuid4()), session_id=session_id)
+
+
+def _safe_complete(exchange: ConversationExchange, **kwargs) -> None:
+    try:
+        conversation_manager.complete_exchange(exchange, **kwargs)
+    except Exception:
+        logger.exception("Conversation assistant-event publication failed")
+
+
+def _safe_failure(exchange: ConversationExchange, text: str) -> None:
+    try:
+        conversation_manager.fail_exchange(exchange, text)
+    except Exception:
+        logger.exception("Conversation failure-event publication failed")
 
 # Broad temporal task indicators, not a list of complete spoken questions.
 _HISTORY_TIME = re.compile(
@@ -92,73 +130,102 @@ async def ask(
     route = _route(question, request.cloud_consent)
     # Only log the intent and selected engine. Spoken text and visual data stay private.
     logger.info("ask routing intent=%s route=%s cloud_consent=%s", intent, route, request.cloud_consent)
-    if route == "history":
-        started = time.perf_counter()
+    session = None
+    try:
         session = lookup_session(session_id)
+    except HTTPException:
+        # The delegated compatibility handlers retain their own validation;
+        # this also keeps direct unit-level routing tests independent of the
+        # process-global session registry. Historical routing needs a session
+        # because it is explicitly tied to the owning phone.
+        if route == "history":
+            raise
+    if session is not None:
         if client.client_type != "mobile" or session.device_id != client.device_id:
-            raise HTTPException(403, "Only the owning phone can search its visual history.")
-
-        owner = await _owner(client, memory_owner_id, memory_secret)
-        found = await ask_memory(MemorySearchRequest(query_text=question), owner)
-        first = found.results[0] if found.results else None
-
-        return AskResponse(
-            request_id=str(uuid4()),
-            session_id=session_id,
-            question=question,
-            answer=found.answer,
-            language=session.language,
-            capability="history_search",
-            provider="local_history",
-            uncertainty=found.status,
-            cloud_used=False,
-            processing_ms=round((time.perf_counter() - started) * 1000, 2),
-            source_frame_captured_at=first.captured_at if first else None,
-            history_results=[item.model_dump(mode="json") for item in found.results],
-        )
-    if route == "grounded":
-        result = await answer_question(session_id, QuestionRequest(question=question), client)
-        capability: Literal["object_detection", "ocr", "visual_question", "local_fallback", "unsupported"] = (
-            "ocr" if result.capability == "ocr"
-            else "object_detection" if result.capability == "object_detection"
-            else "unsupported"
-        )
-        provider = "local_ocr" if capability == "ocr" else "local_yolo" if capability == "object_detection" else "local_fallback"
-        return AskResponse(
-            request_id=result.request_id,
-            session_id=result.session_id,
-            question=question,
-            answer=result.answer,
-            language=result.language,
-            capability=capability,
-            provider=provider,
-            uncertainty=result.uncertainty,
-            cloud_used=False,
-            processing_ms=result.processing_ms,
-            source_frame_captured_at=result.source_frame_captured_at,
-        )
-
-    result = await visual_question(
-        session_id,
-        VisualQuestionRequest(question=question, cloud_consent=request.cloud_consent),
-        client,
+            raise HTTPException(403, "Only the owning phone can ask questions.")
+        if getattr(session, "status", "active") != "active":
+            raise HTTPException(409, "Session has ended")
+    exchange = _safe_begin(session_id, question)
+    try:
+        if route == "history":
+            started = time.perf_counter()
+            assert session is not None
+            owner = await _owner(client, memory_owner_id, memory_secret)
+            found = await ask_memory(MemorySearchRequest(query_text=question), owner)
+            first = found.results[0] if found.results else None
+            response = AskResponse(
+                request_id=str(uuid4()),
+                session_id=session_id,
+                question=question,
+                answer=found.answer,
+                language=session.language,
+                capability="history_search",
+                provider="local_history",
+                uncertainty=found.status,
+                cloud_used=False,
+                processing_ms=round((time.perf_counter() - started) * 1000, 2),
+                source_frame_captured_at=first.captured_at if first else None,
+                history_results=[item.model_dump(mode="json") for item in found.results],
+            )
+        elif route == "grounded":
+            with conversation_manager.suppress_capture():
+                result = await answer_question(session_id, QuestionRequest(question=question), client)
+            capability: Literal["object_detection", "ocr", "visual_question", "local_fallback", "unsupported"] = (
+                "ocr" if result.capability == "ocr"
+                else "object_detection" if result.capability == "object_detection"
+                else "unsupported"
+            )
+            provider = "local_ocr" if capability == "ocr" else "local_yolo" if capability == "object_detection" else "local_fallback"
+            response = AskResponse(
+                request_id=result.request_id,
+                session_id=result.session_id,
+                question=question,
+                answer=result.answer,
+                language=result.language,
+                capability=capability,
+                provider=provider,
+                uncertainty=result.uncertainty,
+                cloud_used=False,
+                processing_ms=result.processing_ms,
+                source_frame_captured_at=result.source_frame_captured_at,
+            )
+        else:
+            with conversation_manager.suppress_capture():
+                result = await visual_question(
+                    session_id,
+                    VisualQuestionRequest(question=question, cloud_consent=request.cloud_consent),
+                    client,
+                )
+            capability = (
+                "visual_question" if result.cloud_used
+                else "ocr" if result.provider == "local_ocr"
+                else "object_detection" if result.provider == "local_yolo"
+                else "local_fallback"
+            )
+            response = AskResponse(
+                request_id=result.request_id or str(uuid4()),
+                session_id=result.session_id,
+                question=question,
+                answer=result.answer,
+                language=result.language,
+                capability=capability,
+                provider=result.provider,
+                uncertainty=result.uncertainty,
+                cloud_used=result.cloud_used,
+                processing_ms=result.processing_ms,
+                source_frame_captured_at=result.source_frame_captured_at,
+            )
+    except HTTPException as exc:
+        _safe_failure(exchange, _conversation_failure(exc.status_code))
+        raise
+    _safe_complete(
+        exchange,
+        text=response.answer,
+        request_id=response.request_id,
+        provider=response.provider,
+        capability=response.capability,
+        uncertainty=response.uncertainty,
+        processing_ms=response.processing_ms,
+        cloud_used=response.cloud_used,
     )
-    capability: Literal["object_detection", "ocr", "visual_question", "local_fallback", "unsupported"] = (
-        "visual_question" if result.cloud_used
-        else "ocr" if result.provider == "local_ocr"
-        else "object_detection" if result.provider == "local_yolo"
-        else "local_fallback"
-    )
-    return AskResponse(
-        request_id=result.request_id or str(uuid4()),
-        session_id=result.session_id,
-        question=question,
-        answer=result.answer,
-        language=result.language,
-        capability=capability,
-        provider=result.provider,
-        uncertainty=result.uncertainty,
-        cloud_used=result.cloud_used,
-        processing_ms=result.processing_ms,
-        source_frame_captured_at=result.source_frame_captured_at,
-    )
+    return response

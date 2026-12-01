@@ -80,6 +80,8 @@ class DashboardAccessService:
                     )
                     try:
                         dashboard_link_service.revoke(owner, req.link_id)
+                        from app.conversation.manager import conversation_manager
+                        conversation_manager.revoke_link(req.link_id)
                     except LinkDomainError:
                         pass  # The user might already have revoked it.
                 req.status = "expired"

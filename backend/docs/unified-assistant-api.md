@@ -87,6 +87,11 @@ These endpoints return evidence metadata, not historical JPEG-preview URLs.
 
 See [Historical Memory API](memory-retrieval-api.md).
 
+When a phone has explicitly enabled live conversation sharing for an approved
+dashboard link, the same `/ask` exchange is published to that dashboard's
+transient conversation buffer. See [Dashboard conversation API](dashboard-conversation-api.md).
+This does not enable camera access, Gemini cloud sharing, or Historical Memory.
+
 Common errors:
 
 - `401`: bearer token missing, expired, or invalid.

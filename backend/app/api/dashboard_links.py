@@ -15,6 +15,7 @@ from app.core.dashboard_links import (
     dashboard_link_service,
 )
 from app.streaming.manager import stream_manager
+from app.conversation.manager import conversation_manager
 
 
 router = APIRouter(tags=["Dashboard authorization"])
@@ -235,6 +236,7 @@ async def revoke_dashboard_link(
         {session_id for session_id, item in sessions.items() if item.device_id == link.mobile_device_id},
         link.dashboard_device_id,
     )
+    conversation_manager.revoke_link(link.link_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

@@ -22,6 +22,8 @@ from app.ai_engine.visual_client import ask_local_vision
 from app.api.sessions import SessionStatus, lookup_session
 from app.core.auth import PairedClient, get_current_client
 from app.streaming.manager import stream_manager
+from app.conversation.manager import conversation_manager
+from app.conversation.models import ConversationExchange
 
 logger = logging.getLogger(__name__)
 
@@ -133,8 +135,13 @@ async def _local_fallback(image: np.ndarray, question: str, language: str) -> di
     }
 
 
-@router.post("/{session_id}/visual-questions", response_model=VisualQuestionResponse)
-async def visual_question(session_id: str, request: VisualQuestionRequest, client: Annotated[PairedClient, Depends(get_current_client)]) -> VisualQuestionResponse:
+async def _visual_question(
+    session_id: str,
+    request: VisualQuestionRequest,
+    client: Annotated[PairedClient, Depends(get_current_client)],
+    *,
+    capture_conversation: bool = True,
+) -> VisualQuestionResponse:
     request_id = str(uuid4())
     session = lookup_session(session_id)
     if client.client_type != "mobile" or client.device_id != session.device_id:
@@ -150,6 +157,10 @@ async def visual_question(session_id: str, request: VisualQuestionRequest, clien
         raise HTTPException(409, "The latest camera frame is stale")
     image: np.ndarray = sample.image_bgr.copy()
     started = time.perf_counter()
+    exchange: ConversationExchange | None = (
+        conversation_manager.begin_exchange(session_id, request.question)
+        if capture_conversation else None
+    )
     try:
         result, fallback_used, fallback_reason = await run_gemini_first(
             provider=provider,
@@ -158,17 +169,84 @@ async def visual_question(session_id: str, request: VisualQuestionRequest, clien
             local_runner=lambda: _local_fallback(image, request.question, session.language),
         )
     except asyncio.TimeoutError:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant timed out while processing the question.")
         raise HTTPException(504, "Visual and local perception timed out")
     except AIEngineBusy:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant is busy. Please try again.")
         raise HTTPException(429, "Local perception engine is busy")
     except AIEngineTimeout:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant timed out while processing the question.")
         raise HTTPException(504, "Local perception engine timed out")
     except AIEngineUnavailable:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant is temporarily unavailable.")
         raise HTTPException(503, "Visual provider and local perception are unavailable")
     except AIEngineFailure:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant could not complete visual inference.")
         raise HTTPException(502, "Visual provider and local perception failed")
     if fallback_used:
         logger.warning("visual fallback request_id=%s reason=%s", request_id, fallback_reason)
     if lookup_session(session_id).status != SessionStatus.ACTIVE:
+        if exchange is not None:
+            conversation_manager.fail_exchange(exchange, "The assistant session ended before the answer was ready.")
         raise HTTPException(409, "Session ended while visual question was processing")
-    return VisualQuestionResponse(request_id=request_id, session_id=session_id, source_frame_captured_at=sample.captured_at, answer=result["answer"], language=session.language, provider=result["provider"], model=result["model"], processing_ms=round((time.perf_counter()-started)*1000,2), limitation="Image-grounded answer only; it cannot establish safety, distance, navigation, or identity.", cloud_used=bool(result.get("cloud_used", False)), fallback_used=fallback_used, fallback_reason=fallback_reason, detections=list(result.get("detections", [])), ocr_text=result.get("ocr_text"), uncertainty=str(result.get("uncertainty", "model_answer")))
+    response = VisualQuestionResponse(request_id=request_id, session_id=session_id, source_frame_captured_at=sample.captured_at, answer=result["answer"], language=session.language, provider=result["provider"], model=result["model"], processing_ms=round((time.perf_counter()-started)*1000,2), limitation="Image-grounded answer only; it cannot establish safety, distance, navigation, or identity.", cloud_used=bool(result.get("cloud_used", False)), fallback_used=fallback_used, fallback_reason=fallback_reason, detections=list(result.get("detections", [])), ocr_text=result.get("ocr_text"), uncertainty=str(result.get("uncertainty", "model_answer")))
+    if exchange is not None:
+        conversation_manager.complete_exchange(
+            exchange,
+            text=response.answer,
+            request_id=response.request_id,
+            provider=response.provider,
+            capability="visual_question" if response.cloud_used else response.provider,
+            uncertainty=response.uncertainty,
+            processing_ms=response.processing_ms,
+            cloud_used=response.cloud_used,
+        )
+    return response
+
+
+@router.post("/{session_id}/visual-questions", response_model=VisualQuestionResponse)
+async def visual_question(
+    session_id: str,
+    request: VisualQuestionRequest,
+    client: Annotated[PairedClient, Depends(get_current_client)],
+) -> VisualQuestionResponse:
+    session = lookup_session(session_id)
+    if client.client_type != "mobile" or client.device_id != session.device_id:
+        raise HTTPException(403, "Only the owning mobile device can ask visual questions")
+    if session.status != SessionStatus.ACTIVE:
+        raise HTTPException(409, "Session has ended")
+    exchange = conversation_manager.begin_exchange(session_id, request.question)
+    try:
+        result = await _visual_question(
+            session_id, request, client, capture_conversation=False
+        )
+    except HTTPException as exc:
+        conversation_manager.fail_exchange(
+            exchange,
+            "The assistant timed out while processing the question."
+            if exc.status_code == 504
+            else "The assistant is busy. Please try again."
+            if exc.status_code == 429
+            else "The assistant is temporarily unavailable."
+            if exc.status_code == 503
+            else "The assistant could not complete visual inference."
+            if exc.status_code == 502
+            else "The assistant could not complete the request.",
+        )
+        raise
+    conversation_manager.complete_exchange(
+        exchange,
+        text=result.answer,
+        request_id=result.request_id,
+        provider=result.provider,
+        capability="visual_question" if result.cloud_used else result.provider,
+        uncertainty=result.uncertainty,
+        processing_ms=result.processing_ms,
+        cloud_used=result.cloud_used,
+    )
+    return result

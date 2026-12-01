@@ -22,6 +22,7 @@ from app.core.dashboard_links import dashboard_link_service
 from app.multimedia.runtime import multimedia_runtime
 from app.streaming.manager import stream_manager
 from app.memory.store import MemoryStoreUnavailable, memory_store
+from app.conversation.manager import conversation_manager
 
 
 router = APIRouter(
@@ -125,6 +126,7 @@ async def create_session(
             sessions.pop(session.session_id, None)
             raise HTTPException(503, "Persistent memory storage is unavailable") from exc
     await multimedia_runtime.session_created(session.session_id, session_memory_owner_id)
+    conversation_manager.session_started(session.session_id)
 
     return session
 
@@ -189,5 +191,6 @@ async def end_session(
     # Stop the actual video connection as well.
     await stream_manager.close(session_id)
     await multimedia_runtime.session_ended(session_id)
+    conversation_manager.session_ended(session_id)
 
     return session

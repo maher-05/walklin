@@ -263,6 +263,18 @@ provide an authenticated historical JPEG-preview endpoint.
 
 See [Historical Memory API](memory-retrieval-api.md) for the complete contract.
 
+## Live conversation sharing (separate permission)
+
+An approved dashboard link can view the live assistant conversation only after
+the phone explicitly enables sharing for that link during an active session.
+Camera authorization and Gemini cloud consent do not imply conversation
+permission. The phone uses `GET`/`PUT`
+`/api/v1/mobile/sessions/{session_id}/conversation-sharing`; Mario's dashboard
+polls `GET /api/v1/dashboard/sessions/{session_id}/conversation` with its
+dashboard bearer and a cursor. Sharing is OFF by default and its transient
+events are cleared on disablement, revocation, session end, or backend restart.
+See [Dashboard conversation API](dashboard-conversation-api.md).
+
 ## Validation
 
 Run the Python tests on Maher's Windows laptop:

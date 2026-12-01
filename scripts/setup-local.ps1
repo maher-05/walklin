@@ -77,9 +77,9 @@ Write-Info "Repository: $repoRoot"
 Write-Info "Checking required tools..."
 foreach ($tool in @("git", "node", "npm", "docker")) { [void](Require-Command $tool) }
 if (Get-Command py -ErrorAction SilentlyContinue) {
-    & py -3.11 --version
+    & py -3.12 --version
 } else {
-    Write-Warn "Python launcher 'py' was not found. Install Python 3.11 and enable the launcher."
+    Write-Warn "Python launcher 'py' was not found. Install Python 3.12 and enable the launcher."
 }
 if (Get-Command docker -ErrorAction SilentlyContinue) {
     try { & docker version --format '{{.Server.Version}}' } catch { Write-Warn "Docker Engine is not responding. Start Docker Desktop with Linux containers." }
@@ -166,10 +166,10 @@ Write-Info "Secret-file ignore checks completed without printing secret values."
 if ($InstallDependencies) {
     Write-Info "Installing declared Windows dependencies..."
     if (-not (Get-Command py -ErrorAction SilentlyContinue)) { throw "Python launcher 'py' is required for -InstallDependencies." }
-    if (-not (Test-Path (Join-Path $repoRoot "backend\.venv\Scripts\python.exe"))) {
-        & py -3.11 -m venv (Join-Path $repoRoot "backend\.venv")
+    if (-not (Test-Path (Join-Path $repoRoot "backend\.venv312\Scripts\python.exe"))) {
+        & py -3.12 -m venv (Join-Path $repoRoot "backend\.venv312")
     }
-    & (Join-Path $repoRoot "backend\.venv\Scripts\python.exe") -m pip install -r (Join-Path $repoRoot "backend\requirements-dev.txt")
+    & (Join-Path $repoRoot "backend\.venv312\Scripts\python.exe") -m pip install -r (Join-Path $repoRoot "backend\requirements-dev.txt")
     if (-not (Test-Path (Join-Path $repoRoot "ai_engine\.venv_detection\Scripts\python.exe"))) {
         & py -3.11 -m venv (Join-Path $repoRoot "ai_engine\.venv_detection")
     }

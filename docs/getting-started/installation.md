@@ -9,14 +9,16 @@ development builds already exist.
 ~~~powershell
 git clone <repository-url> walklin
 cd walklin
-py -3.11 --version
+py -3.12 --version
 node --version
 npm --version
 docker version
 docker compose version
 ~~~
 
-Docker Desktop must be running. Use Python 3.11 for all Python environments.
+Docker Desktop must be running. Use Python 3.12 for the Application Backend
+and multimedia integration environment. The separately managed YOLO worker
+keeps its own environment and dependency constraints.
 The native mobile app requires an Expo development client because it uses
 react-native-webrtc; Expo Go is not supported.
 
@@ -38,8 +40,8 @@ The recommended hybrid workflow needs Windows Python environments for FastAPI
 and YOLO. Docker supplies OCR and STT.
 
 ~~~powershell
-py -3.11 -m venv backend/.venv
-backend/.venv/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
+py -3.12 -m venv backend/.venv312
+backend/.venv312/Scripts/python.exe -m pip install -r backend/requirements-dev.txt
 py -3.11 -m venv ai_engine/.venv_detection
 ai_engine/.venv_detection/Scripts/python.exe -m pip install -r ai_engine/requirements-detection.txt
 ~~~
@@ -89,11 +91,11 @@ Get-ChildItem multimedia/database/migrations/*.sql | Sort-Object Name | ForEach-
 }
 ~~~
 
-Migrations 001--005 add frame timestamp uniqueness, OCR uniqueness, object
-uniqueness, OpenCLIP uniqueness, and the retention deletion queue. Migrations
-001--004 stop on duplicate data; investigate before proceeding. Migration 005
-is additive. Do not use this sequence against an existing production volume
-without checking which constraints/tables already exist.
+Migrations 001--005 add frame/OCR/object/embedding uniqueness and the retention
+deletion queue. Migration 006 adds persistent memory owners/settings and the
+session-owner association. Apply migrations 001--006 once, in order, only for
+a new database. For an existing database, inspect migration state and existing
+data first; do not rerun the fresh-database sequence or reset its volume.
 
 ## 6. Prepare the native mobile client
 
@@ -129,8 +131,11 @@ missing Docker images; initial OCR/STT model downloads can take time.
 
 Use the existing phone pairing flow, link the dashboard, start a session, and
 confirm moving video before testing AI. The Samsung API base is
-http://<LAN-IP>:8000/api/v1. Test local OCR/YOLO/transcription first; enable
-Gemini consent explicitly for a cloud visual question.
+http://<LAN-IP>:<BACKEND-PORT>/api/v1 (8000 is the default; use the selected
+`-BackendPort` if changed). Test local OCR/YOLO/transcription first. Image
+Retrieval controls historical search/indexing, while accepted camera frames
+are persisted when the real multimedia storage runtime is enabled. Gemini
+consent is separate and explicit for each cloud visual question.
 
 ## 9. Daily startup and safe stop
 

@@ -78,14 +78,15 @@ for the default workflow.
 .\scripts\start-hybrid.ps1 -Mode Restart -WithMetro -WithLocalWeb
 ```
 
-Pass `-BackendPython <path-to-python.exe>` to use an existing backend
-environment when it differs from `backend/.venv`.
+The backend launcher uses the verified Python 3.12 environment at
+`backend/.venv312` by default. Pass `-BackendPython <path-to-python.exe>` only
+when deliberately selecting another Python 3.12 backend environment.
 
 The backend defaults to port 8000. If another app uses it, choose a free
 port with `-BackendPort`. From Windows CMD at the repository root, run:
 
 ```cmd
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\start-hybrid.ps1 -BackendPort 8001 -LanIp 192.168.1.100 -WithLocalWeb
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\start-hybrid.ps1 -BackendPython backend\.venv312\Scripts\python.exe -BackendPort 8001 -WithLocalWeb
 ```
 
 Replace the example LAN IP with your laptop's address. Use the printed

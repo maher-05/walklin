@@ -17,8 +17,8 @@ The API URL is an optional initial value. A saved URL overrides it on restart. U
 
 1. Start the existing backend using Maher's hybrid launcher and read the LAN IPv4 address it displays.
 2. Connect the phone to the same trusted Wi-Fi as the backend laptop.
-3. Install the standalone APK and open **Settings ? Backend Connection**.
-4. Enter the backend API URL, for example `http://192.168.1.105:8000/api/v1` with the laptop's actual address.
+3. Install the standalone APK and open **Settings > Backend Connection**.
+4. Enter the backend API URL, for example `http://<backend-lan-ip>:<backend-port>/api/v1` (use the port shown by the launcher).
 5. Select **Test Connection** and then **Save Connection**. The test checks Walklin health independently of enrollment and AI workers.
 6. Wait for the phone to connect automatically. Use Start Assistant when you want to begin a camera session.
 
@@ -37,6 +37,31 @@ Hands-Free Mode is off by default. Enable Hands-Free Mode in Settings to arm the
 
 Typed, manually recorded and hands-free questions share the authenticated `POST /api/v1/sessions/{session_id}/ask` endpoint. The client sends `{ question, cloud_consent }` and preserves the backend response metadata. Gemini is optional and off by default. Enable Allow Gemini in Settings to permit the Application Backend to send camera images and questions to Gemini. The preference persists across app restarts. Turn it off to withdraw permission for subsequent requests, including retries. Cancel discards the response locally. A request already delivered to the backend may finish there.
 
+## Historical Memory and privacy
+
+Image Retrieval is off by default. The app reads and writes this preference
+through the backend's `/api/v1/memory/settings` endpoints. When enabled, users
+can ask historical questions from the Memory screen without starting the
+camera; responses show backend evidence, UTC timestamps, and confirmed,
+uncertain, or no-evidence status. The app does not invent historical JPEG
+previews or locations.
+
+The mobile app creates a high-entropy memory secret once and stores it with
+the returned owner ID in Android SecureStore. This persistent identity is
+scoped to the saved backend URL and survives app restarts and bearer renewal.
+The secret is sent only in authenticated memory API headers and new-session
+headers; it is not stored in AsyncStorage or placed in URLs, analytics, or
+logs. Backend changes are isolated and do not silently replace an existing
+identity.
+
+Image Retrieval controls historical search and indexing; turning it off does
+not delete stored frames. With real multimedia storage enabled, accepted
+sampled camera frames may be persisted as JPEGs with timestamps and owner/session
+association, with derived OCR/YOLO evidence. Face blurring is a fallible
+privacy safeguard, not anonymization. Retention/deletion is a separate
+operational policy; do not clear app storage or delete database/JPEG data to
+recover identity.
+
 ## Android packaging
 
 Use a disposable short-path checkout on Windows and generate the Android shell from Expo configuration. Provision Sherpa from the pinned archives in an existing cache. Check the provisioning output before compiling. The release Gradle gate requires the Java classes, encoder, decoder, joiner, tokens, keywords and native libraries.
@@ -48,10 +73,10 @@ $env:EXPO_NO_DOTENV = '1'
 Remove-Item Env:EXPO_PUBLIC_API_BASE_URL -ErrorAction SilentlyContinue
 npx.cmd expo prebuild --platform android --no-install
 Set-Location android
-.\gradlew.bat :app:assembleRelease "-PreactNativeArchitectures=arm64-v8a"
+.\gradlew.bat :app:assembleRelease "-PreactNativeArchitectures=arm64-v8a" "-Pexpo.android.cmakeObjectPathMax=0"
 ```
 
-The generated release uses the existing debug keystore for internal distribution. Retain that keystore when building an update for an APK signed with the same identity. Check the APK with Android SDK `apksigner verify --print-certs` and `zipalign -c -P 16 -v 4`. Inspect the archive for the JavaScript bundle, ARM64 Sherpa and ONNX Runtime libraries, wake-word models, and the generated network policy.
+For Expo SDK 58 on Windows, set `expo.android.cmakeObjectPathMax=0` on Gradle (shown above) so CMake uses its Windows platform default rather than generating overlong Ninja paths. The generated release uses the existing debug keystore for internal distribution. Retain that keystore when building an update for an APK signed with the same identity. Check the APK with Android SDK `apksigner verify --print-certs` and `zipalign -c -P 16 -v 4`. Inspect the archive for the JavaScript bundle, ARM64 Sherpa and ONNX Runtime libraries, wake-word models, and the generated network policy.
 
 Android's static network security configuration enables cleartext at the application level so it can reach private IPs entered at runtime. The shared Walklin API transport limits HTTP to literal RFC1918 IPv4 addresses and rejects redirects for both HTTP and HTTPS. Android itself does not enforce the private IP restriction. HTTPS uses normal certificate validation. The separate debug resource preserves Metro access.
 

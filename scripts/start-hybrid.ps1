@@ -25,7 +25,7 @@ $script:StateRoot = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Walkli
 $script:StatePath = Join-Path $script:StateRoot "hybrid-state.json"
 $script:Services = @(
     [pscustomobject]@{ Name = "YOLO"; Port = 8091; Health = "http://127.0.0.1:8091/docs"; Work = $script:AiRoot; Python = (Join-Path $script:AiRoot ".venv_detection\Scripts\python.exe"); App = "detection_worker:app" },
-    [pscustomobject]@{ Name = "Backend"; Port = $BackendPort; Health = "http://127.0.0.1:${BackendPort}/api/v1/health"; Work = $script:BackendRoot; Python = (Join-Path $script:BackendRoot ".venv\Scripts\python.exe"); App = "app.main:app" },
+    [pscustomobject]@{ Name = "Backend"; Port = $BackendPort; Health = "http://127.0.0.1:${BackendPort}/api/v1/health"; Work = $script:BackendRoot; Python = (Join-Path $script:BackendRoot ".venv312\Scripts\python.exe"); App = "app.main:app" },
     [pscustomobject]@{ Name = "Metro"; Port = 8081; Health = "http://127.0.0.1:8081"; Work = $script:MobileRoot; Python = $null; App = $null },
     [pscustomobject]@{ Name = "Web"; Port = 5173; Health = "http://127.0.0.1:5173/api/v1/health"; Work = $script:WebRoot; Python = $null; App = $null }
 )

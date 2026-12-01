@@ -63,7 +63,7 @@ $jobs = @(
   Start-WalklinTestJob walklin-ocr 'ai_engine\.venv\Scripts\python.exe' ai_engine 'app:app' 127.0.0.1 8090
   Start-WalklinTestJob walklin-yolo 'ai_engine\.venv_detection\Scripts\python.exe' ai_engine 'detection_worker:app' 127.0.0.1 8091
   Start-WalklinTestJob walklin-stt 'ai_engine\.venv_stt\Scripts\python.exe' ai_engine 'stt_worker:app' 127.0.0.1 8092
-  Start-WalklinTestJob walklin-api 'backend\.venv\Scripts\python.exe' backend 'app.main:app' $lan 8000
+  Start-WalklinTestJob walklin-api 'backend\.venv312\Scripts\python.exe' backend 'app.main:app' $lan 8000
 )
 Invoke-RestMethod "http://${lan}:8000/api/v1/health"
 Receive-Job -Name walklin-api -Keep
@@ -71,7 +71,7 @@ Receive-Job -Name walklin-api -Keep
 
 On the Phase 7.5 Windows checkout, the existing
 `backend\.venv312\Scripts\python.exe` was used for the backend and PaddleOCR
-in separate processes, and `backend\.venv\Scripts\python.exe` for YOLO.
+in separate processes, and `ai_engine\.venv_detection\Scripts\python.exe` for YOLO.
 Use those interpreter paths in the command above if using the same prepared
 checkout and the dedicated OCR/YOLO environments are still absent. An
 optional worker can be omitted to test the available features. Startup and
@@ -154,7 +154,7 @@ access without sending camera data from the service shell using the same
 backend interpreter.
 
 ```powershell
-$backendPython = '.\backend\.venv\Scripts\python.exe'
+$backendPython = '.\backend\.venv312\Scripts\python.exe'
 & $backendPython -c "import os; from google import genai; client = genai.Client(api_key=os.environ['GEMINI_API_KEY']); print(client.models.get(model=os.environ['WALKLIN_GEMINI_MODEL']).name)"
 ```
 

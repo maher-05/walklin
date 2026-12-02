@@ -29,6 +29,13 @@ navigation source for detailed current guidance.
 - [Local setup helper](../scripts/setup-local.ps1)
 - [Hybrid service manager](../scripts/start-hybrid.ps1)
 
+## Final deliverables
+
+- [Test results: speed, search, accuracy, feedback](test-results.md)
+- [User feedback protocol](user-feedback.md)
+- [Team responsibilities](team-responsibilities.md)
+- [Benchmark suite](../benchmarks/README.md)
+
 ## Module-specific references
 
 - [Multimedia package guide](../multimedia/README.md)

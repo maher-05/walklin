@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from app.api.sessions import lookup_session
@@ -161,3 +161,102 @@ async def search_multimedia(
         status = "no_evidence"
         explanation = f"I couldn't find reliable evidence of {query_text} in the frames I've analyzed."
     return MultimediaSearchResponse(results=results, status=status, explanation=explanation)
+
+
+# --------------------------------------------------------------------------
+# Dashboard timeline of stored frames (brief: "timeline of stored frames").
+# Read-only; thumbnails are small and face-blurred, and fail closed.
+# --------------------------------------------------------------------------
+class TimelineFrame(BaseModel):
+    frame_id: str
+    captured_at: datetime
+    width: int | None = None
+    height: int | None = None
+    ocr_texts: list[str] = Field(default_factory=list)
+    object_labels: list[str] = Field(default_factory=list)
+
+
+class TimelineResponse(BaseModel):
+    session_id: str
+    frames: list[TimelineFrame]
+
+
+def _authorize_session(client: PairedClient, session_id: str) -> None:
+    session = lookup_session(session_id)
+    if client.client_type == "mobile":
+        if session.device_id != client.device_id:
+            raise HTTPException(403, "Not allowed to view this session")
+    elif client.client_type == "dashboard":
+        if not dashboard_link_service.authorized(client, session.device_id):
+            raise HTTPException(404, "Session not found")
+    else:
+        raise HTTPException(403, "A paired mobile or dashboard client is required")
+
+
+def _timeline_repository():
+    coordinator = multimedia_runtime.coordinator
+    repository = coordinator.repository if coordinator is not None else None
+    if repository is None or not hasattr(repository, "list_session_frames"):
+        raise HTTPException(503, "Frame timeline is unavailable")
+    return repository
+
+
+@router.get("/sessions/{session_id}/timeline", response_model=TimelineResponse)
+async def session_timeline(
+    session_id: str,
+    client: Annotated[PairedClient, Depends(get_current_client)],
+    limit: int = 30,
+) -> TimelineResponse:
+    _authorize_session(client, session_id)
+    if not 1 <= limit <= 100:
+        raise HTTPException(422, "limit must be between 1 and 100")
+    repository = _timeline_repository()
+    try:
+        rows = await asyncio.to_thread(repository.list_session_frames, session_id, limit)
+    except Exception as exc:
+        raise HTTPException(503, "Frame timeline is unavailable") from exc
+    frames = [
+        TimelineFrame(
+            frame_id=str(row["frame_id"]),
+            captured_at=row["captured_at"],
+            width=row.get("width"),
+            height=row.get("height"),
+            ocr_texts=[str(item) for item in row.get("ocr_texts", [])],
+            object_labels=[str(item) for item in row.get("object_labels", [])],
+        )
+        for row in rows
+        if str(row.get("session_id", session_id)) == session_id
+    ]
+    return TimelineResponse(session_id=session_id, frames=frames)
+
+
+@router.get("/sessions/{session_id}/frames/{frame_id}/thumbnail")
+async def frame_thumbnail(
+    session_id: str,
+    frame_id: str,
+    client: Annotated[PairedClient, Depends(get_current_client)],
+) -> Response:
+    _authorize_session(client, session_id)
+    repository = _timeline_repository()
+    try:
+        retrieved = await asyncio.to_thread(repository.get_frame, frame_id)
+    except Exception as exc:
+        raise HTTPException(404, "Frame not found") from exc
+    if retrieved.stored.session_id != session_id:
+        raise HTTPException(404, "Frame not found")
+    try:
+        import cv2
+
+        from app.privacy.redaction import redact_image
+
+        image = await asyncio.to_thread(redact_image, retrieved.image_bgr)
+        height, width = image.shape[:2]
+        if width > 320:
+            image = cv2.resize(image, (320, max(1, round(height * 320 / width))), interpolation=cv2.INTER_AREA)
+        ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if not ok:
+            raise ValueError("JPEG encoding failed")
+    except Exception as exc:
+        # Fail closed: never return an un-redacted frame.
+        raise HTTPException(503, "Thumbnail is unavailable") from exc
+    return Response(encoded.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})

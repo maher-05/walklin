@@ -10,6 +10,21 @@ Walklin is a university accessibility prototype. A paired phone and dashboard st
 | Mario | React Native mobile, React/Vite dashboard, accessibility, client speech |
 | Zeinab | Multimedia processing, PostgreSQL/pgvector, JPEG storage, retrieval, novelty, retention |
 
+## Project deliverables
+
+| Deliverable | Where |
+| --- | --- |
+| Presentation (design, stack, what we built, what we learned) | Claude artifact deck, see [docs/final-submission.md](docs/final-submission.md) |
+| Test results: speed, search quality, answer accuracy, feedback | [docs/test-results.md](docs/test-results.md), raw data in [benchmarks/](benchmarks/README.md) |
+| User feedback protocol and results | [docs/user-feedback.md](docs/user-feedback.md) |
+| Live demo script | [docs/demo-guide.md](docs/demo-guide.md) |
+| Team responsibilities | [docs/team-responsibilities.md](docs/team-responsibilities.md) |
+
+### Bonus features
+
+- **Proactive warnings.** While streaming, the phone checks the newest frame every 2 seconds and speaks a short hedged warning when a large obstacle (person, chair, door-like object, bicycle…) is in the walking path, for example "Caution: possibly a chair ahead of you. I can't confirm the way is clear." It never says "safe". Endpoint: `GET /sessions/{id}/alerts`. Users can turn it off in Settings.
+- **Stored-frames timeline.** The dashboard lists the session's stored frames with time, OCR text and object labels, and face-redacted thumbnails: `GET /multimedia/sessions/{id}/timeline` and `/frames/{frame_id}/thumbnail`.
+
 ## Features and architecture
 
 - Authenticated pairing, dashboard linking, sessions, WebRTC signaling, and sampled frames.
@@ -198,6 +213,8 @@ Stop safely when finished:
 ```
 
 ## Tests
+
+Latest results: backend 424 passed (1 opt-in skipped), Node suites 194 passed, web lint and build clean. Benchmarks: [docs/test-results.md](docs/test-results.md).
 
 ```powershell
 cd backend; .\.venv312\Scripts\python.exe -m pytest -q; cd ..

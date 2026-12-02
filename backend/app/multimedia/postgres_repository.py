@@ -75,6 +75,7 @@ class PostgresMultimediaFunctions:
     save_object: SaveObjectFunction | None = None
     save_embedding: SaveEmbeddingFunction | None = None
     search_multimedia_frames: SearchFunction | None = None
+    list_session_frames: Callable[..., list[dict[str, object]]] | None = None
 
 
 def _multimedia_root() -> Path:
@@ -133,6 +134,7 @@ def load_postgres_functions() -> PostgresMultimediaFunctions:
         image_storage = importlib.import_module("storage.image_storage")
         database_operations = importlib.import_module("database.database_operations")
         retrieval = importlib.import_module("database.multimedia_retrieval")
+        timeline = importlib.import_module("database.frame_timeline")
     except (ImportError, ModuleNotFoundError) as exc:
         raise RepositoryError(
             "Real multimedia mode requires multimedia/requirements.txt dependencies."
@@ -146,6 +148,7 @@ def load_postgres_functions() -> PostgresMultimediaFunctions:
         save_object=database_operations.save_object,
         save_embedding=database_operations.save_embedding,
         search_multimedia_frames=retrieval.search_multimedia_frames,
+        list_session_frames=timeline.list_session_frames,
     )
 
 
@@ -271,6 +274,16 @@ class PostgresMultimediaRepository:
             return str(function(frame_id, embedding))
         except Exception as exc:
             raise RepositoryError("Embedding persistence failed.") from exc
+
+    def list_session_frames(self, session_id: str, limit: int = 30) -> list[dict[str, object]]:
+        function = self._functions.list_session_frames
+        if function is None:
+            raise RepositoryError("Frame timeline is unavailable.")
+        try:
+            rows = function(session_id, limit)
+        except Exception as exc:
+            raise RepositoryError("Frame timeline failed.") from exc
+        return [{**row, "frame_id": str(row["frame_id"])} for row in rows]
 
     def search_multimedia_frames(
         self,

@@ -393,6 +393,7 @@ test('launch and reconnection auto-enroll once per reachable state without touch
     '../hooks/useQuestions': { useQuestions() {} },
     '../hooks/useDashboardRequests': { useDashboardRequests: () => ({ requests: [], finishVoiceDecision() {} }) },
     '../hooks/useDashboardVoice': { useDashboardVoice() {} },
+    '../hooks/useProactiveAlerts': { useProactiveAlerts: () => ({ lastAlert: null }) },
   }, [{ children: 'screens' }]);
   connection = { ...connection, ready: true, url: 'https://backend.test/api/v1' };
   health = { status: 'offline' }; provider.render();

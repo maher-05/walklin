@@ -52,6 +52,10 @@ export default function SettingsScreen() {
       </View>
       <Text style={styles.body}>{french ? "L'\u00e9coute Hey Walklin fonctionne uniquement pendant une session assistant active avec le mode mains libres activ\u00e9." : 'Hey Walklin listening runs only during an active assistant session with Hands-Free Mode enabled.'}</Text>
       <Button label={t.manageAccess} variant="secondary" onPress={() => router.push('/dashboards')} />
+      <View style={styles.row}><Text style={[styles.label, { flex: 1 }]}>{french ? 'Avertissements automatiques' : 'Proactive warnings'}</Text>
+        <Switch accessibilityLabel={french ? 'Avertissements automatiques' : 'Proactive warnings'} value={p.proactiveWarnings} disabled={!p.loaded} onValueChange={p.setProactiveWarnings} />
+      </View>
+      <Text style={styles.body}>{french ? 'Pendant une session, Walklin annonce les obstacles possibles d\u00e9tect\u00e9s devant vous. Ce n\u2019est pas une aide \u00e0 la s\u00e9curit\u00e9 : gardez votre canne ou votre chien guide.' : 'During a session, Walklin announces possible obstacles it detects in front of you. This is not a safety aid: keep using your cane or guide dog.'}</Text>
       <View style={styles.row}><Text style={[styles.label, { flex: 1 }]}>{cloudLabel}</Text>
         <Switch accessibilityLabel={cloudLabel} accessibilityHint={french ? 'Envoie les images et les questions \u00e0 Gemini.' : 'Allows camera images and questions to be sent to Gemini.'}
           value={p.cloudConsent} disabled={!p.loaded} onValueChange={p.setCloudConsent} />

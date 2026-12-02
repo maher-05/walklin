@@ -36,6 +36,7 @@ from app.api.multimedia import router as multimedia_router
 from app.api.ask import router as ask_router
 from app.api.memory import router as memory_router
 from app.api.conversation import router as conversation_router
+from app.api.alerts import router as alerts_router
 from app.core.auth import pairing_service
 from app.core.dashboard_links import dashboard_link_service
 from app.core.dashboard_access import dashboard_access_service
@@ -202,6 +203,7 @@ api_router.include_router(multimedia_router)
 api_router.include_router(ask_router)
 api_router.include_router(memory_router)
 api_router.include_router(conversation_router)
+api_router.include_router(alerts_router)
 
 app.include_router(api_router)
 

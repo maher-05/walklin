@@ -19,7 +19,7 @@ from app.api.ocr import _flight_gate as ocr_flight_gate
 from app.api.sessions import SessionStatus, lookup_session
 from app.core.auth import PairedClient, get_current_client
 from app.core.dashboard_links import dashboard_link_service
-from app.perception.grounded import FRENCH_LABELS, summary
+from app.perception.grounded import FRENCH_LABELS, matches_label, summary
 from app.streaming.manager import stream_manager
 from app.conversation.manager import conversation_manager
 from app.conversation.models import ConversationExchange
@@ -51,6 +51,8 @@ _TEXT_TASK = re.compile(
     r"\b(?:text|read|reading|written|letter|letters|"
     r"texte|lire|lis|lisez|ecrit|ecriture|panneau|"
     r"sign says|says on|written on|"
+    # "What does the sign say?", "What does this say?", "What did it say?"
+    r"(?:does|do|did) (?:(?:the|that|this|these|those|it) )?(?:\w+ )?say|"
     r"words? (?:on|in|from|under|above|printed|displayed|written)|"
     r"words? (?:are|is) (?:written|printed|on|in|shown)|"
     r"(?:printed|visible|displayed) words?|"
@@ -115,7 +117,7 @@ def _asked_label(question: str, language: str) -> str | None:
         "chair", "table", "phone", "keyboard", "mouse", "monitor",
     }
     for label in labels:
-        if label in text or FRENCH_LABELS.get(label, "") in text:
+        if label in text or FRENCH_LABELS.get(label, "") in text or (label == "person" and "people" in text):
             return label
     return None
 
@@ -177,7 +179,7 @@ async def _answer_question(
                     answer = ("Je ne peux compter ou vérifier que les objets détectés pris en charge." if language == "fr" else "I can only count or check supported detected objects.")
                     uncertainty = "unsupported_object"
                 else:
-                    matching = [item for item in detections if item.get("label") == label]
+                    matching = [item for item in detections if matches_label(label, item.get("label"))]
                     count = sum(1 for item in matching if float(item.get("confidence", 0)) >= 0.5)
                     display = FRENCH_LABELS.get(label, label) if language == "fr" else label
                     if intent == "presence":

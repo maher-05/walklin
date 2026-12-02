@@ -5,6 +5,7 @@ import { useQuestions } from '../hooks/useQuestions';
 import { useBackendHealth } from '../hooks/useBackendHealth';
 import { useDashboardRequests } from '../hooks/useDashboardRequests';
 import { useDashboardVoice } from '../hooks/useDashboardVoice';
+import { useProactiveAlerts } from '../hooks/useProactiveAlerts';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { backendConnection } from '../services/apiConfig';
@@ -31,11 +32,14 @@ function useAppState() {
     preferences.language === 'French', preferences.loaded && preferences.voiceFeedbackEnabled,
     preferences.loaded && preferences.wakeEnabled, assistant.audio,
     dashboardRequests.finishVoiceDecision, assistant.invalidateAuthentication);
+  const proactiveAlerts = useProactiveAlerts(assistant.activeSession, connection.switching ? undefined : pairedDevice?.access_token,
+    preferences.language, preferences.loaded && preferences.proactiveWarnings && preferences.voiceFeedbackEnabled,
+    assistant.audio.hasActiveAudio);
   const saveBackend = (value: string) => backendConnection.save(value, AsyncStorage, assistant.canSwitchBackend, () => {
     clearSpeechReplay();
     assistant.resetBackendState();
   });
-  return { preferences, assistant, questions, dashboardRequests, dashboardVoice, health, connection, saveBackend };
+  return { preferences, assistant, questions, dashboardRequests, dashboardVoice, proactiveAlerts, health, connection, saveBackend };
 }
 type AppState = ReturnType<typeof useAppState>;
 const Context = createContext<AppState | null>(null);

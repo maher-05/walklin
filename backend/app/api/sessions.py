@@ -23,6 +23,7 @@ from app.multimedia.runtime import multimedia_runtime
 from app.streaming.manager import stream_manager
 from app.memory.store import MemoryStoreUnavailable, memory_store
 from app.conversation.manager import conversation_manager
+from app.perception.proactive import proactive_alerts
 
 
 router = APIRouter(
@@ -196,5 +197,6 @@ async def end_session(
     await stream_manager.close(session_id)
     await multimedia_runtime.session_ended(session_id)
     conversation_manager.session_ended(session_id)
+    proactive_alerts.forget(session_id)
 
     return session

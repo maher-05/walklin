@@ -1118,3 +1118,11 @@ p, strong, h3, li { overflow-wrap: anywhere; }
  .main-content { padding: 24px 14px; }
  .content-card { padding: 22px; }
 }
+
+/* Stored-frame timeline (dashboard) */
+.timeline-card { display: flex; flex-direction: column; gap: 14px; }
+.frame-timeline { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; max-height: 60vh; overflow-y: auto; }
+.frame-item { display: flex; gap: 12px; align-items: flex-start; padding: 10px; border: 1px solid var(--border, #d8dde6); border-radius: 12px; }
+.frame-item img, .frame-placeholder { width: 120px; height: 90px; object-fit: cover; border-radius: 8px; background: #e7eaf0; flex: none; }
+.frame-meta { min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: .9rem; }
+.frame-meta p { margin: 0; overflow-wrap: anywhere; }

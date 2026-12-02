@@ -9,7 +9,21 @@ FRENCH_LABELS = {
     "bottle": "bouteille", "chair": "chaise", "table": "table",
     "phone": "téléphone", "keyboard": "clavier", "mouse": "souris",
     "monitor": "écran",
+    # Raw YOLO/COCO class names, so French summaries stay French.
+    "cell phone": "téléphone", "tv": "écran", "dining table": "table",
 }
+
+# Words a user says -> COCO class names the detector actually emits.
+# Without this, "Is there a phone?" could never match YOLO's "cell phone".
+DETECTOR_ALIASES = {
+    "phone": {"phone", "cell phone"},
+    "monitor": {"monitor", "tv"},
+    "table": {"table", "dining table"},
+}
+
+
+def matches_label(asked: str, detected: object) -> bool:
+    return str(detected) in DETECTOR_ALIASES.get(asked, {asked})
 
 
 def summary(detections: list[dict], language: str) -> tuple[str, str]:

@@ -5,6 +5,7 @@ import { linkedPhones, activeSessions } from '../services/dashboardLinks';
 import { eligibleSessions, chooseSession, type ActiveSession, type PhoneLink } from '../services/linkContract';
 import { poll } from '../services/polling';
 import { askDashboard, getConversation, type ConversationEvent } from '../services/conversation';
+import FrameTimeline from '../components/FrameTimeline';
 export type Overview = { token: string; phones: PhoneLink[]; sessions: number; streams: number; online: boolean };
 type ViewerError = { kind: 'interrupted' | 'fullscreen' | 'statistics' } | { kind: 'api'; cause: unknown };
 type Props = { onOpenLinking: () => void; language: 'en' | 'fr'; dashboardToken: string; onTokenChange: (token: string) => void; onOverview?: (overview: Overview) => void };
@@ -263,6 +264,7 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
       {Boolean(conversationError && target) && <button type="button" className="secondary-button" onClick={() => conversationRefreshRef.current?.()}>{french ? 'Réessayer la conversation' : 'Retry conversation'}</button>}
     </section>
     </div>
+    {target && <FrameTimeline key={target} token={token} sessionId={target} language={language} />}
     <details className="content-card diagnostics"><summary>{french ? 'Diagnostics avancés' : 'Advanced Diagnostics'}</summary>
       <p>WebRTC: {target ? state : 'offline'}</p><p>{french ? 'Session sélectionnée' : 'Selected session'}: {target || '—'}</p>
       <button className="secondary-button" disabled={!target} onClick={() => {

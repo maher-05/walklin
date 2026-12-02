@@ -102,6 +102,22 @@ class MockMultimediaRepository:
                 raise FrameNotFoundError(f"Mock frame {frame_id} was not found.")
             return RetrievedFrame(frame.stored, frame.image_bgr)
 
+    def list_session_frames(self, session_id: str, limit: int = 30) -> list[dict[str, object]]:
+        """Newest-first timeline rows, same shape as the PostgreSQL adapter."""
+        with self._lock:
+            frames = [self._by_id[f] for f in self._session_ids.get(session_id, set()) if f in self._by_id]
+            frames.sort(key=lambda item: item.stored.captured_at, reverse=True)
+            return [{
+                "frame_id": item.stored.frame_id,
+                "session_id": item.stored.session_id,
+                "captured_at": item.stored.captured_at,
+                "width": item.stored.width,
+                "height": item.stored.height,
+                "ocr_texts": [self._ocr_by_frame[item.stored.frame_id]] if item.stored.frame_id in self._ocr_by_frame else [],
+                "object_labels": sorted({str(o["label"]) for o in self._objects_by_frame.get(item.stored.frame_id, [])
+                                         if float(o["confidence"]) >= 0.5}),
+            } for item in frames[:limit]]
+
     def frame_ids_for_session(self, session_id: str) -> set[str]:
         with self._lock:
             return set(self._session_ids.get(session_id, set()))

@@ -16,7 +16,7 @@ from app.ai_engine.client import AIEngineBusy, AIEngineFailure, AIEngineTimeout,
 from app.api.objects import _flight_gate as detection_flight_gate
 from app.api.ocr import _flight_gate as ocr_flight_gate
 from app.api.questions import _asked_label, _intent
-from app.perception.grounded import FRENCH_LABELS, summary
+from app.perception.grounded import FRENCH_LABELS, matches_label, summary
 from app.perception.orchestrator import run_gemini_first
 from app.ai_engine.visual_client import ask_local_vision
 from app.api.sessions import SessionStatus, lookup_session
@@ -109,7 +109,7 @@ async def _local_fallback(image: np.ndarray, question: str, language: str) -> di
             answer = ("Je ne peux vérifier que les objets pris en charge." if language == "fr" else "I can only verify supported detected objects.")
             uncertainty = "unsupported_object"
         else:
-            matching = [item for item in detections if item.get("label") == label]
+            matching = [item for item in detections if matches_label(label, item.get("label"))]
             count = sum(1 for item in matching if float(item.get("confidence", 0)) >= 0.5)
             display = FRENCH_LABELS.get(label, label) if language == "fr" else label
             if intent == "presence":

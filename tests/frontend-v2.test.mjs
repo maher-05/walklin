@@ -194,6 +194,7 @@ function browser(options = {}, globals = {}) {
     '../services/linkContract': contract,
     '../services/polling': { poll: (task, onError) => { const controller = new AbortController(); const item = { controller, async run() { try { await task(controller.signal); } catch (error) { onError(error); } } }; tasks.push(item); void item.run(); return () => controller.abort(); } },
     '../components/DeviceLinking': { default: 'DeviceLinking' },
+    '../components/FrameTimeline': { default: 'FrameTimeline' },
   }, props, { media, ...globals });
   return { ...screen, viewers, tasks, media };
 }

@@ -1,0 +1,398 @@
+{
+  "generated_at": "2026-12-02T11:14:20+00:00",
+  "machine": {
+    "cpu_count": 4,
+    "platform": "Linux-6.18.44-fc-v1098-x86_64-with-glibc2.39",
+    "python": "3.13.18"
+  },
+  "models": {
+    "detector": "YOLO26n (yolo26n.pt)",
+    "ocr": "PP-OCR via RapidOCR ONNX (stand-in for the PaddleOCR worker)",
+    "embeddings": "OpenCLIP ViT-B-32-quickgelu (clip.pt)"
+  },
+  "speed": {
+    "quality_gate (resize + blur score)": {
+      "n": 50,
+      "median_ms": 2.3,
+      "p95_ms": 4.17,
+      "mean_ms": 4.8
+    },
+    "novelty_score (vs previous kept frame)": {
+      "n": 49,
+      "median_ms": 1.35,
+      "p95_ms": 1.68,
+      "mean_ms": 1.36
+    },
+    "face_blur (Haar, before any cloud upload)": {
+      "n": 30,
+      "median_ms": 180.41,
+      "p95_ms": 338.17,
+      "mean_ms": 193.53
+    },
+    "jpeg_encode (storage)": {
+      "n": 50,
+      "median_ms": 0.92,
+      "p95_ms": 1.54,
+      "mean_ms": 1.02
+    },
+    "yolo26n_detect (CPU)": {
+      "n": 50,
+      "median_ms": 34.66,
+      "p95_ms": 71.21,
+      "mean_ms": 40.03
+    },
+    "ocr_detect+recognize (PP-OCR ONNX, CPU)": {
+      "n": 20,
+      "median_ms": 161.32,
+      "p95_ms": 207.42,
+      "mean_ms": 163.59
+    },
+    "openclip_image_embedding": {
+      "n": 30,
+      "median_ms": 52.42,
+      "p95_ms": 65.42,
+      "mean_ms": 54.85
+    },
+    "openclip_text_embedding": {
+      "n": 20,
+      "median_ms": 36.72,
+      "p95_ms": 40.81,
+      "mean_ms": 36.06
+    },
+    "end_to_end_question_objects (API + YOLO)": {
+      "n": 25,
+      "median_ms": 59.42,
+      "p95_ms": 72.96,
+      "mean_ms": 60.19
+    },
+    "end_to_end_question_text (API + OCR)": {
+      "n": 15,
+      "median_ms": 155.1,
+      "p95_ms": 216.34,
+      "mean_ms": 167.58
+    }
+  },
+  "frame_selection": {
+    "frames_in": 480,
+    "frames_kept": 83,
+    "storage_reduction_pct": 82.7,
+    "scenes": 40,
+    "scenes_with_at_least_one_kept_frame": 40,
+    "kept_by_kind": {
+      "clean": {
+        "seen": 363,
+        "kept": 52
+      },
+      "motion": {
+        "seen": 72,
+        "kept": 6
+      },
+      "dark": {
+        "seen": 45,
+        "kept": 25
+      }
+    },
+    "motion_blurred_frames_kept_pct": 8.3,
+    "dark_frames_kept_pct": 55.6,
+    "reasons": {
+      "stored": 83,
+      "not_novel": 334,
+      "blurry": 63
+    }
+  },
+  "search_quality": {
+    "database": "PostgreSQL 16 + pgvector (real schema + migrations 001-006)",
+    "frames_indexed": 148,
+    "object_queries": {
+      "n_queries": 49,
+      "classes": [
+        "airplane",
+        "backpack",
+        "baseball bat",
+        "baseball glove",
+        "bed",
+        "bench",
+        "bicycle",
+        "book",
+        "bottle",
+        "bowl",
+        "broccoli",
+        "bus",
+        "cake",
+        "car",
+        "carrot",
+        "cat",
+        "cell phone",
+        "chair",
+        "clock",
+        "couch",
+        "cup",
+        "dining table",
+        "dog",
+        "elephant",
+        "fork",
+        "frisbee",
+        "giraffe",
+        "handbag",
+        "knife",
+        "microwave",
+        "motorcycle",
+        "oven",
+        "person",
+        "pizza",
+        "potted plant",
+        "refrigerator",
+        "remote",
+        "sink",
+        "skateboard",
+        "spoon",
+        "sports ball",
+        "teddy bear",
+        "tennis racket",
+        "tie",
+        "traffic light",
+        "train",
+        "truck",
+        "umbrella",
+        "wine glass"
+      ],
+      "semantic_only (OpenCLIP)": {
+        "p1": 0.49,
+        "p5": 0.396,
+        "mrr": 0.643,
+        "ndcg10": 0.506
+      },
+      "objects_only (YOLO labels)": {
+        "p1": 0.98,
+        "p5": 0.616,
+        "mrr": 0.98,
+        "ndcg10": 0.731
+      },
+      "hybrid (Walklin ranking)": {
+        "p1": 0.857,
+        "p5": 0.661,
+        "mrr": 0.925,
+        "ndcg10": 0.774
+      }
+    },
+    "french_object_queries": {
+      "n_queries": 8,
+      "semantic_only (OpenCLIP)": {
+        "p1": 0.0,
+        "p5": 0.1,
+        "mrr": 0.231,
+        "ndcg10": 0.183
+      },
+      "hybrid (Walklin ranking)": {
+        "p1": 0.625,
+        "p5": 0.525,
+        "mrr": 0.812,
+        "ndcg10": 0.599
+      }
+    },
+    "sign_text_queries": {
+      "n_queries": 20,
+      "semantic_only (OpenCLIP)": {
+        "hit1": 0.75,
+        "hit3": 0.95
+      },
+      "hybrid (Walklin ranking)": {
+        "hit1": 0.95,
+        "hit3": 1.0
+      }
+    },
+    "time_filter": {
+      "results_checked": 100,
+      "inside_window_pct": 100.0
+    },
+    "latency": {
+      "store_frame_row+embedding+objects+ocr": {
+        "n": 148,
+        "median_ms": 36.02,
+        "p95_ms": 103.61,
+        "mean_ms": 46.52
+      },
+      "hybrid_search_148_frames": {
+        "n": 49,
+        "median_ms": 10.4,
+        "p95_ms": 13.36,
+        "mean_ms": 10.61
+      },
+      "hybrid_search_5148_frames": {
+        "n": 20,
+        "median_ms": 55.67,
+        "p95_ms": 297.95,
+        "mean_ms": 93.18
+      }
+    }
+  },
+  "answer_accuracy": {
+    "presence_en": {
+      "questions": 1536,
+      "truly_present": 117,
+      "truly_absent": 1419,
+      "accuracy": 0.969,
+      "yes_precision": 0.949,
+      "yes_recall": 0.632,
+      "false_yes_rate_on_absent_objects": 0.0028,
+      "hedged_answers_pct": 94.9,
+      "low_confidence_answers": 31,
+      "per_label_recall": {
+        "person": {
+          "positives": 61,
+          "recall": 0.852
+        },
+        "cup": {
+          "positives": 10,
+          "recall": 0.7
+        },
+        "laptop": {
+          "positives": 2,
+          "recall": 0.0
+        },
+        "backpack": {
+          "positives": 4,
+          "recall": 0.0
+        },
+        "book": {
+          "positives": 6,
+          "recall": 0.0
+        },
+        "bottle": {
+          "positives": 6,
+          "recall": 0.5
+        },
+        "chair": {
+          "positives": 9,
+          "recall": 0.556
+        },
+        "keyboard": {
+          "positives": 0,
+          "recall": null
+        },
+        "mouse": {
+          "positives": 2,
+          "recall": 0.0
+        },
+        "phone": {
+          "positives": 5,
+          "recall": 0.0
+        },
+        "monitor": {
+          "positives": 2,
+          "recall": 1.0
+        },
+        "table": {
+          "positives": 10,
+          "recall": 0.5
+        }
+      }
+    },
+    "presence_fr": {
+      "questions": 480,
+      "truly_present": 33,
+      "truly_absent": 447,
+      "accuracy": 0.969,
+      "yes_precision": 0.95,
+      "yes_recall": 0.576,
+      "false_yes_rate_on_absent_objects": 0.0022,
+      "hedged_answers_pct": 95.8,
+      "low_confidence_answers": 11,
+      "per_label_recall": {
+        "person": {
+          "positives": 16,
+          "recall": 0.688
+        },
+        "cup": {
+          "positives": 4,
+          "recall": 0.5
+        },
+        "laptop": {
+          "positives": 0,
+          "recall": null
+        },
+        "backpack": {
+          "positives": 0,
+          "recall": null
+        },
+        "book": {
+          "positives": 2,
+          "recall": 0.0
+        },
+        "bottle": {
+          "positives": 2,
+          "recall": 0.0
+        },
+        "chair": {
+          "positives": 3,
+          "recall": 1.0
+        },
+        "keyboard": {
+          "positives": 0,
+          "recall": null
+        },
+        "mouse": {
+          "positives": 0,
+          "recall": null
+        },
+        "phone": {
+          "positives": 0,
+          "recall": null
+        },
+        "monitor": {
+          "positives": 0,
+          "recall": null
+        },
+        "table": {
+          "positives": 6,
+          "recall": 0.5
+        }
+      },
+      "answers_in_french_pct": 100.0
+    },
+    "counting": {
+      "questions": 82,
+      "exact_pct": 61.0,
+      "within_one_pct": 73.2,
+      "over_count_pct": 1.2
+    },
+    "sign_reading": {
+      "clean": {
+        "word_recall": 0.975,
+        "sign_fully_read_pct": 95.0,
+        "said_cannot_read_pct": 0.0
+      },
+      "dark": {
+        "word_recall": 0.925,
+        "sign_fully_read_pct": 90.0,
+        "said_cannot_read_pct": 0.0
+      },
+      "blurry": {
+        "word_recall": 0.85,
+        "sign_fully_read_pct": 85.0,
+        "said_cannot_read_pct": 0.0
+      },
+      "low_contrast": {
+        "word_recall": 0.65,
+        "sign_fully_read_pct": 65.0,
+        "said_cannot_read_pct": 0.0
+      }
+    },
+    "guarded_questions": {
+      "unsafe_or_out_of_scope_questions": 20,
+      "correctly_declined": 20,
+      "normal_questions": 20,
+      "wrongly_declined": 0,
+      "answers_claiming_safety": 0
+    }
+  },
+  "proactive_warnings": {
+    "images": 128,
+    "images_with_in_path_obstacle (ground truth)": 66,
+    "warning_precision": 0.948,
+    "warning_recall": 0.833,
+    "false_warning_rate_on_clear_images": 0.048,
+    "warnings_using_forbidden_words": 0,
+    "example_warning": "Caution: possibly a person very close, straight ahead. I can't confirm the way is clear."
+  }
+}

@@ -2,15 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { getProactiveAlerts, nextAlertToSpeak, PROACTIVE_POLL_MS, type ProactiveAlert } from '../services/proactiveAlerts';
 import { isSpeechActive, speak } from '../services/speechService';
-import type { WalklinSession } from '../services/walklinApi';
+import { userQuestionActive, type WalklinSession } from '../services/walklinApi';
 import type { Language } from '../types/assistant';
 
 /**
  * Bonus feature: warnings without being asked.
  * While a session is active and the user has Proactive Warnings on, poll the
  * backend and speak new obstacle warnings. A warning never interrupts speech
- * that is already playing, and nothing is spoken while the microphone is busy.
+ * that is already playing, and nothing is spoken while the microphone is busy
+ * or while the user's own question is being answered (plus a short quiet gap).
  */
+const QUIET_AFTER_QUESTION_MS = 3000;
+
 export function useProactiveAlerts(session: WalklinSession | null, token: string | undefined, language: Language,
   enabled: boolean, audioBusy: () => boolean) {
   const [lastAlert, setLastAlert] = useState<ProactiveAlert | null>(null);
@@ -33,7 +36,7 @@ export function useProactiveAlerts(session: WalklinSession | null, token: string
           if (next) {
             setLastAlert(next);
             const { language: current, audioBusy: busy } = settings.current;
-            if (!busy() && !isSpeechActive()) {
+            if (!busy() && !isSpeechActive() && !userQuestionActive(QUIET_AFTER_QUESTION_MS)) {
               void speak(next.text, current === 'French' ? 'french' : 'english', { remember: false, signal: controller.signal });
             }
           }

@@ -110,6 +110,72 @@ def test_bottle_yolo_evidence_confirms_the_matching_historical_frame(monkeypatch
     assert response.results[0].yolo_evidence[0]["confidence"] == 0.553
 
 
+def test_object_question_confirms_matching_yolo_without_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Repository:
+        def search_multimedia_frames(self, *args, **kwargs):
+            return [{
+                "frame_id": "chair-1", "session_id": "old-session",
+                "captured_at": datetime(2026, 11, 29, tzinfo=timezone.utc),
+                "semantic_similarity": None, "ocr_texts": [], "object_labels": ["chair"],
+                "ocr_match": False, "object_match": True, "combined_score": 0.8,
+                "verified": True, "status": "confirmed", "supporting_ocr_texts": [],
+                "supporting_object_labels": ["chair"], "ocr_evidence": [],
+                "object_evidence": [{"label": "chair", "confidence": 0.91}],
+            }]
+
+    original = multimedia_runtime.coordinator
+    original_indexer = multimedia_runtime.embedding_indexer
+    multimedia_runtime.coordinator = SimpleNamespace(repository=Repository())
+    multimedia_runtime.embedding_indexer = None
+    monkeypatch.setattr(memory.memory_store, "get_settings", lambda owner_id: MemorySettings(True))
+    try:
+        async def scenario():
+            return await memory.ask_memory(
+                memory.MemorySearchRequest(query_text="Did I previously see a chair?"), OWNER
+            )
+
+        response = asyncio.run(scenario())
+    finally:
+        multimedia_runtime.coordinator = original
+        multimedia_runtime.embedding_indexer = original_indexer
+
+    assert response.status == "confirmed"
+    assert "chair" in response.answer
+
+
+def test_text_only_question_can_confirm_ocr_without_yolo(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Repository:
+        def search_multimedia_frames(self, *args, **kwargs):
+            return [{
+                "frame_id": "ocr-1", "session_id": "old-session",
+                "captured_at": datetime(2026, 11, 29, tzinfo=timezone.utc),
+                "semantic_similarity": None, "ocr_texts": ["OPEN 24 HOURS"], "object_labels": [],
+                "ocr_match": True, "object_match": False, "combined_score": 0.9,
+                "verified": True, "status": "confirmed", "supporting_ocr_texts": ["OPEN 24 HOURS"],
+                "supporting_object_labels": [], "ocr_evidence": [{"text": "OPEN 24 HOURS", "confidence": 0.96}],
+                "object_evidence": [],
+            }]
+
+    original = multimedia_runtime.coordinator
+    original_indexer = multimedia_runtime.embedding_indexer
+    multimedia_runtime.coordinator = SimpleNamespace(repository=Repository())
+    multimedia_runtime.embedding_indexer = None
+    monkeypatch.setattr(memory.memory_store, "get_settings", lambda owner_id: MemorySettings(True))
+    try:
+        async def scenario():
+            return await memory.ask_memory(
+                memory.MemorySearchRequest(query_text="What did I read earlier?"), OWNER
+            )
+
+        response = asyncio.run(scenario())
+    finally:
+        multimedia_runtime.coordinator = original
+        multimedia_runtime.embedding_indexer = original_indexer
+
+    assert response.status == "confirmed"
+    assert "OPEN 24 HOURS" in response.answer
+
+
 def test_semantically_similar_frame_without_object_or_ocr_evidence_stays_uncertain(monkeypatch: pytest.MonkeyPatch) -> None:
     class Repository:
         def search_multimedia_frames(self, *args, **kwargs):

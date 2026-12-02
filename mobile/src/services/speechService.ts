@@ -1,4 +1,5 @@
 import * as Speech from 'expo-speech';
+import type { Voice } from 'expo-speech';
 import { releaseWakeAudio } from './wakeAudioGuard';
 
 export type SpeechLanguage = 'english' | 'french';
@@ -6,6 +7,7 @@ export type SpeechSpeed = 'slow' | 'normal' | 'fast';
 export type SpeechStatus = 'idle' | 'speaking' | 'unavailable' | 'error';
 export const SPEECH_RATES: Record<SpeechSpeed, number> = { slow: 0.7, normal: 0.9, fast: 1.2 };
 let speed: SpeechSpeed = 'normal';
+const selectedVoices: Record<SpeechLanguage, string | null> = { english: null, french: null };
 let generation = 0;
 let speechActive = false;
 let completePlayback: ((played: boolean) => void) | undefined;
@@ -20,6 +22,20 @@ export function subscribeSpeech(listener: (status: SpeechStatus) => void): () =>
   return () => { listeners.delete(listener); };
 }
 export function setSpeechSpeed(value: SpeechSpeed): void { speed = value; }
+export type SpeechVoice = Voice;
+export async function getAvailableSpeechVoices(): Promise<SpeechVoice[]> {
+  try {
+    return await Speech.getAvailableVoicesAsync();
+  } catch {
+    return [];
+  }
+}
+export function setSpeechVoice(language: SpeechLanguage, identifier: string | null): void {
+  selectedVoices[language] = identifier;
+}
+export function getSpeechVoice(language: SpeechLanguage): string | null {
+  return selectedVoices[language];
+}
 /** Frontend text only; no answer or API schema. Stay below the native input limit. */
 export function speechChunks(message: string, limit: number): string[] {
   if (!Number.isInteger(limit) || limit < 2) throw new Error('Invalid speech text limit.');
@@ -72,9 +88,11 @@ export async function speak(message: string, language: SpeechLanguage = 'english
     await Speech.stop();
     if (attempt !== generation) return;
     const code = language === 'french' ? 'fr' : 'en';
-    const voices = await Speech.getAvailableVoicesAsync();
+    const voices = await getAvailableSpeechVoices();
     if (attempt !== generation) return;
-    const voice = voices.find(item => item.language.toLowerCase().startsWith(code));
+    const languageVoices = voices.filter(item => item.language.toLowerCase().startsWith(code));
+    const preferred = selectedVoices[language];
+    const voice = (preferred ? languageVoices.find(item => item.identifier === preferred) : undefined) ?? languageVoices[0];
     if (!voice) { finish('unavailable'); return; }
     if (remember) lastSpeech = { message, language };
     const nativeLimit = Speech.maxSpeechInputLength;

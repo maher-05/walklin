@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 from datetime import datetime, timezone
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -16,6 +18,7 @@ from app.memory.store import MemoryOwner, MemoryStoreUnavailable, memory_store
 from app.multimedia.runtime import multimedia_runtime
 
 router = APIRouter(prefix="/memory", tags=["Historical memory"])
+logger = logging.getLogger("walklin.memory")
 
 
 def _memory_error(status_code: int, code: str, message: str) -> HTTPException:
@@ -146,6 +149,7 @@ def _validate_utc(value: datetime | None) -> datetime | None:
 
 
 async def _search(owner: MemoryOwner, body: MemorySearchRequest) -> MemorySearchResponse:
+    diagnostic_id = str(uuid4())
     try:
         settings = await asyncio.to_thread(memory_store.get_settings, owner.owner_id)
     except MemoryStoreUnavailable as exc:
@@ -220,7 +224,8 @@ async def _search(owner: MemoryOwner, body: MemorySearchRequest) -> MemorySearch
             yolo_evidence=[item for item in row.get("object_evidence", []) if isinstance(item, dict)],
             explanation=str(row.get("explanation", "")),
         )
-        if text_request and not result.associated_ocr_texts:
+        object_specific_text = bool(result.object_match or result.supporting_object_labels or result.yolo_evidence)
+        if text_request and object_specific_text and not result.associated_ocr_texts:
             result.status = "uncertain"
             result.verified = False
         results.append(result)
@@ -233,6 +238,17 @@ async def _search(owner: MemoryOwner, body: MemorySearchRequest) -> MemorySearch
     else:
         status = "no_evidence"
         explanation = "I couldn't find reliable evidence in the saved frames."
+    logger.debug(
+        "historical search id=%s owner=%s candidates=%d ocr=%d objects=%d embeddings=%d text_request=%s status=%s",
+        diagnostic_id,
+        owner.owner_id,
+        len(results),
+        sum(bool(item.ocr_evidence) for item in results),
+        sum(bool(item.yolo_evidence) for item in results),
+        sum(item.semantic_similarity is not None for item in results),
+        text_request,
+        status,
+    )
     return MemorySearchResponse(results=results, status=status, explanation=explanation)
 
 
@@ -254,14 +270,21 @@ async def ask_memory(
     text_request = bool(re.search(r"\b(?:written|text|number|label|say|read|écrit|texte|numéro|lis)\b", query))
     if result.status == "confirmed":
         confirmed = next(item for item in result.results if item.status == "confirmed")
-        if text_request and not confirmed.associated_ocr_texts:
+        object_specific_text = bool(confirmed.object_match or confirmed.supporting_object_labels or confirmed.yolo_evidence)
+        if text_request and object_specific_text and not confirmed.associated_ocr_texts:
             answer = (
                 "I found an earlier scene containing the requested object, but I couldn't reliably read the writing."
                 if body.language == "en" else
                 "J’ai trouvé une scène précédente contenant l’objet demandé, mais je n’ai pas pu lire le texte de façon fiable."
             )
         else:
-            evidence = ", ".join(confirmed.associated_ocr_texts if text_request else confirmed.supporting_object_labels + confirmed.supporting_ocr_texts)
+            evidence = ", ".join(
+                confirmed.associated_ocr_texts
+                if text_request and confirmed.associated_ocr_texts
+                else confirmed.supporting_ocr_texts
+                if text_request
+                else confirmed.supporting_object_labels + confirmed.supporting_ocr_texts
+            )
             answer = f"I found evidence in frame {confirmed.frame_id}: {evidence or 'a matching saved scene'}."
     elif result.status == "uncertain":
         object_candidate = next(

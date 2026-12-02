@@ -11,7 +11,8 @@ _QUERY_STOPWORDS = {
     "where", "what", "which", "find", "locate", "show", "look", "for",
     "please", "have", "has", "had", "in", "on", "at", "of", "to",
     "from", "that", "this", "object", "objects", "thing", "things",
-    "read", "text", "tell", "me",
+    "read", "text", "tell", "me", "earlier", "previously", "before",
+    "yesterday", "ago", "last", "time", "seen", "scene",
     "qu", "est", "ce", "que", "j", "je", "ai", "vu", "avant", "où", "ou",
     "dans", "mon", "ma", "mes", "quel", "quelle", "quels", "quelles", "à",
     "vois", "voir", "décris", "decris",
@@ -23,7 +24,12 @@ _QUERY_ALIASES = {
     "livre": "book", "bouteille": "bottle", "chaise": "chair",
     "téléphone": "phone", "telephone": "phone", "clavier": "keyboard",
     "souris": "mouse", "écran": "monitor", "ecran": "monitor",
+    "garbage": "trash", "bin": "trash", "trashcan": "trash",
+    "wastebasket": "trash", "dustbin": "trash", "rubbish": "trash",
+    "poubelle": "trash", "corbeille": "trash",
 }
+
+_TEXT_QUERY = re.compile(r"\b(?:written|text|number|label|say|read|ecrit|ecriture|texte|numero|lis|lire|mots?)\b")
 
 
 def normalize_query_terms(query_text: str) -> set[str]:
@@ -184,18 +190,19 @@ def search_multimedia_frames(
 
             ocr_words = set()
             for text in frame["ocr_texts"]:
-                ocr_words.update(
-                    re.findall(r"\w+", text.lower())
-                )
+                ocr_words.update(normalize_query_terms(text))
 
             object_words = set()
             for label in frame["object_labels"]:
-                object_words.update(
-                    re.findall(r"\w+", label.lower())
-                )
+                object_words.update(normalize_query_terms(label))
 
-            ocr_match = bool(words & ocr_words)
-            object_match = bool(words & object_words)
+            text_query = bool(_TEXT_QUERY.search(query_text.casefold()))
+            # Generic historical object questions have no content term after
+            # boilerplate removal; any persisted detector evidence can answer
+            # that question. Specific object questions still require a label
+            # match. Text-only questions can use OCR evidence without YOLO.
+            ocr_match = bool(words & ocr_words) or (text_query and not words and bool(ocr_words))
+            object_match = bool(words & object_words) if words else (bool(object_words) and not text_query)
 
             def evidence_score(items, key: str, matched: bool) -> float:
                 if not matched:
@@ -235,6 +242,8 @@ def search_multimedia_frames(
             frame["object_match"] = object_match
             frame["verified"] = bool(ocr_score or object_score)
             frame["status"] = "confirmed" if frame["verified"] else "uncertain"
+            frame["supporting_ocr_texts"] = sorted(frame["ocr_texts"]) if ocr_match else []
+            frame["supporting_object_labels"] = sorted(frame["object_labels"]) if object_match else []
             frame["combined_score"] = combined_score
 
             results.append(frame)

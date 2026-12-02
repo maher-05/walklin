@@ -1,15 +1,17 @@
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
 import { Linking, Pressable, Switch, Text, View } from 'react-native';
 import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Heading, Notice, Screen, styles } from '../components/ui';
-import { speak } from '../services/speechService';
+import { getAvailableSpeechVoices, isSpeechActive, reserveSpeech, speak, type SpeechLanguage, type SpeechSpeed, type SpeechVoice } from '../services/speechService';
 import copy from '../constants/copy';
 import colors from '../constants/colors';
-import type { SpeechSpeed } from '../services/speechService';
 import SessionControl from '../components/SessionControl';
 import BackendConnectionSettings from '../components/BackendConnectionSettings';
 import MemoryFeatures from '../components/MemoryFeatures';
 import ConversationPermissions from '../components/ConversationPermissions';
+
+const SETTINGS_SPEECH_OWNER = Symbol('settings-voice-preview');
 
 export default function SettingsScreen() {
   const { preferences: p, assistant: a } = useWalklin();
@@ -17,6 +19,32 @@ export default function SettingsScreen() {
   const french = p.language === 'French';
   const cloudLabel = french ? 'Autoriser Gemini' : 'Allow Gemini';
   const wakeLabel = french ? 'Mode mains libres' : 'Hands-Free Mode';
+  const [voices, setVoices] = useState<SpeechVoice[]>([]);
+  const [voicesBusy, setVoicesBusy] = useState(false);
+  const [voicesError, setVoicesError] = useState(false);
+  const refreshVoices = useCallback(async () => {
+    setVoicesBusy(true); setVoicesError(false);
+    const found = await getAvailableSpeechVoices();
+    setVoices(found); setVoicesError(found.length === 0); setVoicesBusy(false);
+  }, []);
+  useFocusEffect(useCallback(() => { void refreshVoices(); }, [refreshVoices]));
+  const languageVoices = (language: SpeechLanguage) => voices.filter(voice => voice.language.toLowerCase().startsWith(language === 'french' ? 'fr' : 'en'));
+  const previewVoice = (language: SpeechLanguage) => {
+    if (!p.voiceFeedbackEnabled || a.audio.hasActiveAudio() || isSpeechActive()) return;
+    const release = reserveSpeech(SETTINGS_SPEECH_OWNER);
+    if (!release) return;
+    void speak(language === 'french' ? 'Bonjour ! Je suis Walklin, votre assistant visuel.' : 'Hello! I am Walklin, your visual assistant.', language, { owner: SETTINGS_SPEECH_OWNER, onComplete: () => release() });
+  };
+  const voiceSelector = (language: SpeechLanguage, selected: string | null, setSelected: (value: string | null) => void) => {
+    const available = languageVoices(language);
+    return <View style={{ gap: 8 }}>
+      <Text style={styles.label}>{language === 'french' ? 'Voix française' : 'English voice'}</Text>
+      <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected === null }} onPress={() => setSelected(null)} style={[styles.button, styles.secondary, selected === null && { borderColor: colors.primary }]}><Text style={styles.label}>{t.voiceAuto}</Text></Pressable>
+      {available.map(voice => <Pressable key={voice.identifier} accessibilityRole="radio" accessibilityState={{ checked: selected === voice.identifier }} onPress={() => setSelected(voice.identifier)} style={[styles.button, styles.secondary, selected === voice.identifier && { borderColor: colors.primary }]}><Text style={styles.label}>{voice.name}</Text><Text style={styles.body}>{voice.language}{voice.quality ? ` · ${voice.quality}` : ''}</Text></Pressable>)}
+      {available.length === 0 && !voicesBusy && <Text style={styles.body}>{t.voiceNone}</Text>}
+      <Button label={t.voicePreview} variant="secondary" disabled={!p.voiceFeedbackEnabled || a.audio.hasActiveAudio() || isSpeechActive()} onPress={() => previewVoice(language)} />
+    </View>;
+  };
   return <Screen>
     <Heading eyebrow={t.preferences} title={t.settings} description={t.settingsIntro} />
     <SessionControl />
@@ -39,7 +67,12 @@ export default function SettingsScreen() {
     </Card>
     <Card><View style={styles.row}><Text style={[styles.sectionTitle, { flex: 1 }]}>{t.voice}</Text><Switch accessibilityLabel={t.voice} value={p.voiceFeedbackEnabled} onValueChange={p.setVoiceFeedback} trackColor={{ false: colors.border, true: colors.primarySoft }} thumbColor={p.voiceFeedbackEnabled ? colors.primary : colors.muted} /></View><Text style={styles.body}>{t.voiceHint}</Text>
       <Text style={styles.label}>{t.speed}</Text><View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{(['slow', 'normal', 'fast'] as SpeechSpeed[]).map(speed => <Pressable key={speed} accessibilityRole="radio" accessibilityState={{ checked: speed === p.speechSpeed }} onPress={() => p.setSpeed(speed)} style={[styles.button, styles.secondary, { flex: 1, minWidth: 90 }, speed === p.speechSpeed && { borderColor: colors.primary }]}><Text style={styles.label}>{t[speed]}</Text></Pressable>)}</View>
-      <Button label={t.testVoice} variant="secondary" disabled={a.audio.recorderState.isRecording || a.audio.recordingBusy} onPress={() => { a.audio.audioPlayer.pause(); void speak(p.language === 'French' ? 'Bonjour ! Voici la voix de Walklin.' : 'Hello! This is the Walklin voice.', p.language === 'French' ? 'french' : 'english'); }} />
+      {voicesBusy && <Text style={styles.body}>{t.voiceLoading}</Text>}
+      {voicesError && <Notice text={t.voiceUnavailable} />}
+      {voiceSelector('english', p.englishVoiceId, p.setEnglishVoice)}
+      {voiceSelector('french', p.frenchVoiceId, p.setFrenchVoice)}
+      <Button label={t.voiceRefresh} variant="secondary" busy={voicesBusy} disabled={voicesBusy || a.audio.hasActiveAudio() || isSpeechActive()} onPress={() => { void refreshVoices(); }} />
+      <Button label={t.testVoice} variant="secondary" disabled={a.audio.hasActiveAudio() || isSpeechActive()} onPress={() => { previewVoice(french ? 'french' : 'english'); }} />
       {(a.speechStatus === 'error' || a.speechStatus === 'unavailable') && <Notice text={t.voiceUnavailable} />}
     </Card>
     <Card><Text style={styles.eyebrow}>{t.permissions}</Text><View style={styles.row}><Text style={styles.label}>{t.camera}</Text><Badge label={a.permission === null ? t.checking : a.permission.granted ? t.allowed : t.required} tone={a.permission?.granted ? 'success' : 'warning'} /></View><View style={styles.row}><Text style={styles.label}>{t.microphone}</Text><Badge label={a.audio.micPermission === null ? t.checking : a.audio.micPermission ? t.allowed : t.required} tone={a.audio.micPermission ? 'success' : 'warning'} /></View><Text style={styles.body}>{t.permissionHint}</Text>

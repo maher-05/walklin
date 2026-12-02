@@ -53,18 +53,34 @@ class DetectionFlightGate:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._task: asyncio.Task[dict] | None = None
+        self._background = False
 
     async def run(
-        self, image: np.ndarray, timeout_seconds: float = TIMEOUT_SECONDS
+        self, image: np.ndarray, timeout_seconds: float = TIMEOUT_SECONDS,
+        background: bool = False,
     ) -> dict:
-        async with self._lock:
-            if self._task is not None and not self._task.done():
+        """Run one detection. A background check (proactive warnings) never
+        makes a user's question fail: the question waits for the short
+        background run to finish instead of getting "busy"."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout_seconds
+        while True:
+            async with self._lock:
+                pending = self._task if self._task is not None and not self._task.done() else None
+                if pending is None:
+                    task = asyncio.create_task(
+                        asyncio.to_thread(detect_objects, image, timeout_seconds)
+                    )
+                    self._task = task
+                    self._background = background
+                    task.add_done_callback(self._finished)
+                    break
+                if background or not self._background:
+                    raise AIEngineBusy("Detection engine is busy")
+            remaining = deadline - loop.time()
+            if remaining <= 0:
                 raise AIEngineBusy("Detection engine is busy")
-            task = asyncio.create_task(
-                asyncio.to_thread(detect_objects, image, timeout_seconds)
-            )
-            self._task = task
-            task.add_done_callback(self._finished)
+            await asyncio.wait({pending}, timeout=remaining)
         return await asyncio.wait_for(asyncio.shield(task), timeout=timeout_seconds)
 
     def _finished(self, task: asyncio.Task[dict]) -> None:

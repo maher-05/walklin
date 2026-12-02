@@ -328,17 +328,19 @@ test('manual, typed and hands-free Ask keep the camera and retry the same questi
 
 test('mobile preferences hydrate existing settings, persist language and serialize rapid writes', async () => {
   const writes = [], speech = [];
-  const values = { '@walklin/voiceFeedbackEnabled': 'false', '@walklin/speechSpeed': 'slow', '@walklin/language': 'French' };
+  const values = { '@walklin/voiceFeedbackEnabled': 'false', '@walklin/speechSpeed': 'slow', '@walklin/language': 'French', '@walklin/englishVoice': 'samsung-en' };
   const screen = mount('hooks/usePreferences.ts', 'usePreferences', {
     '@react-native-async-storage/async-storage': { __esModule: true, default: { getItem: async key => values[key], multiSet: async pairs => { writes.push(pairs); for (const [key, value] of pairs) values[key] = value; } } },
-    '../services/speechService': { setSpeechSpeed: value => speech.push(value), stopSpeaking: async () => {} },
+    '../services/speechService': { setSpeechSpeed: value => speech.push(value), setSpeechVoice: (language, id) => speech.push(`${language}:${id}`), stopSpeaking: async () => {} },
   });
   await screen.flush();
   assert.equal(screen.current.loaded, true); assert.equal(screen.current.language, 'French'); assert.equal(screen.current.voiceFeedbackEnabled, false); assert.equal(screen.current.speechSpeed, 'slow');
+  assert.equal(screen.current.englishVoiceId, 'samsung-en'); assert.equal(screen.current.frenchVoiceId, null); assert.ok(speech.includes('english:samsung-en'));
   assert.equal(writes.length, 0, 'hydration must not overwrite stored settings');
-  screen.current.setVoiceFeedback(true); screen.render(); screen.current.setLanguage('English'); screen.render(); screen.current.setSpeed('fast'); await screen.flush();
+  screen.current.setVoiceFeedback(true); screen.render(); screen.current.setLanguage('English'); screen.render(); screen.current.setSpeed('fast'); screen.current.setEnglishVoice('new-en'); await screen.flush();
   assert.equal(values['@walklin/language'], 'English'); assert.equal(values['@walklin/voiceFeedbackEnabled'], 'true'); assert.equal(values['@walklin/speechSpeed'], 'fast');
-  assert.equal(speech.at(-1), 'fast'); screen.unmount();
+  assert.equal(values['@walklin/englishVoice'], 'new-en');
+  assert.ok(speech.includes('fast')); screen.unmount();
 });
 
 test('Gemini consent and Hands-Free Mode start OFF and persist independently across restarts', async () => {
@@ -920,6 +922,29 @@ test('speech replay retains the last real spoken message and handles unavailable
   assert.equal(spoken.length, 2); assert.equal(spoken[1].message, 'Bonjour'); assert.equal(spoken[1].options.rate, 0.7);
   voices = []; await speech.replayLastSpeech(); assert.equal(spoken.length, 2); assert.equal(statuses.at(-1), 'unavailable');
   await speech.stopSpeaking(); assert.equal(statuses.at(-1), 'idle');
+});
+
+test('speech voice selection uses the chosen Samsung voice and falls back when it disappears', async () => {
+  const spoken = [];
+  let voices = [
+    { identifier: 'system-en', name: 'System English', language: 'en-US', quality: 'Default' },
+    { identifier: 'samsung-en', name: 'Samsung English', language: 'en-US', quality: 'Enhanced' },
+  ];
+  const speech = load('services/speechService.ts', {
+    'expo-speech': {
+      stop: async () => {},
+      getAvailableVoicesAsync: async () => voices,
+      speak: (message, options) => spoken.push({ message, options }),
+    },
+  });
+
+  speech.setSpeechVoice('english', 'samsung-en');
+  await speech.speak('Hello', 'english');
+  assert.equal(spoken.at(-1).options.voice, 'samsung-en');
+
+  voices = [voices[0]];
+  await speech.speak('Hello again', 'english');
+  assert.equal(spoken.at(-1).options.voice, 'system-en');
 });
 
 test('local audio duration limit stops recording, playback conflicts are guarded and timers clean up', async () => {

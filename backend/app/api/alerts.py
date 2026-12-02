@@ -79,7 +79,7 @@ async def poll_alerts(
             else:
                 image = sample.image_bgr.copy()
                 try:
-                    result = await detection_flight_gate.run(image, CHECK_TIMEOUT_SECONDS)
+                    result = await detection_flight_gate.run(image, CHECK_TIMEOUT_SECONDS, background=True)
                     proactive_alerts.evaluate(
                         session_id,
                         result.get("detections", []) if isinstance(result, dict) else [],

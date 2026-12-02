@@ -184,6 +184,16 @@ export function isPhoneAuthorizationError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401 && error.code === 'invalid_bearer';
 }
 
+// Requests that belong to a question the user is asking. Proactive warnings
+// stay silent while one is in flight and briefly after it ends, so a warning
+// never talks over the user's own question or its answer.
+const USER_QUESTION_PATH = /\/(ask|questions|visual-questions|transcribe|ocr|objects)$|^\/memory\/ask$/;
+let userQuestionRequests = 0;
+let lastUserQuestionEndedAt = 0;
+export function userQuestionActive(quietMs = 0, now = Date.now()): boolean {
+  return userQuestionRequests > 0 || now - lastUserQuestionEndedAt < quietMs;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit & { expectedStatus?: number } = {},
@@ -194,10 +204,16 @@ export async function apiRequest<T>(
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) throw new Error('Invalid backend request path.');
   const baseUrl = getApiBaseUrl();
   const request = backendConnection.beginRequest(token, path !== '/health' && path !== '/pairing/mobile/auto-enroll' && options.method !== undefined && options.method !== 'GET');
+  const userQuestion = USER_QUESTION_PATH.test(path);
+  if (userQuestion) userQuestionRequests += 1;
   try {
     return await requestBackend(baseUrl, path, options, token, timeoutMs, send, request.signal);
   } finally {
     request.finish();
+    if (userQuestion) {
+      userQuestionRequests -= 1;
+      lastUserQuestionEndedAt = Date.now();
+    }
   }
 }
 

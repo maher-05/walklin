@@ -132,3 +132,50 @@ def test_only_owning_phone_can_poll(client: TestClient, monkeypatch: pytest.Monk
 
 def test_module_singleton_is_available() -> None:
     assert isinstance(proactive_alerts, ProactiveAlertEngine)
+
+
+def test_user_question_waits_for_background_check_instead_of_failing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import time
+    import app.api.objects as objects_api
+
+    calls: list[str] = []
+
+    def slow_detect(image, timeout_seconds):
+        calls.append(str(image))
+        time.sleep(0.2)
+        return {"detections": [], "who": str(image)}
+
+    monkeypatch.setattr(objects_api, "detect_objects", slow_detect)
+    gate = objects_api.DetectionFlightGate()
+
+    async def scenario():
+        background = asyncio.create_task(gate.run("warning-check", 3, background=True))
+        await asyncio.sleep(0.05)
+        question = await gate.run("user-question", 3)
+        return await background, question
+
+    background_result, question_result = asyncio.run(scenario())
+    assert background_result["who"] == "warning-check"
+    assert question_result["who"] == "user-question"
+    assert calls == ["warning-check", "user-question"]
+
+
+def test_background_check_skips_while_a_question_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import time
+    import app.api.objects as objects_api
+
+    monkeypatch.setattr(objects_api, "detect_objects", lambda image, timeout: (time.sleep(0.2), {"detections": []})[1])
+    gate = objects_api.DetectionFlightGate()
+
+    async def scenario():
+        question = asyncio.create_task(gate.run("user-question", 3))
+        await asyncio.sleep(0.05)
+        with pytest.raises(AIEngineBusy):
+            await gate.run("warning-check", 3, background=True)
+        with pytest.raises(AIEngineBusy):
+            await gate.run("second-question", 3)
+        await question
+
+    asyncio.run(scenario())

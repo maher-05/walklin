@@ -140,6 +140,77 @@ def test_semantically_similar_frame_without_object_or_ocr_evidence_stays_uncerta
     assert response.results[0].verified is False
 
 
+def test_text_query_requires_spatially_associated_ocr(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Repository:
+        def search_multimedia_frames(self, *args, **kwargs):
+            return [{
+                "frame_id": "text-1", "session_id": "old-session",
+                "captured_at": datetime(2026, 11, 29, tzinfo=timezone.utc),
+                "semantic_similarity": 0.8, "ocr_texts": ["HELLO"],
+                "object_labels": ["bin"], "ocr_match": False, "object_match": True,
+                "combined_score": 0.4, "verified": True, "status": "confirmed",
+                "supporting_ocr_texts": [], "supporting_object_labels": ["bin"],
+                "ocr_evidence": [{"text": "HELLO", "confidence": 0.95, "bbox": [12, 12, 18, 18]}],
+                "object_evidence": [{"label": "bin", "confidence": 0.9, "bbox": [0, 0, 5, 5]}],
+            }]
+
+    original = multimedia_runtime.coordinator
+    original_indexer = multimedia_runtime.embedding_indexer
+    multimedia_runtime.coordinator = SimpleNamespace(repository=Repository())
+    multimedia_runtime.embedding_indexer = None
+    monkeypatch.setattr(memory.memory_store, "get_settings", lambda owner_id: MemorySettings(True))
+    try:
+        async def scenario():
+            return await memory.ask_memory(
+                memory.MemorySearchRequest(query_text="What was written on the bin?"), OWNER
+            )
+
+        response = asyncio.run(scenario())
+    finally:
+        multimedia_runtime.coordinator = original
+        multimedia_runtime.embedding_indexer = original_indexer
+
+    assert response.status == "uncertain"
+    assert response.results[0].verified is False
+    assert "couldn't reliably read" in response.answer
+
+
+def test_text_query_uses_only_overlapping_ocr_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Repository:
+        def search_multimedia_frames(self, *args, **kwargs):
+            return [{
+                "frame_id": "text-2", "session_id": "old-session",
+                "captured_at": datetime(2026, 11, 29, tzinfo=timezone.utc),
+                "semantic_similarity": 0.8, "ocr_texts": ["OPEN"],
+                "object_labels": ["bin"], "ocr_match": False, "object_match": True,
+                "combined_score": 0.4, "verified": True, "status": "confirmed",
+                "supporting_ocr_texts": [], "supporting_object_labels": ["bin"],
+                "associated_ocr_texts": ["OPEN"],
+                "ocr_evidence": [{"text": "OPEN", "confidence": 0.95, "bbox": [0, 0, 5, 5]}],
+                "object_evidence": [{"label": "bin", "confidence": 0.9, "bbox": [0, 0, 8, 8]}],
+            }]
+
+    original = multimedia_runtime.coordinator
+    original_indexer = multimedia_runtime.embedding_indexer
+    multimedia_runtime.coordinator = SimpleNamespace(repository=Repository())
+    multimedia_runtime.embedding_indexer = None
+    monkeypatch.setattr(memory.memory_store, "get_settings", lambda owner_id: MemorySettings(True))
+    try:
+        async def scenario():
+            return await memory.ask_memory(
+                memory.MemorySearchRequest(query_text="What was written on the bin?"), OWNER
+            )
+
+        response = asyncio.run(scenario())
+    finally:
+        multimedia_runtime.coordinator = original
+        multimedia_runtime.embedding_indexer = original_indexer
+
+    assert response.status == "confirmed"
+    assert response.results[0].associated_ocr_texts == ["OPEN"]
+    assert "OPEN" in response.answer
+
+
 def test_automatic_yolo_evidence_is_retrievable_after_camera_session_ends(monkeypatch: pytest.MonkeyPatch) -> None:
     class Gate:
         def __init__(self, response):

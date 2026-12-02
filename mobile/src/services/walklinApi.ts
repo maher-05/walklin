@@ -393,12 +393,15 @@ export async function askWalklin(
   cloudConsent = false,
   signal?: AbortSignal,
   memoryIdentity?: MemoryIdentity,
+  route: 'auto' | 'live' | 'history' = 'auto',
 ): Promise<AskResponse> {
   const trimmed = question.trim();
   if (!trimmed || Array.from(trimmed).length > 300) throw new Error('Enter a question of 1 to 300 characters.');
+  const body: { question: string; cloud_consent: boolean; route?: 'auto' | 'live' | 'history' } = { question: trimmed, cloud_consent: cloudConsent };
+  if (route !== 'auto') body.route = route;
   const result = await apiRequest<AskResponse>(
     `/sessions/${encodeURIComponent(sessionId)}/ask`,
-    { method: 'POST', body: JSON.stringify({ question: trimmed, cloud_consent: cloudConsent }), signal,
+    { method: 'POST', body: JSON.stringify(body), signal,
       headers: memoryIdentity ? {
         'X-Walklin-Memory-Id': memoryIdentity.ownerId,
         'X-Walklin-Memory-Secret': memoryIdentity.secret,

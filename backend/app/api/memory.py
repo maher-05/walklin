@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
@@ -42,6 +43,7 @@ class MemorySettingsUpdate(BaseModel):
 
 class MemorySearchRequest(BaseModel):
     query_text: str = Field(min_length=1, max_length=500)
+    language: Literal["en", "fr"] = "en"
     start_time: datetime | None = None
     end_time: datetime | None = None
     limit: int = Field(default=5, ge=1, le=20)
@@ -187,6 +189,7 @@ async def _search(owner: MemoryOwner, body: MemorySearchRequest) -> MemorySearch
         raise HTTPException(503, "Historical multimedia retrieval is unavailable") from exc
 
     results: list[MultimediaResult] = []
+    text_request = bool(re.search(r"\b(?:written|text|number|label|say|read|écrit|texte|numéro|lis)\b", body.query_text.casefold()))
     for row in rows:
         if str(row.get("session_id", "")) == "":
             continue
@@ -211,11 +214,15 @@ async def _search(owner: MemoryOwner, body: MemorySearchRequest) -> MemorySearch
             status=candidate_status,
             verified=verified,
             supporting_ocr_texts=[str(item) for item in row.get("supporting_ocr_texts", [])],
+            associated_ocr_texts=[str(item) for item in row.get("associated_ocr_texts", [])],
             supporting_object_labels=[str(item) for item in row.get("supporting_object_labels", [])],
             ocr_evidence=[item for item in row.get("ocr_evidence", []) if isinstance(item, dict)],
             yolo_evidence=[item for item in row.get("object_evidence", []) if isinstance(item, dict)],
             explanation=str(row.get("explanation", "")),
         )
+        if text_request and not result.associated_ocr_texts:
+            result.status = "uncertain"
+            result.verified = False
         results.append(result)
     if any(item.status == "confirmed" for item in results):
         status: Literal["confirmed", "uncertain", "no_evidence"] = "confirmed"
@@ -243,12 +250,36 @@ async def ask_memory(
     owner: Annotated[MemoryOwner, Depends(_owner)],
 ) -> MemoryAnswerResponse:
     result = await _search(owner, body)
+    query = body.query_text.casefold()
+    text_request = bool(re.search(r"\b(?:written|text|number|label|say|read|écrit|texte|numéro|lis)\b", query))
     if result.status == "confirmed":
         confirmed = next(item for item in result.results if item.status == "confirmed")
-        evidence = ", ".join(confirmed.supporting_object_labels + confirmed.supporting_ocr_texts)
-        answer = f"I found evidence in frame {confirmed.frame_id}: {evidence or 'a matching saved scene'}."
+        if text_request and not confirmed.associated_ocr_texts:
+            answer = (
+                "I found an earlier scene containing the requested object, but I couldn't reliably read the writing."
+                if body.language == "en" else
+                "J’ai trouvé une scène précédente contenant l’objet demandé, mais je n’ai pas pu lire le texte de façon fiable."
+            )
+        else:
+            evidence = ", ".join(confirmed.associated_ocr_texts if text_request else confirmed.supporting_object_labels + confirmed.supporting_ocr_texts)
+            answer = f"I found evidence in frame {confirmed.frame_id}: {evidence or 'a matching saved scene'}."
     elif result.status == "uncertain":
-        answer = "I found potentially relevant saved scenes, but I cannot verify the requested item."
+        object_candidate = next(
+            (
+                item
+                for item in result.results
+                if item.object_match or item.supporting_object_labels or item.yolo_evidence
+            ),
+            None,
+        )
+        if text_request and object_candidate is not None:
+            answer = (
+                "I found an earlier scene containing the requested object, but I couldn't reliably read the writing."
+                if body.language == "en" else
+                "J’ai trouvé une scène précédente contenant l’objet demandé, mais je n’ai pas pu lire le texte de façon fiable."
+            )
+        else:
+            answer = "I found potentially relevant saved scenes, but I cannot verify the requested item."
     else:
         answer = "I couldn't find reliable evidence in the saved frames."
     return MemoryAnswerResponse(**result.model_dump(), answer=answer)

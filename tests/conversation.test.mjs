@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createConversation } from '../mobile/src/services/conversation.ts';
+import { createConversation, isHistoricalQuestion } from '../mobile/src/services/conversation.ts';
 import { createWakeController } from '../mobile/src/services/wakeWord.ts';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('historical speech routing skips the fresh-frame wait', () => {
+  assert.equal(isHistoricalQuestion('What was written on the garbage bin?'), true);
+  assert.equal(isHistoricalQuestion('What did was written on the garbage bin?'), true);
+  assert.equal(isHistoricalQuestion("Qu'est-ce que j'ai vu avant ?"), true);
+  assert.equal(isHistoricalQuestion('What is written on the bin now?'), false);
+});
 
 function setup(overrides = {}, reportTiming) {
   let time = 0;

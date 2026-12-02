@@ -5,7 +5,7 @@ import { useFocusEffect } from 'expo-router';
 import { useWalklin } from '../state/AssistantProvider';
 import { isSpeechActive, speakToCompletion } from '../services/speechService';
 import { ApiError, RequestTimeoutError, askWalklin, hasCameraFrame, isInactiveSessionError, isMemoryAuthorizationError, transcribeAudio } from '../services/walklinApi';
-import { createConversation, initialConversation, type ConversationIssue, type ConversationPhase, type ConversationSession } from '../services/conversation';
+import { createConversation, initialConversation, isHistoricalQuestion, type ConversationIssue, type ConversationPhase, type ConversationSession } from '../services/conversation';
 import { registerWakeAudioGuard } from '../services/wakeAudioGuard';
 import { createWakeController, initialWakeState, type WakeEngine } from '../services/wakeWord';
 import aiCopy from '../constants/aiCopy';
@@ -135,10 +135,13 @@ export default function WakeWordControls() {
       return {
         transcribe: (uri, signal) => transcribeAudio(id, token, uri, signal),
         ask: async (question, signal) => {
-          await waitForFrame(id, token, signal);
-          if (signal.aborted || !ready()) throw new ApiError(409, 'no_frame');
+          const route = isHistoricalQuestion(question) ? 'history' : 'auto';
+          if (route !== 'history') {
+            await waitForFrame(id, token, signal);
+            if (signal.aborted || !ready()) throw new ApiError(409, 'no_frame');
+          }
           const result = await askWalklin(id, token, question, latest.current.preferences.getCloudConsent(), signal,
-            latest.current.assistant.memoryIdentity ?? undefined);
+            latest.current.assistant.memoryIdentity ?? undefined, route);
           return result;
         },
         speak,

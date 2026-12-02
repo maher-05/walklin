@@ -93,8 +93,16 @@ def search_multimedia_frames(
                         AS semantic_similarity,
                     o.recognized_text,
                     o.confidence AS ocr_confidence,
+                    o.bbox_x1 AS ocr_x1,
+                    o.bbox_y1 AS ocr_y1,
+                    o.bbox_x2 AS ocr_x2,
+                    o.bbox_y2 AS ocr_y2,
                     obj.label,
-                    obj.confidence AS object_confidence
+                    obj.confidence AS object_confidence,
+                    obj.bbox_x1 AS object_x1,
+                    obj.bbox_y1 AS object_y1,
+                    obj.bbox_x2 AS object_x2,
+                    obj.bbox_y2 AS object_y2
                 FROM frames f
                 JOIN sessions s ON s.session_id = f.session_id
                 LEFT JOIN frame_embeddings e
@@ -146,18 +154,19 @@ def search_multimedia_frames(
                     "object_labels": set(),
                     "ocr_evidence": [],
                     "object_evidence": [],
+                    "associated_ocr_texts": set(),
                 }
 
             if row[5]:
                 frames[frame_id]["ocr_texts"].add(row[5])
                 frames[frame_id]["ocr_evidence"].append(
-                    {"text": row[5], "confidence": row[6]}
+                    {"text": row[5], "confidence": row[6], "bbox": [row[7], row[8], row[9], row[10]] if all(value is not None for value in row[7:11]) else None}
                 )
 
-            if row[7]:
-                frames[frame_id]["object_labels"].add(row[7])
+            if row[11]:
+                frames[frame_id]["object_labels"].add(row[11])
                 frames[frame_id]["object_evidence"].append(
-                    {"label": row[7], "confidence": row[8]}
+                    {"label": row[11], "confidence": row[12], "bbox": [row[13], row[14], row[15], row[16]] if all(value is not None for value in row[13:17]) else None}
                 )
 
         # Calculate combined scores
@@ -212,6 +221,15 @@ def search_multimedia_frames(
             frame["object_labels"] = sorted(
                 frame["object_labels"]
             )
+            for ocr in frame["ocr_evidence"]:
+                ocr_box = ocr.get("bbox")
+                if not isinstance(ocr_box, list) or len(ocr_box) != 4:
+                    continue
+                for obj in frame["object_evidence"]:
+                    obj_box = obj.get("bbox")
+                    if isinstance(obj_box, list) and len(obj_box) == 4 and _boxes_overlap(ocr_box, obj_box):
+                        frame["associated_ocr_texts"].add(str(ocr["text"]))
+            frame["associated_ocr_texts"] = sorted(frame["associated_ocr_texts"])
 
             frame["ocr_match"] = ocr_match
             frame["object_match"] = object_match
@@ -230,3 +248,16 @@ def search_multimedia_frames(
 
     finally:
         connection.close()
+
+
+def _boxes_overlap(first: list[object], second: list[object]) -> bool:
+    try:
+        ax1, ay1, ax2, ay2 = (float(value) for value in first)
+        bx1, by1, bx2, by2 = (float(value) for value in second)
+    except (TypeError, ValueError):
+        return False
+    intersection = max(0.0, min(ax2, bx2) - max(ax1, bx1)) * max(0.0, min(ay2, by2) - max(ay1, by1))
+    first_area = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    second_area = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = first_area + second_area - intersection
+    return union > 0 and intersection / union >= 0.05

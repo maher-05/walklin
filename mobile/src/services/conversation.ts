@@ -1,5 +1,6 @@
 export type ConversationPhase = 'idle' | 'recording' | 'finishing' | 'transcribing' | 'asking' | 'speaking';
 export type ConversationIssue = 'silence' | 'recording' | 'transcription' | 'frame' | 'question' | 'playback' | 'timeout' | 'authentication' | 'forbidden' | 'memory' | 'askUnavailable' | 'service';
+export type AssistantRoute = 'auto' | 'live' | 'history';
 export type Answer = {
   answer: string;
   language: string;
@@ -21,6 +22,12 @@ export type ConversationState = {
   answer: Answer | null;
 };
 export const initialConversation: ConversationState = { phase: 'idle', issue: null, retryable: false, question: '', answer: null };
+
+export function isHistoricalQuestion(question: string): boolean {
+  const normalized = question.toLocaleLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[!?.,;:'’-]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (/\b(now|currently|today|maintenant|actuellement)\b/.test(normalized)) return false;
+  return /\b(earlier|previously|before|yesterday|ago|last (?:time|seen|saw|scene)|what did (?:i|we|you|that) (?:see|read|hear|say)|what did (?:was )?(?:written|say|read)|what was (?:written|on|the number|the text)|qu est ce qui etait ecrit|que disait|qu est ce que j ai (?:vu|lu|entendu)|ou ai je vu|quel (?:etait )?(?:le )?(?:numero|texte))\b/.test(normalized);
+}
 
 type Recorder = {
   status: () => { isRecording: boolean; durationMillis: number; metering?: number };

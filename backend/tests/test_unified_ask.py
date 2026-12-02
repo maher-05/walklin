@@ -111,6 +111,39 @@ def test_routing_does_not_start_inference_until_called() -> None:
     assert ask._route("Que voyez-vous ?") == "grounded"
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What was written on the garbage bin?",
+        "What did was written on the garbage bin?",
+        "What did the sign say earlier?",
+        "What was the number on that bus?",
+        "What did I read a few minutes ago?",
+        "Qu'est-ce qui était écrit sur le panneau ?",
+        "Qu'est-ce que j'ai vu avant ?",
+    ],
+)
+def test_past_content_questions_use_historical_memory(question: str) -> None:
+    assert ask._is_historical(question) is True
+    assert ask._route(question, cloud_consent=False) == "history"
+    assert ask._route(question, cloud_consent=True) == "history"
+
+
+def test_present_content_question_stays_live() -> None:
+    question = "What is written on the bin now?"
+    assert ask._is_historical(question) is False
+    assert ask._route(question, cloud_consent=False) == "grounded"
+    assert ask._route(question, cloud_consent=True) == "visual"
+
+
+def test_explicit_route_mode_overrides_automatic_classification() -> None:
+    historical = "What objects do you see?"
+    live = "What was written on the sign earlier?"
+    assert ask._route(historical, route="history") == "history"
+    assert ask._route(live, route="live") == "grounded"
+    assert ask._route(live, cloud_consent=True, route="live") == "visual"
+
+
 def test_unified_route_is_published_in_openapi() -> None:
     assert "/api/v1/sessions/{session_id}/ask" in app.openapi()["paths"]
 

@@ -38,6 +38,7 @@ class MultimediaResult(BaseModel):
     status: Literal["confirmed", "uncertain", "no_evidence"] = "uncertain"
     verified: bool = False
     supporting_ocr_texts: list[str] = Field(default_factory=list)
+    associated_ocr_texts: list[str] = Field(default_factory=list)
     supporting_object_labels: list[str] = Field(default_factory=list)
     ocr_evidence: list[dict[str, object]] = Field(default_factory=list)
     yolo_evidence: list[dict[str, object]] = Field(default_factory=list)
@@ -139,6 +140,7 @@ async def search_multimedia(
                 status=candidate_status,
                 verified=verified,
                 supporting_ocr_texts=[str(item) for item in row.get("supporting_ocr_texts", ocr_texts if row.get("ocr_match", False) else [])],
+                associated_ocr_texts=[str(item) for item in row.get("associated_ocr_texts", [])],
                 supporting_object_labels=[str(item) for item in row.get("supporting_object_labels", object_labels if row.get("object_match", False) else [])],
                 ocr_evidence=[item for item in row.get("ocr_evidence", []) if isinstance(item, dict)],
                 yolo_evidence=[item for item in row.get("object_evidence", []) if isinstance(item, dict)],

@@ -32,6 +32,7 @@ logger = logging.getLogger("uvicorn.error")
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=300)
     cloud_consent: bool = False
+    route: Literal["auto", "live", "history"] = "auto"
 
 
 class AskResponse(BaseModel):
@@ -90,26 +91,42 @@ def _safe_failure(exchange: ConversationExchange, text: str) -> None:
 # Broad temporal task indicators, not a list of complete spoken questions.
 _HISTORY_TIME = re.compile(
     r"\b(?:earlier|previous|previously|before|yesterday|ago|remember|"
-    r"last (?:time|seen|saw|scene|frame|picture|image|night|week|month|year)|when did|where did|what did|"
+    r"last (?:time|seen|saw|scene|frame|picture|image|night|week|month|year)|when did|where did|"
     r"have i (?:ever )?seen|used to|"
     r"hier|auparavant|avant|dernierement|la derniere fois|"
-    r"quand (?:est ce que )?j ai|ou (?:est ce que )?j ai)\b"
+    r"quand (?:est ce que )?j ai|ou (?:est ce que )?j ai|"
+    r"qu est ce que j ai (?:vu|lu|entendu)|ou ai je vu)\b"
+)
+_HISTORY_CONTENT = re.compile(
+    r"\bwhat (?:was|were) (?:written|on|the (?:number|text|label))\b|"
+    r"\bwhat did (?:i|we|you|that) (?:see|read|hear|say)|"
+    r"\bwhat did (?:was )?(?:written|say|read)\b|"
+    r"\bwhat did .* (?:say|read|see)\b|"
+    r"\bqu est ce qui etait ecrit\b|\bque disait\b|"
+    r"\bqu est ce que j ai lu\b|\bquel (?:etait )?(?:le )?(?:numero|texte|nom)\b"
 )
 
 
 def _is_historical(question: str) -> bool:
     from app.api.questions import _normalize_question
-    return bool(_HISTORY_TIME.search(_normalize_question(question)))
+    normalized = _normalize_question(question)
+    if re.search(r"\b(?:now|currently|today|maintenant|actuellement)\b", normalized):
+        return False
+    return bool(_HISTORY_TIME.search(normalized) or _HISTORY_CONTENT.search(normalized))
 
 
 
-def _route(question: str, cloud_consent: bool = False) -> str:
+def _route(question: str, cloud_consent: bool = False, route: Literal["auto", "live", "history"] = "auto") -> str:
     """Explicit opt-in makes Gemini first for *every* current-frame question.
 
     With cloud disabled, task-based routing uses OCR for reading, YOLO
     for object/count/presence and any otherwise-unclassified scene question.
     Explicitly unsupported categories still use the honest local refusal.
     """
+    if route == "history":
+        return "history"
+    if route == "live":
+        return "visual" if cloud_consent else "grounded"
     if _is_historical(question):
         return "history"
     if cloud_consent:
@@ -127,7 +144,7 @@ async def ask(
 ) -> AskResponse:
     question = request.question.strip()
     intent = _intent(question)
-    route = _route(question, request.cloud_consent)
+    route = _route(question, request.cloud_consent, request.route)
     # Only log the intent and selected engine. Spoken text and visual data stay private.
     logger.info("ask routing intent=%s route=%s cloud_consent=%s", intent, route, request.cloud_consent)
     session = None
@@ -151,7 +168,10 @@ async def ask(
             started = time.perf_counter()
             assert session is not None
             owner = await _owner(client, memory_owner_id, memory_secret)
-            found = await ask_memory(MemorySearchRequest(query_text=question), owner)
+            history_language = session.language if session.language in {"en", "fr"} else "en"
+            found = await ask_memory(
+                MemorySearchRequest(query_text=question, language=history_language), owner
+            )
             first = found.results[0] if found.results else None
             response = AskResponse(
                 request_id=str(uuid4()),

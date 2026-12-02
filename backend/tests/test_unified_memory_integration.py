@@ -88,6 +88,38 @@ def test_historical_question_uses_official_memory_api(monkeypatch):
     live_answer.assert_not_awaited()
     gemini_answer.assert_not_awaited()
 
+
+def test_historical_question_forwards_session_language(monkeypatch):
+    monkeypatch.setattr(
+        ask,
+        "lookup_session",
+        lambda _: SimpleNamespace(device_id="phone-a", language="fr"),
+    )
+    monkeypatch.setattr(
+        memory.memory_store,
+        "authenticate",
+        lambda owner_id, secret: MemoryOwner(owner_id),
+    )
+    frame = SimpleNamespace(
+        captured_at=datetime(2026, 11, 29, tzinfo=timezone.utc),
+        model_dump=lambda mode: {"frame_id": "44"},
+    )
+    historical_answer = AsyncMock(return_value=SimpleNamespace(
+        answer="Je n'ai pas trouvé de preuve fiable.", status="no_evidence", results=[frame]
+    ))
+    monkeypatch.setattr(ask, "ask_memory", historical_answer)
+
+    response = asyncio.run(ask.ask(
+        "session-a",
+        ask.AskRequest(question="Qu'est-ce que j'ai vu avant ?"),
+        PHONE,
+        "mem_test",
+        "phone-held-secret",
+    ))
+
+    assert response.language == "fr"
+    assert historical_answer.call_args.args[0].language == "fr"
+
 def test_missing_memory_credentials_are_rejected(monkeypatch):
     mock_session(monkeypatch)
 

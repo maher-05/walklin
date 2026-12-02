@@ -73,7 +73,7 @@ function mobile(apiOverrides = {}) {
   const screen = harness('mobile/src/components/LinkedDashboards.tsx', {
     'react-native': { ...native, StyleSheet: { create: value => value }, Alert: { alert: (...args) => calls.alerts.push(args) } },
     '../constants/colors': { default: {} }, '../services/walklinApi': { ApiError }, '../services/dashboardLinks': api, '../services/linkContract': contract,
-    '../constants/theme': mobileTheme, '../constants/copy': mobileCopy,
+    '../constants/theme': mobileTheme, '../constants/copy': mobileCopy, './ConversationPermissions': { default: 'ConversationPermissions' },
   }, { token: 'mobile-only', french: false, onAuthLost() { calls.authLost = true; } });
   async function open() { await screen.flush(); }
   async function enter() { const input = screen.nodes().find(node => node.type === 'TextInput'); input.props.onChangeText('12345678'); screen.render(); await screen.button('Preview request').onPress(); await screen.flush(); }
@@ -98,6 +98,37 @@ test('mobile request card exposes the named request and explicit accessible deci
   assert.deepEqual(decisions, []);
   buttons[0].props.onPress(); buttons[1].props.onPress();
   assert.deepEqual(decisions, [['request', 'approve'], ['request', 'reject']]);
+  screen.unmount();
+});
+
+test('phone settings exposes per-dashboard live chat permissions with server defaults', async () => {
+  let focusCleanup;
+  let focused = false;
+  const permissionApi = {
+    listDashboards: async () => [dashboard],
+    getConversationPermissions: async () => [{ link_id: 'link', enabled: false, interactive_enabled: false }],
+    updateConversationPermissions: async () => ({ link_id: 'link', enabled: true, interactive_enabled: false }),
+  };
+  const screen = harness('mobile/src/components/ConversationPermissions.tsx', {
+    'react-native': {
+      ActivityIndicator: 'ActivityIndicator', AppState: { addEventListener: () => ({ remove() {} }) },
+      Switch: 'Switch', Text: 'Text', View: 'View',
+    },
+    'expo-router': { useFocusEffect: fn => { if (!focused) { focused = true; focusCleanup = fn(); } } },
+    '../services/walklinApi': { ApiError },
+    '../services/dashboardLinks': permissionApi,
+    '../services/linkContract': contract,
+    './ui': { Button: 'Button' },
+    '../constants/colors': { default: {} },
+  }, { token: 'mobile-only', french: false, activeSessionId: 'session', onAuthLost() {} });
+  await screen.flush();
+  assert.match(screen.text(), /Live Dashboard Chat/);
+  assert.match(screen.text(), /Share live conversation/);
+  assert.match(screen.text(), /Allow dashboard AI questions/);
+  const switches = screen.nodes().filter(node => node.type === 'Switch');
+  assert.equal(switches.length, 2);
+  assert.deepEqual(switches.map(node => node.props.value), [false, false]);
+  focusCleanup?.();
   screen.unmount();
 });
 

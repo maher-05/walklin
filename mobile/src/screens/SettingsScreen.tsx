@@ -9,6 +9,7 @@ import type { SpeechSpeed } from '../services/speechService';
 import SessionControl from '../components/SessionControl';
 import BackendConnectionSettings from '../components/BackendConnectionSettings';
 import MemoryFeatures from '../components/MemoryFeatures';
+import ConversationPermissions from '../components/ConversationPermissions';
 
 export default function SettingsScreen() {
   const { preferences: p, assistant: a } = useWalklin();
@@ -21,6 +22,14 @@ export default function SettingsScreen() {
     <SessionControl />
     <BackendConnectionSettings />
     <MemoryFeatures />
+    <Card>
+      {a.pairedDevice
+        ? <ConversationPermissions token={a.pairedDevice.access_token} french={french} activeSessionId={a.activeSession?.session_id} onAuthLost={a.invalidateAuthentication} />
+        : <>
+          <Text accessibilityRole="header" style={styles.sectionTitle}>{french ? 'Chat dashboard en direct' : 'Live Dashboard Chat'}</Text>
+          <Text style={styles.body}>{french ? 'Appairez ce téléphone pour gérer les autorisations du dashboard.' : 'Pair this phone to manage dashboard permissions.'}</Text>
+        </>}
+    </Card>
     {p.saveFailed && <Notice text={t.saveError} error />}
     <Card><Text style={styles.sectionTitle}>{t.language}</Text><Text style={styles.body}>{t.languageHint}</Text>
       <View accessibilityRole="radiogroup" style={{ gap: 10 }}>{(['English', 'French'] as const).map(language => <Pressable key={language} accessibilityRole="radio" accessibilityState={{ checked: p.language === language }}

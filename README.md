@@ -7,7 +7,7 @@ Walklin is a university accessibility prototype. A paired phone and dashboard st
 | Owner | Responsibility |
 | --- | --- |
 | Maher | FastAPI, authentication, sessions, WebRTC, AI services, integration, deployment |
-| Mario | React Native mobile, React/Vite dashboard, accessibility, client speech |
+| Mario | React Native mobile, WebRTC streaming, React/Vite dashboard, accessibility, client speech |
 | Zeinab | Multimedia processing, PostgreSQL/pgvector, JPEG storage, retrieval, novelty, retention |
 
 ## Project deliverables
@@ -22,7 +22,7 @@ Walklin is a university accessibility prototype. A paired phone and dashboard st
 
 ### Bonus features
 
-- **Proactive warnings.** While streaming, the phone checks the newest frame every 2 seconds and speaks a short hedged warning when a large obstacle (person, chair, door-like object, bicycle…) is in the walking path, for example "Caution: possibly a chair ahead of you. I can't confirm the way is clear." It never says "safe". Endpoint: `GET /sessions/{id}/alerts`. Users can turn it off in Settings.
+- **Proactive warnings.** While streaming, the phone checks the newest frame every 2 seconds and speaks a short hedged warning when a large obstacle (person, chair, door-like object, bicycle…) is in the walking path, for example "Caution: possibly a chair ahead of you. I can't confirm the way is clear." It never says "safe" and never interrupts the user: warnings stay silent while a question is being asked or answered, and a warning check never makes a question fail (the question waits for it). It runs only the local YOLO model, never the cloud. Endpoint: `GET /sessions/{id}/alerts`. Users can turn it off in Settings.
 - **Stored-frames timeline.** The dashboard lists the session's stored frames with time, OCR text and object labels, and face-redacted thumbnails: `GET /multimedia/sessions/{id}/timeline` and `/frames/{frame_id}/thumbnail`.
 
 ## Features and architecture
@@ -30,6 +30,8 @@ Walklin is a university accessibility prototype. A paired phone and dashboard st
 - Authenticated pairing, dashboard linking, sessions, WebRTC signaling, and sampled frames.
 - PaddleOCR, YOLO26n, Faster-Whisper, grounded local questions, PostgreSQL/pgvector retrieval.
 - Optional Gemini image questions; every cloud upload requires explicit per-request consent.
+- Voice selection: English and French voices chosen in Settings, with preview and automatic fallback if a voice disappears.
+- Historical memory confirms a result only with evidence: object questions by YOLO, text questions by OCR; image meaning alone stays "uncertain".
 
 ```mermaid
 flowchart LR
@@ -42,7 +44,7 @@ flowchart LR
   API -->|consent only| Gemini[Gemini VLM]
 ```
 
-Recommended development is hybrid: PostgreSQL, OCR, STT, and the dashboard run in Docker; YOLO, FastAPI, and Expo Metro run on Windows. Fully containerized WebRTC is experimental.
+The project is dockerized with Docker Compose: `docker-compose.yml` defines PostgreSQL + pgvector, the PaddleOCR, YOLO26n and Faster-Whisper workers, the dashboard, and (profile `full`) the FastAPI backend, each with its own Dockerfile in `docker/`. The recommended setup is hybrid: `scripts/start-hybrid.ps1` starts PostgreSQL, OCR, YOLO, STT and the dashboard in Docker, while FastAPI and Expo Metro run on Windows (`-YoloRuntime Windows` runs YOLO natively instead). Fully containerized WebRTC is experimental.
 
 ## Structure
 
@@ -214,7 +216,7 @@ Stop safely when finished:
 
 ## Tests
 
-Latest results: backend 424 passed (1 opt-in skipped), Node suites 194 passed, web lint and build clean. Benchmarks: [docs/test-results.md](docs/test-results.md).
+Latest results: backend 428 passed (1 opt-in skipped), Node suites 195 passed, mobile typecheck, web lint and build clean. Benchmarks: [docs/test-results.md](docs/test-results.md).
 
 ```powershell
 cd backend; .\.venv312\Scripts\python.exe -m pytest -q; cd ..

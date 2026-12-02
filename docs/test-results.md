@@ -108,8 +108,8 @@ Walklin is built to prefer "I'm not sure" over a wrong "yes": false yes answers 
 
 | Suite | Result |
 | --- | --- |
-| Backend (`pytest`) | 424 passed, 1 skipped (opt-in PostgreSQL test) |
-| Node tests (mobile, web, client integration, frontend) | 194 passed |
+| Backend (`pytest`) | 428 passed, 1 skipped (opt-in PostgreSQL test) |
+| Node tests (mobile, web, client integration, frontend) | 195 passed |
 | Mobile `tsc` / web `eslint` + `vite build` | clean |
 
 ## 7. Feedback

@@ -23,3 +23,6 @@ Added after the snapshot presentation, mapped to each owner's area so each membe
 - Proactive warnings: backend engine and `/alerts` endpoint (backend area), phone polling and settings switch (mobile area).
 - Stored-frames timeline on the dashboard: SQL and API (multimedia database / backend), timeline component (dashboard).
 - Benchmark suite and test results (`benchmarks/`, `docs/test-results.md`).
+- Proactive warnings never interrupt a question: questions take priority on the detector (backend) and warnings stay silent while a question is answered (mobile).
+- Voice selection for English and French with preview and fallback (mobile area).
+- Evidence-based confirmation of historical memory results: YOLO for object questions, OCR for text questions (backend and multimedia retrieval).

@@ -16,7 +16,7 @@ export default function ConnectedDashboardsScreen() {
   return <Screen><Heading eyebrow={t.privacy} title={t.connectedDashboards} description={french ? 'G\u00e9rez les demandes et les acc\u00e8s \u00e0 votre cam\u00e9ra.' : 'Manage requests and access to your camera.'} />
     <SessionControl />
     <DashboardRequests />
-    {a.pairedDevice ? <LinkedDashboards key={a.pairedDevice.access_token} token={a.pairedDevice.access_token} french={p.language === 'French'} onAuthLost={a.invalidateAuthentication} active={focused} approvedCount={dashboardRequests.approvedCount} />
+    {a.pairedDevice ? <LinkedDashboards key={a.pairedDevice.access_token} token={a.pairedDevice.access_token} french={p.language === 'French'} onAuthLost={a.invalidateAuthentication} active={focused} activeSessionId={a.activeSession?.session_id} approvedCount={dashboardRequests.approvedCount} />
       : <><Notice text={french ? 'T?l?phone d\u00e9connect\u00e9.' : 'Phone disconnected.'} /><Button label={french ? 'Connecter le t\u00e9l\u00e9phone' : 'Connect phone'} busy={a.enrollmentBusy} onPress={() => { a.setSignedOut(false); void a.enroll(); }} /></>}
   </Screen>;
 }

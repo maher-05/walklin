@@ -149,11 +149,17 @@ test('mobile router updates localized destinations without owning or recreating 
 
 function browser(options = {}, globals = {}) {
   const tasks = [], viewers = [], media = { srcObject: null, play: async () => {} };
+  const { conversation: conversationOptions = {}, ...dashboardOptions } = options;
   const props = { language: 'en', dashboardToken: 'dashboard-only', onTokenChange(value) { props.dashboardToken = value; }, t: {} };
   const screen = harness('web/src/pages/LiveSessionPage.tsx', {
     '../services/viewer': { createViewer: config => { const viewer = { config, closed: false, start: async () => { config.onState('connecting'); }, close() { this.closed = true; } }; viewers.push(viewer); return viewer; } },
     '../services/api': { ApiError, errorFeedback: () => 'Safe error' },
-    '../services/dashboardLinks': { linkedPhones: async () => [phone], activeSessions: async () => [session], ...options },
+    '../services/dashboardLinks': { linkedPhones: async () => [phone], activeSessions: async () => [session], ...dashboardOptions },
+    '../services/conversation': {
+      getConversation: async () => ({ session_id: session.session_id, events: [], next_cursor: null, has_more: false }),
+      askDashboard: async () => ({ request_id: 'request', session_id: session.session_id, source_frame_captured_at: new Date().toISOString(), answer: 'I detect a laptop.', language: 'en', capability: 'object_detection', uncertainty: 'detections', processing_ms: 1 }),
+      ...conversationOptions,
+    },
     '../services/linkContract': contract,
     '../services/polling': { poll: (task, onError) => { const controller = new AbortController(); const item = { controller, async run() { try { await task(controller.signal); } catch (error) { onError(error); } } }; tasks.push(item); void item.run(); return () => controller.abort(); } },
     '../components/DeviceLinking': { default: 'DeviceLinking' },
@@ -251,12 +257,88 @@ test('live session keeps its authenticated token and does not expose manual toke
   assert.equal(screen.props.dashboardToken, 'dashboard-only');
   assert.deepEqual(received, ['dashboard-only']);
   assert.equal(screen.viewers[0].closed, false);
-  assert.match(screen.text(), /Conversation features are not available in this dashboard/);
+  assert.match(screen.text(), /Live conversation/);
+  assert.match(screen.text(), /Conversation sharing must be enabled by the phone/i);
   const disclosures = screen.nodes().filter(node => node.type === 'details');
-  assert.equal(disclosures.length, 2, 'unavailable conversation details and diagnostics are disclosures');
-  assert.ok(disclosures.every(node => node.props.open !== true), 'details stay collapsed until opened');
-  assert.match(screen.text(), /conversation sharing requires separate permission/i);
+  assert.equal(disclosures.length, 1, 'only advanced diagnostics remain a disclosure');
+  assert.equal(screen.nodes().some(node => node.type === 'textarea'), true);
   screen.unmount();
+});
+
+test('dashboard conversation polls authorized events and sends a bounded local question', async () => {
+  const calls = [];
+  const screen = browser({ conversation: {
+    getConversation: async (_token, sessionId, after) => ({
+      session_id: sessionId,
+      events: after === null ? [{ event_id: 1, exchange_id: 'exchange', session_id: sessionId, role: 'assistant', text: 'I detect a laptop.', timestamp: new Date().toISOString(), provider: 'local_yolo', capability: 'object_detection', uncertainty: 'detections', processing_ms: 12, cloud_used: false, request_id: 'request', status: 'completed' }] : [],
+      next_cursor: after === null ? 1 : after,
+      has_more: false,
+    }),
+    askDashboard: async (...args) => { calls.push(args); return { request_id: 'request-2', session_id: args[1], source_frame_captured_at: new Date().toISOString(), answer: 'I detect a cup.', language: 'en', capability: 'object_detection', uncertainty: 'detections', processing_ms: 9 }; },
+  }});
+  await screen.flush();
+  assert.match(screen.text(), /I detect a laptop/);
+  const input = screen.nodes().find(node => node.type === 'textarea');
+  input.props.onChange({ target: { value: 'Is there a cup?' } });
+  screen.render();
+  const form = screen.nodes().find(node => node.type === 'form' && node.props.className === 'conversation-compose');
+  form.props.onSubmit({ preventDefault() {} });
+  await screen.flush();
+  assert.deepEqual(calls.map(call => call.slice(1, 3)), [['session', 'Is there a cup?']]);
+  screen.unmount();
+});
+
+test('conversation timeline follows session switching and excludes stale session events', async () => {
+  const second = { ...session, session_id: 'second' };
+  const screen = browser({
+    activeSessions: async () => [session, second],
+    conversation: {
+      getConversation: async (_token, sessionId) => ({ session_id: sessionId, events: [{ event_id: 1, exchange_id: sessionId, session_id: sessionId, role: 'assistant', text: `Answer for ${sessionId}`, timestamp: new Date().toISOString(), provider: 'local_yolo', capability: 'object_detection', uncertainty: 'detections', processing_ms: 1, cloud_used: false, request_id: 'request', status: 'completed' }], next_cursor: 1, has_more: false }),
+    },
+  });
+  await screen.flush();
+  assert.equal(screen.nodes().some(node => node.type === 'textarea'), false);
+  screen.nodes().find(node => node.type === 'select').props.onChange({ target: { value: 'second' } });
+  await screen.flush();
+  assert.match(screen.text(), /Answer for second/);
+  assert.doesNotMatch(screen.text(), /Answer for session/);
+  screen.unmount();
+});
+
+test('dashboard conversation API preserves bearer auth and never adds cloud consent', async () => {
+  const calls = [];
+  const api = compile('web/src/services/conversation.ts', {
+    './api.ts': { request: async (path, token, options) => {
+      calls.push({ path, token, options });
+      return path.endsWith('/conversation')
+        ? { session_id: 'session', events: [], next_cursor: null, has_more: false }
+        : { request_id: 'request', session_id: 'session', source_frame_captured_at: new Date().toISOString(), answer: 'A laptop.', language: 'en', capability: 'object_detection', uncertainty: 'detections', processing_ms: 4 };
+    } },
+  });
+  await api.getConversation('dashboard-token', 'session', null);
+  await api.askDashboard('dashboard-token', 'session', '  What objects do you see?  ');
+  assert.equal(calls[0].token, 'dashboard-token');
+  assert.equal(calls[1].token, 'dashboard-token');
+  assert.deepEqual(JSON.parse(calls[1].options.body), { question: 'What objects do you see?' });
+  assert.equal('cloud_consent' in JSON.parse(calls[1].options.body), false);
+});
+
+test('mobile conversation permission API uses the owning mobile bearer and validates both toggles', async () => {
+  const calls = [];
+  const api = compile('mobile/src/services/dashboardLinks.ts', {
+    './linkContract': contract,
+    './walklinApi': { apiRequest: async (path, options, token) => {
+      calls.push({ path, options, token });
+      return options.method === 'PUT'
+        ? { session_id: 'session', link_id: 'link', enabled: true, interactive_enabled: true }
+        : { session_id: 'session', links: [{ link_id: 'link', dashboard_device_id: 'dashboard', dashboard_name: 'Dashboard', enabled: false, interactive_enabled: false }] };
+    } },
+  });
+  assert.equal((await api.getConversationPermissions('mobile-token', 'session'))[0].interactive_enabled, false);
+  assert.equal((await api.updateConversationPermissions('mobile-token', 'session', 'link', true, true)).interactive_enabled, true);
+  assert.deepEqual(calls.map(call => call.path), ['/mobile/sessions/session/conversation-sharing', '/mobile/sessions/session/conversation-sharing']);
+  assert.ok(calls.every(call => call.token === 'mobile-token'));
+  assert.deepEqual(JSON.parse(calls[1].options.body), { link_id: 'link', enabled: true, interactive_enabled: true });
 });
 
 test('both contract parsers reject non-string codes and validate status responses with optional link_id', () => {

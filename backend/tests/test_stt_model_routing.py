@@ -42,6 +42,31 @@ def test_stt_models_are_loaded_once_per_name(monkeypatch):
         stt_worker._models.clear()
 
 
+def test_startup_warmup_materializes_both_model_generators(monkeypatch):
+    stt_worker._models.clear()
+    calls: list[tuple[str, str, str]] = []
+
+    class FakeModel:
+        def __init__(self, name: str):
+            self.name = name
+
+        def transcribe(self, path, *, language, task, vad_filter):
+            calls.append((self.name, language, task))
+            assert path.endswith(".wav")
+            assert vad_filter is True
+            return (iter(()), object())
+
+    monkeypatch.setattr(stt_worker, "_create_model", lambda name: FakeModel(name))
+    stt_worker._warm_models()
+    try:
+        assert calls == [("base", "en", "transcribe"), ("small", "en", "transcribe")]
+        assert stt_worker._warmup_ready is True
+        assert set(stt_worker._warmup_ms) == {"base", "small"}
+    finally:
+        stt_worker._models.clear()
+        stt_worker._warmup_ready = False
+
+
 def test_speech_client_sends_optional_model_override_without_changing_default(monkeypatch):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from app.ai_engine import speech_client

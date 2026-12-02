@@ -21,15 +21,21 @@ function cancelAnnouncement(owner: RequestOwner) {
 }
 
 export function useDashboardRequests(token: string | undefined, language: Language, voiceEnabled: boolean,
-  audioBusy: () => boolean, onAuthLost: () => void) {
+  handsFreeOrAudioBusy: boolean | (() => boolean), audioBusyOrAuthLost: (() => boolean) | (() => void),
+  maybeAuthLost?: () => void) {
+  // Keep the pre-hands-free hook signature working for existing screens and
+  // test harnesses: (token, language, voiceEnabled, audioBusy, onAuthLost).
+  const handsFreeEnabled = typeof handsFreeOrAudioBusy === 'boolean' ? handsFreeOrAudioBusy : false;
+  const audioBusy = (typeof handsFreeOrAudioBusy === 'function' ? handsFreeOrAudioBusy : audioBusyOrAuthLost) as () => boolean;
+  const onAuthLost = (typeof handsFreeOrAudioBusy === 'function' ? audioBusyOrAuthLost : maybeAuthLost) as () => void;
   const [requests, setRequests] = useState<DashboardRequest[]>([]);
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [approvedCount, setApprovedCount] = useState(0);
   const [visibleToken, setVisibleToken] = useState<string>();
   const live = useRef<RequestOwner | null>(null);
-  const announcements = useRef({ language, voiceEnabled, audioBusy });
-  useEffect(() => { announcements.current = { language, voiceEnabled, audioBusy }; }, [language, voiceEnabled, audioBusy]);
+  const announcements = useRef({ language, voiceEnabled, handsFreeEnabled, audioBusy });
+  useEffect(() => { announcements.current = { language, voiceEnabled, handsFreeEnabled, audioBusy }; }, [language, voiceEnabled, handsFreeEnabled, audioBusy]);
 
   useEffect(() => {
     let disposed = false;
@@ -55,7 +61,9 @@ export function useDashboardRequests(token: string | undefined, language: Langua
         setError(false);
         const speech = announcements.current;
         const next = owner.requests.find(item => !announced.has(item.request_id) && owner.deciding !== item.request_id);
-        if (next && speech.voiceEnabled && !speech.audioBusy() && !isSpeechActive()) {
+        // The automatic dashboard voice flow owns its announcement when
+        // Hands-Free Mode is enabled. This avoids two prompts for one request.
+        if (next && speech.voiceEnabled && !speech.handsFreeEnabled && !speech.audioBusy() && !isSpeechActive()) {
           announced.add(next.request_id);
           const announcement = { requestId: next.request_id, controller: new AbortController() };
           owner.announcement = announcement;

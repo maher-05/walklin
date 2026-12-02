@@ -300,9 +300,9 @@ def test_invalid_memory_secret_is_rejected(monkeypatch: pytest.MonkeyPatch) -> N
     async def scenario():
         with pytest.raises(memory.HTTPException) as error:
             await memory._owner(CLIENT, "mem_test", "x" * 32)
-        return error.value.status_code
+        return error.value.status_code, error.value.detail["code"]
 
-    assert asyncio.run(scenario()) == 401
+    assert asyncio.run(scenario()) == (401, "invalid_memory_identity")
 
 
 def test_runtime_owner_indexing_is_strict_and_generation_safe() -> None:

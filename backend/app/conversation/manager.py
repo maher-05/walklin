@@ -38,6 +38,7 @@ class ConversationManager:
         self._lock = RLock()
         self._next_event_id = 0
         self._permissions: dict[tuple[str, str], bool] = {}
+        self._chat_permissions: OrderedDict[tuple[str, str], bool] = OrderedDict()
         self._events: OrderedDict[tuple[str, str], deque[ConversationEvent]] = OrderedDict()
         self._closed_sessions: OrderedDict[str, None] = OrderedDict()
         self._suppressed: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -48,14 +49,18 @@ class ConversationManager:
         with self._lock:
             self._next_event_id = 0
             self._permissions.clear()
+            self._chat_permissions.clear()
             self._events.clear()
             self._closed_sessions.clear()
 
     def session_started(self, session_id: str) -> None:
         with self._lock:
             self._closed_sessions.pop(session_id, None)
-            for key in [key for key in self._permissions if key[0] == session_id]:
+            keys = {key for key in self._permissions if key[0] == session_id}
+            keys.update(key for key in self._chat_permissions if key[0] == session_id)
+            for key in keys:
                 self._permissions.pop(key, None)
+                self._chat_permissions.pop(key, None)
                 self._events.pop(key, None)
 
     def session_ended(self, session_id: str) -> None:
@@ -64,14 +69,20 @@ class ConversationManager:
             self._closed_sessions.move_to_end(session_id)
             while len(self._closed_sessions) > MAX_CLOSED_SESSIONS:
                 self._closed_sessions.popitem(last=False)
-            for key in [key for key in self._permissions if key[0] == session_id]:
+            keys = {key for key in self._permissions if key[0] == session_id}
+            keys.update(key for key in self._chat_permissions if key[0] == session_id)
+            for key in keys:
                 self._permissions.pop(key, None)
+                self._chat_permissions.pop(key, None)
                 self._events.pop(key, None)
 
     def revoke_link(self, link_id: str) -> None:
         with self._lock:
-            for key in [key for key in self._permissions if key[1] == link_id]:
+            keys = {key for key in self._permissions if key[1] == link_id}
+            keys.update(key for key in self._chat_permissions if key[1] == link_id)
+            for key in keys:
                 self._permissions.pop(key, None)
+                self._chat_permissions.pop(key, None)
                 self._events.pop(key, None)
 
     def set_sharing(self, session_id: str, link_id: str, enabled: bool) -> None:
@@ -94,6 +105,28 @@ class ConversationManager:
         with self._lock:
             return {
                 link_id: self._permissions.get((session_id, link_id), False)
+                for link_id in link_ids
+            }
+
+    def set_chat_permission(self, session_id: str, link_id: str, enabled: bool) -> None:
+        with self._lock:
+            key = (session_id, link_id)
+            if session_id in self._closed_sessions or not enabled:
+                self._chat_permissions.pop(key, None)
+                return
+            self._chat_permissions[key] = True
+            self._chat_permissions.move_to_end(key)
+            while len(self._chat_permissions) > MAX_SESSION_LINK_BUFFERS:
+                self._chat_permissions.popitem(last=False)
+
+    def chat_enabled(self, session_id: str, link_id: str) -> bool:
+        with self._lock:
+            return self._chat_permissions.get((session_id, link_id), False)
+
+    def chat_states(self, session_id: str, link_ids: list[str]) -> dict[str, bool]:
+        with self._lock:
+            return {
+                link_id: self._chat_permissions.get((session_id, link_id), False)
                 for link_id in link_ids
             }
 
@@ -242,6 +275,7 @@ class ConversationManager:
         while len(self._events) > MAX_SESSION_LINK_BUFFERS:
             key, _ = self._events.popitem(last=False)
             self._permissions.pop(key, None)
+            self._chat_permissions.pop(key, None)
 
 
 conversation_manager = ConversationManager()

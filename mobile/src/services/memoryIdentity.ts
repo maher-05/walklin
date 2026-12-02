@@ -36,7 +36,7 @@ async function registerIdentity(
   }
 
   if (!secret) {
-    const bytes = await Crypto.getRandomBytesAsync(32);
+    const bytes: Uint8Array = await Crypto.getRandomBytesAsync(32);
 
     secret = Array.from(
       bytes,

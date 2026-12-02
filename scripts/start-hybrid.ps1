@@ -307,7 +307,7 @@ try {
     if (-not $WithLocalWeb) { $composeServices += "web" }
     Invoke-Compose (@("up", "-d", "--no-build") + $composeServices)
     if (-not (Wait-Http "http://127.0.0.1:8090/docs" 45)) { Fail "Docker PaddleOCR did not become ready." }
-    if (-not (Wait-Http "http://127.0.0.1:8092/docs" 30)) { Fail "Docker Speech did not become ready." }
+    if (-not (Wait-Http "http://127.0.0.1:8092/ready" 210)) { Fail "Docker Speech did not complete Base/Small inference warm-up. Check: docker compose -f docker-compose.yml -f multimedia/docker-compose.yml --env-file docker/.env.docker logs --tail=120 stt" }
     if ($YoloRuntime -eq "Docker" -and -not (Wait-Http "http://127.0.0.1:8091/health" 150)) {
         Fail "Docker YOLO did not load its checkpoint. Check: docker compose -f docker-compose.yml -f multimedia/docker-compose.yml --env-file docker/.env.docker logs --tail=80 yolo"
     }

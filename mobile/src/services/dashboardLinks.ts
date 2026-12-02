@@ -42,3 +42,43 @@ export async function listDashboards(token: string) {
 export async function revokeDashboard(token: string, linkId: string) {
   await apiRequest(`/mobile/dashboard-links/${encodeURIComponent(linkId)}`, { method: 'DELETE', expectedStatus: 204 }, token);
 }
+
+export type ConversationPermission = {
+  link_id: string;
+  dashboard_device_id: string;
+  dashboard_name: string;
+  enabled: boolean;
+  interactive_enabled: boolean;
+};
+
+export async function getConversationPermissions(token: string, sessionId: string): Promise<ConversationPermission[]> {
+  const result = await apiRequest<{ session_id: string; links: ConversationPermission[] }>(
+    `/mobile/sessions/${encodeURIComponent(sessionId)}/conversation-sharing`, {}, token,
+  );
+  if (result?.session_id !== sessionId || !Array.isArray(result.links) || result.links.some(item =>
+    !item || typeof item.link_id !== 'string' || typeof item.dashboard_device_id !== 'string' ||
+    typeof item.dashboard_name !== 'string' ||
+    typeof item.enabled !== 'boolean' || typeof item.interactive_enabled !== 'boolean')) {
+    throw new Error('Invalid conversation permission response.');
+  }
+  return result.links;
+}
+
+export async function updateConversationPermissions(
+  token: string,
+  sessionId: string,
+  linkId: string,
+  enabled: boolean,
+  interactiveEnabled: boolean,
+) {
+  const result = await apiRequest<{ session_id: string; link_id: string; enabled: boolean; interactive_enabled: boolean }>(
+    `/mobile/sessions/${encodeURIComponent(sessionId)}/conversation-sharing`,
+    { method: 'PUT', body: JSON.stringify({ link_id: linkId, enabled, interactive_enabled: interactiveEnabled }) },
+    token,
+  );
+  if (result?.session_id !== sessionId || result.link_id !== linkId ||
+      typeof result.enabled !== 'boolean' || typeof result.interactive_enabled !== 'boolean') {
+    throw new Error('Invalid conversation permission update.');
+  }
+  return result;
+}

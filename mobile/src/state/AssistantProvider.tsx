@@ -24,10 +24,12 @@ function useAppState() {
         !pairedDevice && !signedOut && !automaticEnrollmentPaused) void enroll();
   }, [connection.ready, connection.url, connection.switching, health.status, pairedDevice, signedOut, automaticEnrollmentPaused, enroll]);
   const dashboardRequests = useDashboardRequests(connection.switching ? undefined : pairedDevice?.access_token,
-    preferences.language, preferences.loaded && preferences.voiceFeedbackEnabled, assistant.audio.hasActiveAudio,
+    preferences.language, preferences.loaded && preferences.voiceFeedbackEnabled,
+    preferences.loaded && preferences.wakeEnabled, assistant.audio.hasActiveAudio,
     assistant.invalidateAuthentication);
   const dashboardVoice = useDashboardVoice(connection.switching ? undefined : pairedDevice?.access_token, dashboardRequests.requests,
-    preferences.language === 'French', preferences.loaded && preferences.voiceFeedbackEnabled, assistant.audio,
+    preferences.language === 'French', preferences.loaded && preferences.voiceFeedbackEnabled,
+    preferences.loaded && preferences.wakeEnabled, assistant.audio,
     dashboardRequests.finishVoiceDecision, assistant.invalidateAuthentication);
   const saveBackend = (value: string) => backendConnection.save(value, AsyncStorage, assistant.canSwitchBackend, () => {
     clearSpeechReplay();

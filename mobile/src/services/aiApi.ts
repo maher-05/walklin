@@ -1,6 +1,6 @@
 import { fetch as expoFetch } from 'expo/fetch';
 import { File } from 'expo-file-system';
-import { ApiError, apiRequest, askWalklin, RequestCancelledError, RequestTimeoutError } from './walklinApi';
+import { ApiError, apiRequest, askWalklin, RequestCancelledError, RequestTimeoutError, type MemoryIdentity } from './walklinApi';
 
 export type AiAction =
   | { kind: 'ocr' | 'objects' }
@@ -76,11 +76,11 @@ async function sendTranscription(url: string, options: RequestInit) {
   return response;
 }
 
-export async function requestAi(sessionId: string, token: string, action: AiAction, signal: AbortSignal): Promise<AiResult> {
+export async function requestAi(sessionId: string, token: string, action: AiAction, signal: AbortSignal, memoryIdentity?: MemoryIdentity): Promise<AiResult> {
   let body: RequestInit['body'];
   let timeout = 25000;
   if (action.kind === 'visual-questions') {
-    const result = await askWalklin(sessionId, token, action.question, action.cloudConsent, signal);
+    const result = await askWalklin(sessionId, token, action.question, action.cloudConsent, signal, memoryIdentity);
     return { kind: action.kind, text: result.answer, language: result.language, cloudUsed: result.cloud_used };
   }
   if (action.kind === 'transcribe') {

@@ -31,6 +31,10 @@ router = APIRouter(
 )
 
 
+def _memory_error(status_code: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status_code, detail={"code": code, "message": message})
+
+
 class SessionStatus(str, Enum):
     ACTIVE = "active"
     ENDED = "ended"
@@ -111,14 +115,14 @@ async def create_session(
     if memory_owner_id or memory_secret:
         if not memory_owner_id or not memory_secret:
             sessions.pop(session.session_id, None)
-            raise HTTPException(401, "Persistent memory credentials are required together")
+            raise _memory_error(401, "memory_headers_missing", "Persistent memory credentials are required together")
         try:
             owner = await asyncio.to_thread(memory_store.authenticate, memory_owner_id, memory_secret)
             await asyncio.to_thread(memory_store.attach_session, session.session_id, owner.owner_id)
             session_memory_owner_id = owner.owner_id
         except PermissionError as exc:
             sessions.pop(session.session_id, None)
-            raise HTTPException(401, "Invalid persistent memory credentials") from exc
+            raise _memory_error(401, "invalid_memory_identity", "Invalid persistent memory credentials") from exc
         except ValueError as exc:
             sessions.pop(session.session_id, None)
             raise HTTPException(422, str(exc)) from exc

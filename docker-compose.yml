@@ -53,14 +53,17 @@ services:
     environment:
       WALKLIN_STT_ENGINE_TOKEN: ${WALKLIN_STT_ENGINE_TOKEN:-${WALKLIN_AI_ENGINE_TOKEN:?Set WALKLIN_AI_ENGINE_TOKEN in docker/.env.docker}}
       WALKLIN_WHISPER_MODEL: ${WALKLIN_WHISPER_MODEL:-base}
+      # Keep normal restarts offline when the persistent HF cache is present.
+      # Set HF_HUB_OFFLINE=0 explicitly only for an intentional cache fill.
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
     ports: ["127.0.0.1:8092:8092"]
     volumes: [walklin_huggingface_cache:/root/.cache/huggingface]
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/docs', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/ready', timeout=5)"]
       interval: 20s
-      timeout: 5s
-      retries: 10
-      start_period: 45s
+      timeout: 10s
+      retries: 12
+      start_period: 180s
 
   backend:
     profiles: ["full"]

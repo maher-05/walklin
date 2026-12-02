@@ -84,6 +84,7 @@ _MEMORY_DIAGNOSTIC_REASONS = {
     "Invalid or expired access token.": "invalid_bearer",
     "Invalid persistent memory credentials": "invalid_memory_identity",
     "Persistent memory credentials are required.": "memory_headers_missing",
+    "Persistent memory credentials are required together": "memory_headers_missing",
     "Persistent memory storage is unavailable": "memory_storage_unavailable",
     "Only the owning mobile client can access phone memory": "mobile_client_required",
     "Only a mobile client can register phone memory": "mobile_client_required",
@@ -96,6 +97,10 @@ _MEMORY_DIAGNOSTIC_REASONS = {
 
 
 def _memory_diagnostic_reason(status: int, detail: object) -> str:
+    if isinstance(detail, dict) and isinstance(detail.get("code"), str):
+        code = detail["code"]
+        if code in _MEMORY_DIAGNOSTIC_REASONS.values():
+            return code
     if isinstance(detail, str) and detail in _MEMORY_DIAGNOSTIC_REASONS:
         return _MEMORY_DIAGNOSTIC_REASONS[detail]
     if status == 422:

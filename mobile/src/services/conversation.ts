@@ -1,5 +1,5 @@
 export type ConversationPhase = 'idle' | 'recording' | 'finishing' | 'transcribing' | 'asking' | 'speaking';
-export type ConversationIssue = 'silence' | 'recording' | 'transcription' | 'frame' | 'question' | 'playback' | 'timeout' | 'authentication' | 'forbidden' | 'askUnavailable' | 'service';
+export type ConversationIssue = 'silence' | 'recording' | 'transcription' | 'frame' | 'question' | 'playback' | 'timeout' | 'authentication' | 'forbidden' | 'memory' | 'askUnavailable' | 'service';
 export type Answer = {
   answer: string;
   language: string;
@@ -11,7 +11,7 @@ export type Answer = {
   uncertainty?: string;
   cloud_used?: boolean;
   processing_ms?: number;
-  source_frame_captured_at?: string;
+  source_frame_captured_at?: string | null;
 };
 export type ConversationState = {
   phase: ConversationPhase;
@@ -51,6 +51,26 @@ const speechDefaults = {
   maxQuestionMs: 25000,
   maxOnsetGapMs: 500,
 };
+export type SpeechBoundaryState = { firstLoud: number | null; lastSpeech: number | null };
+export type SpeechBoundaryOptions = { thresholdDb: number; maxOnsetGapMs: number };
+export function observeSpeechBoundary(
+  state: SpeechBoundaryState,
+  metering: number | undefined,
+  now: number,
+  options: SpeechBoundaryOptions = speechDefaults,
+): SpeechBoundaryState {
+  let { firstLoud, lastSpeech } = state;
+  if (metering !== undefined && Number.isFinite(metering) && metering >= options.thresholdDb) {
+    if (lastSpeech !== null || (firstLoud !== null && now - firstLoud <= options.maxOnsetGapMs)) {
+      lastSpeech = now;
+    } else {
+      firstLoud = now;
+    }
+  } else if (lastSpeech === null) {
+    firstLoud = null;
+  }
+  return { firstLoud, lastSpeech };
+}
 export type ConversationTiming = {
   stage: Exclude<ConversationPhase, 'idle'> | 'rearm';
   elapsedMs: number;
@@ -197,15 +217,14 @@ export function createConversation({
     const metering = status.metering;
     if (status.durationMillis > turn.sampleTime) {
       turn.sampleTime = status.durationMillis;
-      if (metering !== undefined && Number.isFinite(metering) && metering >= detection.thresholdDb) {
-        if (turn.lastSpeech !== null || (turn.firstLoud !== null && time - turn.firstLoud <= detection.maxOnsetGapMs)) {
-          turn.lastSpeech = time;
-        } else {
-          turn.firstLoud = time;
-        }
-      } else if (turn.lastSpeech === null) {
-        turn.firstLoud = null;
-      }
+      const boundary = observeSpeechBoundary(
+        { firstLoud: turn.firstLoud, lastSpeech: turn.lastSpeech },
+        metering,
+        time,
+        detection,
+      );
+      turn.firstLoud = boundary.firstLoud;
+      turn.lastSpeech = boundary.lastSpeech;
     }
     const elapsed = time - turn.startedAt;
     if (!turn.automatic) {

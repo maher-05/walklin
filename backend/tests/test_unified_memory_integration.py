@@ -104,6 +104,7 @@ def test_missing_memory_credentials_are_rejected(monkeypatch):
                 None,
             )
         assert error.value.status_code == 401
+        assert error.value.detail["code"] == "memory_headers_missing"
 
     asyncio.run(scenario())
     historical_answer.assert_not_awaited()

@@ -4,6 +4,7 @@ import { ApiError, errorFeedback } from '../services/api';
 import { linkedPhones, activeSessions } from '../services/dashboardLinks';
 import { eligibleSessions, chooseSession, type ActiveSession, type PhoneLink } from '../services/linkContract';
 import { poll } from '../services/polling';
+import { askDashboard, getConversation, type ConversationEvent } from '../services/conversation';
 export type Overview = { token: string; phones: PhoneLink[]; sessions: number; streams: number; online: boolean };
 type ViewerError = { kind: 'interrupted' | 'fullscreen' | 'statistics' } | { kind: 'api'; cause: unknown };
 type Props = { onOpenLinking: () => void; language: 'en' | 'fr'; dashboardToken: string; onTokenChange: (token: string) => void; onOverview?: (overview: Overview) => void };
@@ -24,11 +25,20 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
   const [retry, setRetry] = useState(0);
   const [pausedSession, setPausedSession] = useState('');
   const [statistics, setStatistics] = useState<Record<string, number>>({});
+  const [conversationEvents, setConversationEvents] = useState<ConversationEvent[]>([]);
+  const [conversationError, setConversationError] = useState<unknown>(null);
+  const [conversationSending, setConversationSending] = useState(false);
+  const [conversationQuestion, setConversationQuestion] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const video = useRef<HTMLVideoElement>(null);
   const viewerRef = useRef<ReturnType<typeof createViewer> | null>(null);
   const viewerSessionRef = useRef('');
   const sessionsRef = useRef<ActiveSession[]>([]);
+  const conversationCursorRef = useRef<number | null>(null);
+  const conversationRefreshRef = useRef<(() => void) | null>(null);
+  const conversationTargetRef = useRef('');
+  const conversationListRef = useRef<HTMLDivElement>(null);
+  const conversationPinnedRef = useRef(true);
   useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
   const authLost = useCallback(() => onTokenChange(''), [onTokenChange]);
   const ready = eligibleSessions(sessions, phones);
@@ -72,6 +82,8 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
   useEffect(() => {
     if (!target) return;
     let disposed = false;
+    conversationTargetRef.current = target;
+    conversationPinnedRef.current = true;
     const viewer = createViewer({ sessionId: target, token,
       onStream: stream => {
         if (disposed || !video.current) return;
@@ -112,6 +124,72 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
       disposed = true; viewer.close(); viewerRef.current = null; viewerSessionRef.current = ''; if (element) element.srcObject = null;
     };
   }, [target, token, retry, authLost]);
+  useEffect(() => {
+    let disposed = false;
+    conversationRefreshRef.current = null;
+    conversationCursorRef.current = null;
+    void Promise.resolve().then(() => {
+      if (!disposed) { setConversationEvents([]); setConversationError(null); }
+    });
+    if (!target || !token) return () => { disposed = true; };
+    const merge = (events: ConversationEvent[]) => {
+      if (disposed) return;
+      setConversationEvents(current => {
+        const merged = new Map(current.map(event => [event.event_id, event]));
+        for (const event of events) if (event.session_id === target) merged.set(event.event_id, event);
+        return [...merged.values()].sort((a, b) => a.event_id - b.event_id).slice(-200);
+      });
+    };
+    const read = async (signal: AbortSignal) => {
+      const page = await getConversation(token, target, conversationCursorRef.current, signal);
+      if (disposed) return false;
+      merge(page.events);
+      conversationCursorRef.current = page.next_cursor;
+      setConversationError(null);
+      return true;
+    };
+    conversationRefreshRef.current = () => { void read(new AbortController().signal).catch(error => { if (!disposed) setConversationError(error); }); };
+    const stop = poll(read, error => {
+      if (disposed) return false;
+      setConversationError(error);
+      if (error instanceof ApiError && [401, 403, 404, 409].includes(error.status)) {
+        setConversationEvents([]);
+        conversationCursorRef.current = null;
+        if (error instanceof ApiError && error.status === 401) { authLost(); return false; }
+        return 6000;
+      }
+      return 8000;
+    }, 3000);
+    return () => { disposed = true; if (conversationTargetRef.current === target) conversationTargetRef.current = ''; conversationRefreshRef.current = null; stop(); };
+  }, [target, token, authLost]);
+  useEffect(() => {
+    const element = conversationListRef.current;
+    if (element && conversationPinnedRef.current) element.scrollTop = element.scrollHeight;
+  }, [conversationEvents]);
+  async function sendDashboardQuestion() {
+    const question = conversationQuestion.trim();
+    if (!target || !token || !question || conversationSending || question.length > 300) return;
+    const requestTarget = target;
+    const requestToken = token;
+    setConversationSending(true);
+    setConversationError(null);
+    setConversationQuestion('');
+    try {
+      await askDashboard(requestToken, requestTarget, question);
+      if (conversationTargetRef.current === requestTarget) conversationRefreshRef.current?.();
+    } catch (cause) {
+      if (conversationTargetRef.current === requestTarget) {
+        if (cause instanceof ApiError && [401, 403, 404, 409].includes(cause.status)) {
+          setConversationEvents([]);
+          conversationCursorRef.current = null;
+        }
+        setConversationError(cause);
+        setConversationQuestion(question);
+      }
+    } finally {
+      setConversationSending(false);
+    }
+  }
   const seconds = session ? Math.max(0, Math.floor((now - Date.parse(session.started_at)) / 1000)) : 0;
   const duration = `${Math.floor(seconds / 3600).toString().padStart(2, '0')}:${Math.floor(seconds % 3600 / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;
   const connectionLabels: Record<string, string> = french
@@ -141,6 +219,7 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
         : (french ? 'Démarrez l’assistant sur un téléphone autorisé pour afficher la vidéo.' : 'Start the assistant on an authorized phone to view video.');
   return <div className="page-stack">
     {token && discoveryError !== null && <p role="alert" className="error-text">{errorFeedback(discoveryError, french)}</p>}
+    <div className="live-session-grid">
     <section className="content-card camera-card" aria-labelledby="camera-title">
       <div className="live-heading"><div><h3 id="camera-title">{french ? 'Caméra en direct' : 'Live camera'}</h3></div><span className={`session-badge ${statusTone}`} role="status" aria-live="polite">{status}</span></div>
       {token && ready.length > 1 && <label className="session-select">{french ? 'Choisir une session' : 'Choose a session'}<select value={automatic} onChange={event => { setSelected(event.target.value); }}><option value="">{french ? 'Sélectionner…' : 'Select…'}</option>{ready.map(item => <option key={item.session_id} value={item.session_id}>{item.phone_name} · {new Date(item.started_at).toLocaleTimeString(language)}</option>)}</select></label>}
@@ -162,17 +241,28 @@ export default function LiveSessionPage({ onOpenLinking, language, dashboardToke
       {playViewer && <button type="button" className="primary-button" onClick={() => { void video.current?.play().catch(() => setPlaybackBlocked(true)); }}>{french ? 'Lire la vidéo' : 'Play video'}</button>}
       {linkPhone && <button type="button" className="primary-button" onClick={onOpenLinking}>{french ? 'Connecter un téléphone' : 'Connect a phone'}</button>}
     </section>
-    <details className="content-card ai-unavailable">
-      <summary>{french ? 'Fonctions de conversation indisponibles dans ce tableau de bord' : 'Conversation features are not available in this dashboard'}</summary>
-      <div className="camera-empty" role="note">
-        <p>{french
-          ? 'Les questions et r\u00e9ponses de la session ne sont pas disponibles dans ce tableau de bord.'
-          : 'Session questions and answers are unavailable in this dashboard.'}</p>
-        <p className="muted-note">{french
-          ? "L'autorisation de voir la cam\u00e9ra ne donne pas acc\u00e8s \u00e0 la conversation. Le partage de conversation n\u00e9cessite une autorisation distincte et une int\u00e9gration serveur qui ne sont pas encore disponibles."
-          : 'Camera viewing permission does not grant access to the conversation. Conversation sharing requires separate permission and a backend integration that are not available yet.'}</p>
-      </div>
-    </details>
+    <section className="content-card conversation-card" aria-labelledby="conversation-title">
+      <div className="live-heading"><div><h3 id="conversation-title">{french ? 'Conversation en direct' : 'Live conversation'}</h3><p className="muted-note">{french ? 'Le partage doit être autorisé par le téléphone.' : 'Conversation sharing must be enabled by the phone.'}</p></div></div>
+      {Boolean(conversationError && target) && <p role="alert" className="error-text">{String(conversationError instanceof ApiError && conversationError.status === 403
+        ? (french ? 'Le partage de conversation est désactivé ou les questions du dashboard ne sont pas autorisées.' : 'Conversation sharing is disabled, or dashboard questions are not allowed.')
+        : String(errorFeedback(conversationError, french)))}</p>}
+      {!target && <p className="camera-empty">{french ? 'Sélectionnez une session active pour voir la conversation.' : 'Select an active session to view its conversation.'}</p>}
+      {target && <>
+        <div ref={conversationListRef} className="conversation-list" role="log" aria-live="polite" aria-label={french ? 'Conversation de la session' : 'Session conversation'} onScroll={event => { const element = event.currentTarget; conversationPinnedRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80; }}>
+          {conversationEvents.length === 0 && <p className="muted-note">{french ? 'Aucun message partagé pour le moment.' : 'No shared messages yet.'}</p>}
+          {conversationEvents.filter(event => event.session_id === target).map(event => <article key={event.event_id} className={`conversation-message ${event.role === 'user' ? 'conversation-user' : 'conversation-assistant'}`}>
+            <div className="conversation-bubble"><div className="conversation-meta"><strong>{event.role === 'user' ? (french ? 'Téléphone' : 'Phone') : 'Walklin'}</strong><time dateTime={event.timestamp}>{new Date(event.timestamp).toLocaleTimeString(language)}</time></div><p>{event.text}</p>{event.role === 'assistant' && <small>{[event.provider, event.uncertainty].filter(Boolean).join(' · ')}</small>}</div>
+          </article>)}
+        </div>
+        <form className="conversation-compose" onSubmit={event => { event.preventDefault(); void sendDashboardQuestion(); }}>
+          <label htmlFor="dashboard-question">{french ? 'Question au téléphone' : 'Ask Walklin'}</label>
+          <textarea id="dashboard-question" value={conversationQuestion} maxLength={300} disabled={conversationSending} placeholder={french ? 'Décrivez la scène actuelle…' : 'Ask about the current scene…'} onChange={event => setConversationQuestion(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendDashboardQuestion(); } }} />
+          <div className="conversation-actions"><span className="muted-note">{conversationQuestion.length}/300 · {french ? 'Entrée pour envoyer, Maj+Entrée pour une nouvelle ligne.' : 'Enter sends; Shift+Enter adds a line.'}</span><button type="submit" className="primary-button" disabled={conversationSending || !conversationQuestion.trim() || conversationQuestion.length > 300}>{conversationSending ? (french ? 'Traitement…' : 'Processing…') : (french ? 'Envoyer' : 'Send')}</button></div>
+        </form>
+      </>}
+      {Boolean(conversationError && target) && <button type="button" className="secondary-button" onClick={() => conversationRefreshRef.current?.()}>{french ? 'Réessayer la conversation' : 'Retry conversation'}</button>}
+    </section>
+    </div>
     <details className="content-card diagnostics"><summary>{french ? 'Diagnostics avancés' : 'Advanced Diagnostics'}</summary>
       <p>WebRTC: {target ? state : 'offline'}</p><p>{french ? 'Session sélectionnée' : 'Selected session'}: {target || '—'}</p>
       <button className="secondary-button" disabled={!target} onClick={() => {

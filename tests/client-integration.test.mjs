@@ -793,7 +793,7 @@ test('the dashboard voice recording lease excludes manual capture and camera sta
 });
 
 test('mobile Stop 401 releases media, explains unconfirmed cleanup, and allows pairing again', async () => {
-  const screen = mobileScreen({ stopError: new ApiError(401) });
+  const screen = mobileScreen({ stopError: new ApiError(401, 'invalid_bearer') });
   try {
     await screen.pair(); await screen.current.handleMainPress();
     screen.peer.connectionState = 'connected'; screen.peer.onconnectionstatechange(); screen.render();

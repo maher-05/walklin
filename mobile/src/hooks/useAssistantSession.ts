@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useCameraPermissions } from 'expo-camera';
 import type { MediaStream, RTCPeerConnection } from 'react-native-webrtc';
-import { ApiError, autoEnrollMobile, createSession, endSession, transcribeAudio, askWalklin, runOcr, detectObjects, type PairedDevice, type WalklinSession, type TranscriptionResponse, type AskResponse, type OCRResponse, type ObjectsResponse } from '../services/walklinApi';
+import { ApiError, autoEnrollMobile, createSession, endSession, transcribeAudio, askWalklin, runOcr, detectObjects, isMemoryAuthorizationError, type PairedDevice, type WalklinSession, type TranscriptionResponse, type AskResponse, type OCRResponse, type ObjectsResponse } from '../services/walklinApi';
 import { switchCamera, captureCamera, createPublisherConnection, installPublisherDiagnostics, negotiatePublisher } from '../services/webrtcService';
 import { speak, stopSpeaking, subscribeSpeech, type SpeechStatus } from '../services/speechService';
 import { errorFeedback } from '../services/errorFeedback';
@@ -11,6 +11,9 @@ import type { AssistantState, Language } from '../types/assistant';
 import { releaseWakeAudio } from '../services/wakeAudioGuard';
 import { useLocalAudio } from './useLocalAudio';
 import { getOrRegisterMemoryIdentity, type MemoryIdentity } from '../services/memoryIdentity';
+
+const isPhoneAuthFailure = (error: unknown) => error instanceof ApiError &&
+  error.status === 401 && error.code === 'invalid_bearer';
 import { registerMemoryIdentity } from '../services/walklinApi';
 
 function authenticationExpired(expiresAt: number) {
@@ -258,7 +261,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     } catch (error) {
       if (requestId !== aiRequestRef.current || !mountedRef.current) return null;
       const message = error instanceof ApiError
-        ? (error.status === 401 ? 'Mobile authentication expired. Pair this phone again.' : `Transcription failed (HTTP ${error.status}).`)
+        ? (isMemoryAuthorizationError(error) ? 'Historical Memory is unavailable or disabled. Your live session remains active.' : isPhoneAuthFailure(error) ? 'Mobile authentication expired. Pair this phone again.' : `Transcription failed (HTTP ${error.status}).`)
         : error instanceof Error ? error.message : 'Transcription failed. Try recording again.';
       setTranscriptionError(message); throw error;
     } finally {
@@ -276,13 +279,14 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     aiAbortRef.current = controller;
     setAskingVisualQuestion(true); setVisualError(null); setVisualAnswer(null);
     try {
-      const result = await askWalklin(currentSession.session.session_id, currentSession.token, question, cloudConsent, requestSignal ?? controller.signal);
+      const identity = memoryOwnerRef.current?.device === deviceRef.current ? memoryOwnerRef.current.identity : undefined;
+      const result = await askWalklin(currentSession.session.session_id, currentSession.token, question, cloudConsent, requestSignal ?? controller.signal, identity);
       if (requestId !== aiRequestRef.current || sessionRef.current !== currentSession || !mountedRef.current) return null;
       setVisualAnswer(result); return result;
     } catch (error) {
       if (requestId !== aiRequestRef.current || !mountedRef.current) return null;
       const message = error instanceof ApiError
-        ? (error.status === 401 ? 'Mobile authentication expired. Pair this phone again.' : `Visual question failed (HTTP ${error.status}).`)
+        ? (isMemoryAuthorizationError(error) ? 'Historical Memory is unavailable or disabled. Your live session remains active.' : isPhoneAuthFailure(error) ? 'Mobile authentication expired. Pair this phone again.' : `Visual question failed (HTTP ${error.status}).`)
         : error instanceof Error ? error.message : 'Visual question failed. Try again.';
       setVisualError(message); throw error;
     } finally {
@@ -396,7 +400,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
           // Retain ownership if its compensating Stop fails; do not create again.
           if (mountedRef.current) {
             sessionRef.current = { session, token: pairedDevice.access_token };
-            if (error instanceof ApiError && error.status === 401) invalidateAuthentication();
+            if (isPhoneAuthFailure(error)) invalidateAuthentication();
             else {
               setActiveSession(session); setState('error');
               setSessionError(errorFeedback(error, preferencesRef.current.selectedLanguage));
@@ -449,7 +453,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
     } catch (error) {
       if (!current()) return;
       cleanupWebRTC();
-      if (error instanceof ApiError && error.status === 401) {
+      if (isPhoneAuthFailure(error)) {
         invalidateAuthentication();
         return;
       }
@@ -458,7 +462,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
           await endSession(session.session_id, pairedDevice.access_token);
           sessionRef.current = null;
         } catch (cleanupError) {
-          if (current() && cleanupError instanceof ApiError && cleanupError.status === 401) {
+          if (current() && isPhoneAuthFailure(cleanupError)) {
             invalidateAuthentication();
             return;
           }
@@ -518,7 +522,7 @@ export function useAssistantSession(selectedLanguage: Language, voiceFeedbackEna
         if (mountedRef.current) { setActiveSession(null); setState('stopped'); }
       }).catch(error => {
         if (!mountedRef.current || sessionRef.current !== pending) return;
-        if (error instanceof ApiError && error.status === 401) invalidateAuthentication();
+        if (isPhoneAuthFailure(error)) invalidateAuthentication();
         else setState('error');
       });
       if (mountedRef.current) setState(pending ? 'stopping' : 'stopped');

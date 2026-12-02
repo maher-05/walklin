@@ -310,6 +310,7 @@ test('manual, typed and hands-free Ask keep the camera and retry the same questi
         assert.ok(find(screen.current, 'text', 'The phone that owns the session must submit this request.'));
         assert.equal(find(screen.current, 'label', 'Retry request'), undefined);
         askStatus = 401;
+        askDetail = 'Invalid or expired access token.';
         await submit();
         assert.equal(authLoss, 1);
         assert.deepEqual(ended, []);
@@ -528,9 +529,11 @@ function dashboardVoiceFixture({ action = 'approve', prompt, denied = false, int
         return true;
       },
     },
+    '../services/conversation': load('services/conversation.ts'),
   }, args, {
     setTimeout(fn, delay) { timers.set(++timerId, { fn, delay }); return timerId; },
     clearTimeout(id) { timers.delete(id); },
+    clearInterval() {},
   });
   async function begin(item = request) { screen.current.begin(item); await screen.flush(); }
   async function utterance() { await screen.current.record(request.request_id); await screen.current.submit(request.request_id); await screen.flush(); }

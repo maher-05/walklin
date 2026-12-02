@@ -63,12 +63,13 @@ export type AskResponse = {
   question: string;
   answer: string;
   language: string;
-  capability: 'object_detection' | 'ocr' | 'visual_question' | 'local_fallback' | 'unsupported';
+  capability: 'object_detection' | 'ocr' | 'visual_question' | 'local_fallback' | 'unsupported' | 'history_search';
   provider: string;
   uncertainty: string;
   cloud_used: boolean;
   processing_ms: number;
-  source_frame_captured_at: string;
+  source_frame_captured_at: string | null;
+  history_results?: MemoryResult[];
 };
 
 export type OCRResponse = {
@@ -147,6 +148,9 @@ const aiDetails = new Map([
   ['Explicit cloud consent is required for Gemini visual inference', 'cloud_consent'],
   ['Visual provider authentication failed', 'provider_unavailable'],
   ['Configured visual model is unavailable', 'provider_unavailable'],
+  ['Image retrieval is disabled', 'retrieval_disabled'],
+  ['Persistent memory storage is unavailable', 'memory_storage_unavailable'],
+  ['OpenCLIP indexing is unavailable', 'openclip_unavailable'],
   ['No sampled camera frame is available', 'no_frame'],
   ['The latest camera frame is stale', 'stale_frame'],
   ['Session has ended', 'session_ended'],
@@ -167,6 +171,17 @@ export class RequestTimeoutError extends Error { }
 /** Client-side cancellation; this does not claim to cancel server processing. */
 export class RequestCancelledError extends Error {
   constructor() { super('Request cancelled.'); this.name = 'RequestCancelledError'; }
+}
+
+export function isMemoryAuthorizationError(error: unknown): boolean {
+  return error instanceof ApiError && [
+    'memory_headers_missing', 'invalid_memory_identity', 'retrieval_disabled',
+    'memory_storage_unavailable', 'openclip_unavailable',
+  ].includes(error.code ?? '');
+}
+
+export function isPhoneAuthorizationError(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401 && error.code === 'invalid_bearer';
 }
 
 export async function apiRequest<T>(
@@ -377,21 +392,31 @@ export async function askWalklin(
   question: string,
   cloudConsent = false,
   signal?: AbortSignal,
+  memoryIdentity?: MemoryIdentity,
 ): Promise<AskResponse> {
   const trimmed = question.trim();
   if (!trimmed || Array.from(trimmed).length > 300) throw new Error('Enter a question of 1 to 300 characters.');
   const result = await apiRequest<AskResponse>(
     `/sessions/${encodeURIComponent(sessionId)}/ask`,
-    { method: 'POST', body: JSON.stringify({ question: trimmed, cloud_consent: cloudConsent }), signal },
+    { method: 'POST', body: JSON.stringify({ question: trimmed, cloud_consent: cloudConsent }), signal,
+      headers: memoryIdentity ? {
+        'X-Walklin-Memory-Id': memoryIdentity.ownerId,
+        'X-Walklin-Memory-Secret': memoryIdentity.secret,
+      } : undefined },
     token,
     70000,
   );
+  const isHistory = result?.capability === 'history_search';
+  const validTimestamp = result?.source_frame_captured_at === null ||
+    (typeof result?.source_frame_captured_at === 'string' && Number.isFinite(Date.parse(result.source_frame_captured_at)));
   if (!result || result.session_id !== sessionId || typeof result.request_id !== 'string' ||
     result.question !== trimmed || typeof result.answer !== 'string' || !result.answer.trim() ||
     typeof result.language !== 'string' || typeof result.provider !== 'string' ||
     typeof result.uncertainty !== 'string' || typeof result.cloud_used !== 'boolean' ||
-    !Number.isFinite(result.processing_ms) || !Number.isFinite(Date.parse(result.source_frame_captured_at)) ||
-    !['object_detection', 'ocr', 'visual_question', 'local_fallback', 'unsupported'].includes(result.capability)) {
+    !Number.isFinite(result.processing_ms) || !validTimestamp ||
+    (!isHistory && result.source_frame_captured_at === null) ||
+    !['object_detection', 'ocr', 'visual_question', 'local_fallback', 'unsupported', 'history_search'].includes(result.capability) ||
+    (isHistory && result.history_results !== undefined && !Array.isArray(result.history_results))) {
     throw new Error('The Application Backend returned an invalid Ask Walklin response.');
   }
   return result;

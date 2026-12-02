@@ -17,6 +17,12 @@ from app.multimedia.runtime import multimedia_runtime
 router = APIRouter(prefix="/memory", tags=["Historical memory"])
 
 
+def _memory_error(status_code: int, code: str, message: str) -> HTTPException:
+    # Stable codes let clients distinguish persistent-memory failures from a
+    # genuinely expired phone bearer token without changing HTTP semantics.
+    return HTTPException(status_code, detail={"code": code, "message": message})
+
+
 class IdentityRequest(BaseModel):
     memory_secret: str = Field(min_length=32, max_length=256)
     memory_owner_id: str | None = Field(default=None, min_length=1, max_length=100)
@@ -59,11 +65,11 @@ async def _owner(
     if client.client_type != "mobile":
         raise HTTPException(403, "Only the owning mobile client can access phone memory")
     if not owner_id or not secret:
-        raise HTTPException(401, "Persistent memory credentials are required")
+        raise _memory_error(401, "memory_headers_missing", "Persistent memory credentials are required")
     try:
         return await asyncio.to_thread(memory_store.authenticate, owner_id, secret)
     except PermissionError as exc:
-        raise HTTPException(401, "Invalid persistent memory credentials") from exc
+        raise _memory_error(401, "invalid_memory_identity", "Invalid persistent memory credentials") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except MemoryStoreUnavailable as exc:
@@ -80,7 +86,7 @@ async def register_identity(
     try:
         owner = await asyncio.to_thread(memory_store.register, body.memory_secret, body.memory_owner_id)
     except PermissionError as exc:
-        raise HTTPException(401, "Invalid persistent memory credentials") from exc
+        raise _memory_error(401, "invalid_memory_identity", "Invalid persistent memory credentials") from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except MemoryStoreUnavailable as exc:

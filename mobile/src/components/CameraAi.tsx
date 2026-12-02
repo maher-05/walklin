@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { AppState, Text, TextInput } from 'react-native';
 import aiCopy from '../constants/aiCopy';
 import { requestAi, recordingFile, RecordingUnavailableError, validQuestion, type AiAction, type AiResult } from '../services/aiApi';
-import { ApiError, isInactiveSessionError, RequestTimeoutError } from '../services/walklinApi';
+import { ApiError, isInactiveSessionError, isMemoryAuthorizationError, RequestTimeoutError } from '../services/walklinApi';
 import { useWalklin } from '../state/AssistantProvider';
 import { Button, Card, Notice, styles } from './ui';
 
@@ -13,6 +13,7 @@ function requestError(error: unknown): keyof Copy {
   if (error instanceof RecordingUnavailableError) return 'recordingUnavailable';
   if (error instanceof RequestTimeoutError) return 'timeout';
   if (!(error instanceof ApiError)) return 'failed';
+  if (isMemoryAuthorizationError(error)) return 'memory';
   if (isInactiveSessionError(error)) return 'ended';
   switch (error.code) {
     case 'no_frame':
@@ -85,7 +86,7 @@ function SessionAi({ sessionId, token, language, openRecorder }: {
     setRetry(null);
     const current = () => flight.current === controller && assistant.ownsActiveCamera(sessionId, token);
     try {
-      const next = await requestAi(sessionId, token, action, controller.signal);
+      const next = await requestAi(sessionId, token, action, controller.signal, assistant.memoryIdentity ?? undefined);
       if (!current()) return;
       setResult(next);
       if (next.kind === 'ocr' && next.text.trim()) assistant.readRecognizedText(next.text, next.language);

@@ -9,8 +9,9 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app.api import ask, questions, visual_questions
+from app.api import ask, conversation, questions, visual_questions
 from app.conversation.manager import conversation_manager
+from app.conversation.manager import MAX_SESSION_LINK_BUFFERS
 from app.conversation.models import ConversationEvent
 from app.core.dashboard_links import dashboard_link_service
 from tests.conftest import pair_client
@@ -117,6 +118,139 @@ def test_sharing_is_off_until_phone_enables_it_and_events_poll_once(client, monk
     )
     assert repeated.status_code == 200
     assert repeated.json()["events"] == []
+
+
+def test_dashboard_chat_requires_separate_phone_permission_and_publishes_one_exchange(client, monkeypatch):
+    mobile, dashboard, _, session_id, link_id = _linked(client)
+    chat = client.post(
+        f"/api/v1/dashboard/sessions/{session_id}/ask",
+        headers=dashboard,
+        json={"question": "What objects do you see?"},
+    )
+    assert chat.status_code == 403
+    enabled = client.put(
+        f"/api/v1/mobile/sessions/{session_id}/conversation-sharing",
+        headers=mobile,
+        json={"link_id": link_id, "enabled": True, "interactive_enabled": True},
+    )
+    assert enabled.status_code == 200
+    assert enabled.json()["interactive_enabled"] is True
+    async def fake_dashboard_answer(*args, **kwargs):
+        assert kwargs["authorized_link_id"] == link_id
+        exchange = conversation_manager.begin_exchange(session_id, "What objects do you see?")
+        result = _question_result(session_id, "I detect a laptop.")
+        conversation_manager.complete_exchange(
+            exchange,
+            text=result.answer,
+            request_id=result.request_id,
+            provider="local_yolo",
+            capability=result.capability,
+            uncertainty=result.uncertainty,
+            processing_ms=result.processing_ms,
+            cloud_used=False,
+        )
+        return result
+
+    monkeypatch.setattr(conversation, "_answer_question", fake_dashboard_answer)
+    cloud_attempt = client.post(
+        f"/api/v1/dashboard/sessions/{session_id}/ask",
+        headers=dashboard,
+        json={"question": "What objects do you see?", "cloud_consent": True},
+    )
+    assert cloud_attempt.status_code == 422
+    chat = client.post(
+        f"/api/v1/dashboard/sessions/{session_id}/ask",
+        headers=dashboard,
+        json={"question": "What objects do you see?"},
+    )
+    assert chat.status_code == 200
+    assert chat.json()["answer"] == "I detect a laptop."
+    events = client.get(
+        f"/api/v1/dashboard/sessions/{session_id}/conversation", headers=dashboard
+    ).json()["events"]
+    assert [event["role"] for event in events] == ["user", "assistant"]
+    assert events[0]["exchange_id"] == events[1]["exchange_id"]
+
+
+def test_dashboard_chat_cannot_cross_phone_or_enable_itself(client):
+    mobile, dashboard, _, session_id, link_id = _linked(client)
+    other_dashboard, _ = pair_client(client, "dashboard", "other-dashboard")
+    assert client.post(
+        f"/api/v1/dashboard/sessions/{session_id}/ask",
+        headers=other_dashboard,
+        json={"question": "Read the text."},
+    ).status_code == 404
+    assert client.put(
+        f"/api/v1/mobile/sessions/{session_id}/conversation-sharing",
+        headers=dashboard,
+        json={"link_id": link_id, "enabled": True, "interactive_enabled": True},
+    ).status_code == 403
+    assert client.put(
+        f"/api/v1/mobile/sessions/{session_id}/conversation-sharing",
+        headers=mobile,
+        json={"link_id": link_id, "enabled": True, "interactive_enabled": True},
+    ).status_code == 200
+    assert client.delete(f"/api/v1/mobile/dashboard-links/{link_id}", headers=mobile).status_code == 204
+    assert client.post(
+        f"/api/v1/dashboard/sessions/{session_id}/ask",
+        headers=dashboard,
+        json={"question": "Read the text."},
+    ).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("status", "exception"),
+    [
+        (502, HTTPException(502, "inference failed")),
+        (504, HTTPException(504, "inference timed out")),
+    ],
+)
+def test_dashboard_chat_preserves_safe_provider_failure_status(client, monkeypatch, status, exception):
+    mobile, dashboard, _, session_id, link_id = _linked(client)
+    assert client.put(
+        f"/api/v1/mobile/sessions/{session_id}/conversation-sharing",
+        headers=mobile,
+        json={"link_id": link_id, "enabled": True, "interactive_enabled": True},
+    ).status_code == 200
+    monkeypatch.setattr(conversation, "_answer_question", AsyncMock(side_effect=exception))
+    response = client.post(
+        f"/api/v1/dashboard/sessions/{session_id}/ask",
+        headers=dashboard,
+        json={"question": "Describe the current scene."},
+    )
+    assert response.status_code == status
+
+
+def test_two_dashboards_have_independent_chat_permissions(client, monkeypatch):
+    mobile, dashboard_a, _, session_id, link_a = _linked(client)
+    dashboard_b, _ = pair_client(client, "dashboard", "dashboard-b")
+    request = client.post("/api/v1/dashboard/link-requests", headers=dashboard_b)
+    code = request.json()["approval_code"]
+    assert client.post(
+        "/api/v1/mobile/dashboard-links/preview", headers=mobile, json={"approval_code": code}
+    ).status_code == 200
+    link_b = client.post(
+        "/api/v1/mobile/dashboard-links/approve", headers=mobile, json={"approval_code": code}
+    ).json()["link_id"]
+    assert client.put(
+        f"/api/v1/mobile/sessions/{session_id}/conversation-sharing",
+        headers=mobile,
+        json={"link_id": link_a, "enabled": True, "interactive_enabled": True},
+    ).status_code == 200
+    monkeypatch.setattr(conversation, "_answer_question", AsyncMock(return_value=_question_result(session_id)))
+    assert client.post(
+        f"/api/v1/dashboard/sessions/{session_id}/ask", headers=dashboard_a,
+        json={"question": "What objects do you see?"},
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/dashboard/sessions/{session_id}/ask", headers=dashboard_b,
+        json={"question": "What objects do you see?"},
+    ).status_code == 403
+    assert client.put(
+        f"/api/v1/mobile/sessions/{session_id}/conversation-sharing",
+        headers=mobile,
+        json={"link_id": link_b, "enabled": True, "interactive_enabled": True},
+    ).status_code == 200
 
 
 def test_disabling_sharing_clears_events_and_does_not_backfill(client, monkeypatch):
@@ -345,6 +479,15 @@ def test_conversation_manager_bounds_events_and_rejects_late_completion():
     events = conversation_manager.poll("bounded", "link", None, 1000)[0]
     assert len(events) == 200
     assert events[0].text == "question-50"
+    conversation_manager.reset()
+
+
+def test_chat_permission_registry_is_bounded_even_without_live_event_buffers():
+    conversation_manager.reset()
+    for index in range(MAX_SESSION_LINK_BUFFERS + 10):
+        conversation_manager.set_chat_permission(f"chat-{index}", "link", True)
+    assert conversation_manager.chat_enabled("chat-0", "link") is False
+    assert conversation_manager.chat_enabled(f"chat-{MAX_SESSION_LINK_BUFFERS + 9}", "link") is True
     conversation_manager.reset()
 
 

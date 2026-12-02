@@ -18,6 +18,7 @@ from app.api.objects import _flight_gate as detection_flight_gate
 from app.api.ocr import _flight_gate as ocr_flight_gate
 from app.api.sessions import SessionStatus, lookup_session
 from app.core.auth import PairedClient, get_current_client
+from app.core.dashboard_links import dashboard_link_service
 from app.perception.grounded import FRENCH_LABELS, summary
 from app.streaming.manager import stream_manager
 from app.conversation.manager import conversation_manager
@@ -125,10 +126,19 @@ async def _answer_question(
     client: Annotated[PairedClient, Depends(get_current_client)],
     *,
     capture_conversation: bool = True,
+    authorized_device_id: str | None = None,
+    authorized_link_id: str | None = None,
 ) -> QuestionResponse:
     session = lookup_session(session_id)
-    if client.client_type != "mobile" or client.device_id != session.device_id:
+    if authorized_device_id is None and (client.client_type != "mobile" or client.device_id != session.device_id):
         raise HTTPException(403, "Only the owning mobile device can ask questions")
+    if authorized_device_id is not None and session.device_id != authorized_device_id:
+        raise HTTPException(403, "Dashboard is not linked to this phone session")
+    if authorized_link_id is not None:
+        if client.client_type != "dashboard" or dashboard_link_service.link_for(client, session.device_id) is None:
+            raise HTTPException(404, "Session not found")
+        if not conversation_manager.chat_enabled(session_id, authorized_link_id):
+            raise HTTPException(403, "Interactive dashboard questions are disabled")
     if session.status != SessionStatus.ACTIVE:
         raise HTTPException(409, "Session has ended")
     samples = stream_manager.get_samples(session_id)
@@ -207,6 +217,15 @@ async def _answer_question(
         if exchange is not None:
             conversation_manager.fail_exchange(exchange, "The assistant session ended before the answer was ready.")
         raise HTTPException(409, "Session ended while perception was processing")
+    if authorized_link_id is not None:
+        if dashboard_link_service.link_for(client, session.device_id) is None:
+            if exchange is not None:
+                conversation_manager.fail_exchange(exchange, "The dashboard authorization was revoked before the answer was ready.")
+            raise HTTPException(404, "Session not found")
+        if not conversation_manager.chat_enabled(session_id, authorized_link_id):
+            if exchange is not None:
+                conversation_manager.fail_exchange(exchange, "Dashboard questions were disabled before the answer was ready.")
+            raise HTTPException(403, "Interactive dashboard questions are disabled")
     result = QuestionResponse(request_id=str(uuid4()), session_id=session_id, source_frame_captured_at=sample.captured_at, answer=answer, language=language, capability=capability, uncertainty=uncertainty, detections=detections, ocr_text=text, processing_ms=round((time.perf_counter() - started) * 1000, 2))
     if exchange is not None:
         conversation_manager.complete_exchange(

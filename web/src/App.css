@@ -1048,6 +1048,25 @@ p, strong, h3, li { overflow-wrap: anywhere; }
 .ai-unavailable[open] .camera-empty { min-height: auto; align-items: flex-start; text-align: left; padding: 8px 0 0; }
 .ai-unavailable .camera-empty p { font-size: 14px; }
 .ai-unavailable .muted-note { color: #9fb0c8; }
+.live-session-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, .65fr); gap: 20px; align-items: start; }
+.conversation-card { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.conversation-card .muted-note { margin: 4px 0 0; }
+.conversation-list { min-height: 220px; max-height: min(58vh, 620px); overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 4px; scroll-behavior: smooth; }
+.conversation-message { display: flex; }
+.conversation-user { justify-content: flex-end; }
+.conversation-assistant { justify-content: flex-start; }
+.conversation-bubble { max-width: 92%; padding: 12px 14px; border-radius: 16px; background: #17273d; border: 1px solid #2b3d56; }
+.conversation-user .conversation-bubble { background: #163e48; border-color: #2b7180; }
+.conversation-bubble p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conversation-bubble small { display: block; color: #9fb0c8; margin-top: 8px; }
+.conversation-meta { display: flex; gap: 10px; align-items: baseline; color: #d6e2f2; font-size: 13px; }
+.conversation-meta time { color: #9fb0c8; font-size: 12px; }
+.conversation-compose { display: grid; gap: 8px; }
+.conversation-compose label { font-weight: 700; }
+.conversation-compose textarea { width: 100%; min-height: 80px; resize: vertical; border: 1px solid #2b3d56; border-radius: 12px; background: #0d1928; color: #f4f8ff; padding: 12px; font: inherit; }
+.conversation-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.conversation-actions .muted-note { flex: 1; }
+@media (max-width: 900px) { .live-session-grid { grid-template-columns: 1fr; } .conversation-list { max-height: 45vh; } }
 
 /* Keyboard focus is visible on every interactive control. */
 :where(button, a, input, select, summary, video[controls]):focus-visible {

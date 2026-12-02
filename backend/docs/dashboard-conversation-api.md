@@ -1,8 +1,9 @@
 # Live dashboard conversation sharing
 
 This feature lets an explicitly authorized dashboard read the live question and
-answer timeline for one active assistant session. It is separate from camera
-viewing authorization, Gemini cloud consent, and Historical Memory.
+answer timeline and, when separately enabled by the phone, submit local
+grounded questions for one active assistant session. It is separate from
+camera viewing authorization, Gemini cloud consent, and Historical Memory.
 
 Conversation data is transient in-memory data. It is bounded and is cleared on
 session end, link revocation, sharing disablement, backend restart, or process
@@ -41,7 +42,8 @@ Returns the approved dashboard links and their current per-session state:
       "link_id": "link_example",
       "dashboard_device_id": "dash_example",
       "dashboard_name": "Mario Dashboard",
-      "enabled": false
+      "enabled": false,
+      "interactive_enabled": false
     }
   ]
 }
@@ -54,18 +56,69 @@ The default is `enabled: false`.
 Request:
 
 ```json
-{"link_id": "link_example", "enabled": true}
+{"link_id": "link_example", "enabled": true, "interactive_enabled": true}
 ```
 
 Response:
 
 ```json
-{"session_id": "session_example", "link_id": "link_example", "enabled": true}
+{"session_id": "session_example", "link_id": "link_example", "enabled": true, "interactive_enabled": true}
 ```
 
 The session must be active, belong to the bearer device, and the link must be
 an approved link owned by that phone. A missing link returns `404`; a wrong
 client or wrong phone returns `403`; an ended session returns `409`.
+
+`interactive_enabled` is a separate, phone-controlled permission for the
+dashboard question box. Both `enabled` and `interactive_enabled` default to
+`false`; a dashboard cannot enable either permission. Setting either field to
+`false` revokes only that permission. The interactive question endpoint is
+local-only: it cannot submit Gemini consent, memory credentials, or a mobile
+bearer token.
+
+### `POST /api/v1/dashboard/sessions/{session_id}/ask`
+
+Required header:
+
+`Authorization: Bearer <dashboard-token>`
+
+Request:
+
+```json
+{"question": "What objects do you see?"}
+```
+
+The dashboard must be linked to the phone and the phone must have enabled
+`interactive_enabled` for this active session. The endpoint reuses the
+existing grounded local OCR/YOLO question service and returns the normal
+`QuestionResponse` shape:
+
+```json
+{
+  "request_id": "request_example",
+  "session_id": "session_example",
+  "source_frame_captured_at": "2026-12-01T10:42:17Z",
+  "answer": "I detect a laptop.",
+  "language": "en",
+  "capability": "object_detection",
+  "uncertainty": "detections",
+  "detections": [{"label": "laptop", "confidence": 0.91}],
+  "ocr_text": null,
+  "processing_ms": 1800.0
+}
+```
+
+This route never performs Gemini or Historical Memory retrieval. A missing
+permission returns `403`; an unlinked dashboard returns `404`; an ended
+session returns `409`; a duplicate in-flight question returns `409`; and a
+bounded concurrency overflow returns `429`. A stale or missing sampled frame
+uses the existing `409` response from the grounded question service. The
+question is captured in the transient timeline only for links with live
+conversation sharing enabled.
+
+The dashboard request schema rejects cloud-consent or memory-credential
+fields with `422`; those capabilities remain phone-owned and are not part of
+this route.
 
 ## Dashboard polling endpoint
 
@@ -144,6 +197,10 @@ tokens in URLs.
 - `404`: unknown session or dashboard is not linked to that phone.
 - `409`: session has ended.
 - `422`: invalid cursor or limit.
+
+For the dashboard question route, `403` also means the phone has not enabled
+interactive questions, and `429` means the bounded dashboard-question limit
+was reached.
 
 ## Which questions are captured
 

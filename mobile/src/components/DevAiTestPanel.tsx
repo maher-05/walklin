@@ -3,13 +3,14 @@ import { Text, TextInput, View } from 'react-native';
 import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Notice, styles } from './ui';
 import colors from '../constants/colors';
-import { ApiError } from '../services/walklinApi';
+import { ApiError, isMemoryAuthorizationError } from '../services/walklinApi';
 import type { ObjectsResponse, OCRResponse, TranscriptionResponse, AskResponse } from '../services/walklinApi';
 
 type BusyAction = 'ocr' | 'objects' | 'visual' | 'transcribe' | null;
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) {
+    if (isMemoryAuthorizationError(error)) return 'Historical Memory is unavailable or disabled. The live camera session remains active.';
     const messages: Record<number, string> = {
       401: 'Authentication expired. Pair the phone again.',
       409: 'No fresh camera frame is available, or the session ended.',
@@ -24,7 +25,7 @@ function errorText(error: unknown): string {
   return 'Development AI request failed. Check the backend and worker status.';
 }
 
-function ResultMeta({ timestamp, processingMs }: { timestamp?: string; processingMs?: number }) {
+function ResultMeta({ timestamp, processingMs }: { timestamp?: string | null; processingMs?: number }) {
   return <Text style={styles.body}>
     {timestamp ? `Frame: ${new Date(timestamp).toLocaleTimeString()} · ` : ''}
     {processingMs === undefined ? '' : `${processingMs} ms`}

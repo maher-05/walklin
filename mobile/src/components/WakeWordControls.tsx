@@ -4,7 +4,7 @@ import { requireOptionalNativeModule } from 'expo';
 import { useFocusEffect } from 'expo-router';
 import { useWalklin } from '../state/AssistantProvider';
 import { isSpeechActive, speakToCompletion } from '../services/speechService';
-import { ApiError, RequestTimeoutError, askWalklin, hasCameraFrame, isInactiveSessionError, transcribeAudio } from '../services/walklinApi';
+import { ApiError, RequestTimeoutError, askWalklin, hasCameraFrame, isInactiveSessionError, isMemoryAuthorizationError, transcribeAudio } from '../services/walklinApi';
 import { createConversation, initialConversation, type ConversationIssue, type ConversationPhase, type ConversationSession } from '../services/conversation';
 import { registerWakeAudioGuard } from '../services/wakeAudioGuard';
 import { createWakeController, initialWakeState, type WakeEngine } from '../services/wakeWord';
@@ -42,6 +42,7 @@ const text = {
       question: 'Walklin could not answer. Try a short question about visible objects or text.',
       playback: 'Voice playback was interrupted.', timeout: 'The request timed out. Try again.',
       authentication: 'Pair this phone again.', forbidden: aiCopy.English.forbidden,
+      memory: aiCopy.English.memory,
       askUnavailable: 'Ask Walklin is unavailable on the connected server. You can keep using the camera and retry when the service is available.',
       service: 'The question service is temporarily unavailable.',
     },
@@ -68,6 +69,7 @@ const text = {
       question: 'Walklin n’a pas pu répondre. Posez une question courte sur un objet visible ou un texte.',
       playback: 'Lecture audio interrompue.', timeout: 'Le délai a expiré. Réessayez.',
       authentication: 'Associez de nouveau ce téléphone.', forbidden: aiCopy.French.forbidden,
+      memory: aiCopy.French.memory,
       askUnavailable: 'Ask Walklin est indisponible sur le serveur connecté. Vous pouvez continuer à utiliser la caméra et réessayer lorsque le service sera disponible.',
       service: 'Le service de questions est temporairement indisponible.',
     },
@@ -135,7 +137,8 @@ export default function WakeWordControls() {
         ask: async (question, signal) => {
           await waitForFrame(id, token, signal);
           if (signal.aborted || !ready()) throw new ApiError(409, 'no_frame');
-          const result = await askWalklin(id, token, question, latest.current.preferences.getCloudConsent(), signal);
+          const result = await askWalklin(id, token, question, latest.current.preferences.getCloudConsent(), signal,
+            latest.current.assistant.memoryIdentity ?? undefined);
           return result;
         },
         speak,
@@ -157,7 +160,8 @@ export default function WakeWordControls() {
     function classify(error: unknown, phase: ConversationPhase): ConversationIssue {
       if (error instanceof RequestTimeoutError || (error instanceof ApiError && error.status === 504)) return 'timeout';
       if (error instanceof ApiError) {
-        if (error.status === 401) {
+        if (isMemoryAuthorizationError(error)) return 'memory';
+        if (error.status === 401 && error.code === 'invalid_bearer') {
           latest.current.assistant.invalidateAuthentication();
           return 'authentication';
         }

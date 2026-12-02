@@ -27,9 +27,10 @@ export default function DashboardRequests() {
         hint={request.dashboard_name} disabled={dashboardRequests.busy !== null} onPress={() => dashboardVoice.begin(request)} />}
       {dashboardVoice.view?.id === request.request_id && dashboardVoice.view.phase !== 'complete' && <>
         {dashboardVoice.view.prompt && <Notice text={dashboardVoice.view.prompt} />}
-        {dashboardVoice.view.phase === 'ready' && <Button label={french ? 'Enregistrer la commande' : 'Record command'}
+        {dashboardVoice.view.automatic && dashboardVoice.view.phase === 'recording' && <Notice text={french ? 'Écoute automatique…' : 'Listening automatically…'} />}
+        {!dashboardVoice.view.automatic && dashboardVoice.view.phase === 'ready' && <Button label={french ? 'Enregistrer la commande' : 'Record command'}
           onPress={() => { void dashboardVoice.record(request.request_id); }} />}
-        {dashboardVoice.view.phase === 'recording' && <Button label={french ? 'Terminer l’enregistrement' : 'Finish recording'}
+        {!dashboardVoice.view.automatic && dashboardVoice.view.phase === 'recording' && <Button label={french ? 'Terminer l’enregistrement' : 'Finish recording'}
           onPress={() => { void dashboardVoice.submit(request.request_id); }} />}
         {dashboardVoice.view.phase === 'processing' && <Notice text={french ? 'Vérification de la commande…' : 'Checking the command…'} />}
         <Button label={french ? 'Annuler la réponse vocale' : 'Cancel voice response'} variant="secondary"

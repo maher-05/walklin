@@ -5,6 +5,7 @@ import { isPendingRequest, type DashboardRequest } from '../services/dashboardLi
 import { confirmDashboardVoice, discardDashboardRecording, interpretDashboardVoice, type VoiceAction } from '../services/dashboardVoice';
 import { isSpeechActive, reserveSpeech, speakToCompletion } from '../services/speechService';
 import { ApiError, RequestTimeoutError } from '../services/walklinApi';
+import { observeSpeechBoundary } from '../services/conversation';
 
 type Audio = ReturnType<typeof useLocalAudio>;
 type Challenge = Extract<Awaited<ReturnType<typeof interpretDashboardVoice>>, { status: 'awaiting_confirmation' }>['challenge'];
@@ -18,9 +19,11 @@ type Run = {
   releaseSpeech: () => void;
   challenge?: Challenge;
   phase: Phase;
+  automatic: boolean;
   instruction?: string;
   deadline?: ReturnType<typeof setTimeout>;
   recordingTime?: ReturnType<typeof setTimeout>;
+  silenceMonitor?: ReturnType<typeof setInterval>;
 };
 
 function errorMessage(status: number, french: boolean) {
@@ -46,17 +49,28 @@ function errorMessage(status: number, french: boolean) {
 }
 
 export function useDashboardVoice(token: string | undefined, requests: DashboardRequest[], french: boolean, voiceEnabled: boolean,
-  audio: Audio, onDecision: (id: string, action: VoiceAction) => void, onAuthLost: () => void) {
+  handsFreeOrAudio: boolean | Audio,
+  audioOrDecision: Audio | ((id: string, action: VoiceAction) => void),
+  decisionOrAuthLost: ((id: string, action: VoiceAction) => void) | (() => void),
+  maybeAuthLost?: () => void) {
+  // Keep the previous signature working for existing consumers:
+  // (token, requests, french, voiceEnabled, audio, onDecision, onAuthLost).
+  const handsFreeEnabled = typeof handsFreeOrAudio === 'boolean' ? handsFreeOrAudio : false;
+  const audio = (typeof handsFreeOrAudio === 'boolean' ? audioOrDecision : handsFreeOrAudio) as Audio;
+  const onDecision = (typeof handsFreeOrAudio === 'boolean' ? decisionOrAuthLost : audioOrDecision) as (id: string, action: VoiceAction) => void;
+  const onAuthLost = (typeof handsFreeOrAudio === 'boolean' ? maybeAuthLost : decisionOrAuthLost) as () => void;
   const current = useRef<Run | null>(null);
-  const latest = useRef({ token, requests, voiceEnabled, audio, onDecision, onAuthLost });
-  const [view, setView] = useState<{ id: string; phase: Phase; prompt: string } | null>(null);
+  const latest = useRef({ token, requests, voiceEnabled, handsFreeEnabled, audio, onDecision, onAuthLost });
+  const [view, setView] = useState<{ id: string; phase: Phase; prompt: string; automatic: boolean } | null>(null);
   const [feedback, setFeedback] = useState('');
-  useLayoutEffect(() => { latest.current = { token, requests, voiceEnabled, audio, onDecision, onAuthLost }; },
-    [token, requests, voiceEnabled, audio, onDecision, onAuthLost]);
+  const beginRef = useRef<(request: DashboardRequest, automatic?: boolean) => void>(() => {});
+  useLayoutEffect(() => { latest.current = { token, requests, voiceEnabled, handsFreeEnabled, audio, onDecision, onAuthLost }; },
+    [token, requests, voiceEnabled, handsFreeEnabled, audio, onDecision, onAuthLost]);
 
   function valid(run: Run) {
     return current.current === run && !run.controller.signal.aborted && AppState.currentState === 'active' &&
       latest.current.token === run.token && isPendingRequest(run.request) &&
+      (!run.automatic || (latest.current.voiceEnabled && latest.current.handsFreeEnabled && latest.current.audio.micPermission === true)) &&
       (!run.challenge || Date.now() < run.challenge.expiresAt);
   }
 
@@ -65,6 +79,7 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
     current.current = null;
     clearTimeout(run.deadline);
     clearTimeout(run.recordingTime);
+    clearInterval(run.silenceMonitor);
     run.controller.abort();
     if (update) setView(null);
     const capture = latest.current.audio;
@@ -87,9 +102,15 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
         !requests.some(request => request.request_id === run.request.request_id)))) releaseRef.current(run);
   }, [requests, token]);
 
+  useEffect(() => {
+    if (!voiceEnabled || !handsFreeEnabled || !token || AppState.currentState !== 'active' || current.current) return;
+    const pending = requests.find(request => isPendingRequest(request));
+    if (pending) beginRef.current(pending, true);
+  }, [requests, token, voiceEnabled, handsFreeEnabled]);
+
   function setPhase(run: Run, phase: Phase) {
     run.phase = phase;
-    setView({ id: run.request.request_id, phase, prompt: run.instruction ?? '' });
+    setView({ id: run.request.request_id, phase, prompt: run.instruction ?? '', automatic: run.automatic });
   }
 
   function scheduleExpiry(run: Run) {
@@ -105,15 +126,25 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
   async function prompt(run: Run, message: string) {
     run.instruction = message;
     setPhase(run, 'prompting');
+    let prompted = true;
     if (latest.current.voiceEnabled) {
-      await speakToCompletion(message, run.language === 'fr' ? 'french' : 'english', run.controller.signal, run.capture.owner);
+      prompted = await speakToCompletion(message, run.language === 'fr' ? 'french' : 'english', run.controller.signal, run.capture.owner);
     }
-    if (valid(run)) setPhase(run, 'ready');
+    if (run.automatic && !prompted) {
+      setFeedback(run.language === 'fr' ? 'La confirmation vocale est indisponible. Utilisez les boutons.' : 'Voice feedback is unavailable. Use the buttons.');
+      release(run);
+      return;
+    }
+    if (valid(run)) {
+      setPhase(run, 'ready');
+      if (run.automatic) void record(run.request.request_id);
+    }
   }
 
-  function begin(request: DashboardRequest) {
+  function begin(request: DashboardRequest, automatic = false) {
     if (!token || current.current || AppState.currentState !== 'active' || !isPendingRequest(request) ||
-        !requests.some(item => item.request_id === request.request_id)) return;
+        !requests.some(item => item.request_id === request.request_id) ||
+        (automatic && (!voiceEnabled || !handsFreeEnabled || audio.micPermission !== true))) return;
     setFeedback('');
     const capture = audio.reserveRecording(discardDashboardRecording);
     const releaseSpeech = capture && reserveSpeech(capture.owner);
@@ -123,12 +154,51 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
       return;
     }
     const run: Run = { request, token, language: french ? 'fr' : 'en', controller: new AbortController(),
-      capture, releaseSpeech, phase: 'prompting' };
+      capture, releaseSpeech, phase: 'prompting', automatic };
     current.current = run;
     scheduleExpiry(run);
     void prompt(run, french
       ? `${request.dashboard_name}. Enregistrez « J’autorise cette demande » ou « Je refuse cette demande ».`
       : `${request.dashboard_name}. Record “Approve this dashboard request” or “Reject this dashboard request”.`);
+  }
+
+  beginRef.current = begin;
+
+  function monitorAutomaticRecording(run: Run) {
+    clearInterval(run.silenceMonitor);
+    const startedAt = Date.now();
+    let boundary = { firstLoud: null as number | null, lastSpeech: null as number | null };
+    run.silenceMonitor = setInterval(() => {
+      if (!valid(run) || run.phase !== 'recording') {
+        clearInterval(run.silenceMonitor);
+        return;
+      }
+      const status = latest.current.audio.recorderState;
+      const now = Date.now();
+      if (!status.isRecording) {
+        clearInterval(run.silenceMonitor);
+        setFeedback(run.language === 'fr' ? 'Le microphone s’est arrêté. Réessayez.' : 'The microphone stopped before a command was heard. Try again.');
+        release(run);
+        return;
+      }
+      boundary = observeSpeechBoundary(boundary, status.metering, now, { thresholdDb: -42, maxOnsetGapMs: 500 });
+      if (boundary.lastSpeech === null && now - startedAt >= 5000) {
+        clearInterval(run.silenceMonitor);
+        setFeedback(run.language === 'fr' ? 'Aucune parole détectée. Réessayez.' : 'No speech detected. Try again.');
+        release(run);
+      } else if (boundary.lastSpeech !== null && now - boundary.lastSpeech >= 1150) {
+        clearInterval(run.silenceMonitor);
+        void submit(run.request.request_id);
+      } else if (now - startedAt >= 8000) {
+        clearInterval(run.silenceMonitor);
+        if (boundary.lastSpeech === null) {
+          setFeedback(run.language === 'fr' ? 'Aucune parole détectée. Réessayez.' : 'No speech detected. Try again.');
+          release(run);
+        } else {
+          void submit(run.request.request_id);
+        }
+      }
+    }, 100);
   }
 
   async function record(id: string) {
@@ -146,13 +216,15 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
       return;
     }
     setPhase(run, 'recording');
-    run.recordingTime = setTimeout(() => { void submit(id); }, 8000);
+    if (run.automatic) monitorAutomaticRecording(run);
+    else run.recordingTime = setTimeout(() => { void submit(id); }, 8000);
   }
 
   async function submit(id: string) {
     const run = current.current;
     if (!run || run.request.request_id !== id || run.phase !== 'recording' || !valid(run)) return;
     clearTimeout(run.recordingTime);
+    clearInterval(run.silenceMonitor);
     setPhase(run, 'processing');
     const fr = run.language === 'fr';
     let uri: string | null | undefined;

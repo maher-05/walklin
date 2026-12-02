@@ -367,6 +367,7 @@ def test_runtime_real_mode_uses_the_optional_repository(monkeypatch) -> None:
         runtime = MultimediaRuntime()
         monkeypatch.setenv("WALKLIN_MULTIMEDIA_MODE", "real")
         monkeypatch.setattr("app.multimedia.runtime.PostgresMultimediaRepository", RealRepository)
+        monkeypatch.setattr("app.multimedia.runtime.memory_store.enabled_owner_ids", lambda: set())
         await runtime.start(manager)
         assert runtime.coordinator is not None
         assert isinstance(runtime.coordinator.repository, RealRepository)

@@ -1,6 +1,6 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Linking, Pressable, Switch, Text, View } from 'react-native';
+import { Linking, Modal, Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { useWalklin } from '../state/AssistantProvider';
 import { Badge, Button, Card, Heading, Notice, Screen, styles } from '../components/ui';
 import { getAvailableSpeechVoices, isSpeechActive, reserveSpeech, speak, type SpeechLanguage, type SpeechSpeed, type SpeechVoice } from '../services/speechService';
@@ -19,16 +19,44 @@ export default function SettingsScreen() {
   const french = p.language === 'French';
   const cloudLabel = french ? 'Autoriser Gemini' : 'Allow Gemini';
   const wakeLabel = french ? 'Mode mains libres' : 'Hands-Free Mode';
+  const { englishVoiceId, frenchVoiceId, setEnglishVoice, setFrenchVoice } = p;
   const [voices, setVoices] = useState<SpeechVoice[]>([]);
   const [voicesBusy, setVoicesBusy] = useState(false);
   const [voicesError, setVoicesError] = useState(false);
+  const [openLanguage, setOpenLanguage] = useState<SpeechLanguage | null>(null);
   const refreshVoices = useCallback(async () => {
     setVoicesBusy(true); setVoicesError(false);
     const found = await getAvailableSpeechVoices();
     setVoices(found); setVoicesError(found.length === 0); setVoicesBusy(false);
-  }, []);
+    if (englishVoiceId && !found.some(voice => voice.identifier === englishVoiceId)) setEnglishVoice(null);
+    if (frenchVoiceId && !found.some(voice => voice.identifier === frenchVoiceId)) setFrenchVoice(null);
+  }, [englishVoiceId, frenchVoiceId, setEnglishVoice, setFrenchVoice]);
   useFocusEffect(useCallback(() => { void refreshVoices(); }, [refreshVoices]));
-  const languageVoices = (language: SpeechLanguage) => voices.filter(voice => voice.language.toLowerCase().startsWith(language === 'french' ? 'fr' : 'en'));
+  const languageVoices = (language: SpeechLanguage) => {
+    const seen = new Set<string>();
+    return voices
+      .filter(voice => voice.language.toLowerCase().startsWith(language === 'french' ? 'fr' : 'en'))
+      .filter(voice => { if (seen.has(voice.identifier)) return false; seen.add(voice.identifier); return true; })
+      .sort((left, right) => {
+        const rank = (voice: SpeechVoice) => {
+          const details = voice as SpeechVoice & { requiresNetwork?: boolean; localService?: boolean };
+          if (details.localService === true || details.requiresNetwork === false) return 0;
+          if (details.requiresNetwork === true || details.localService === false) return 2;
+          return 1;
+        };
+        return rank(left) - rank(right) || left.language.localeCompare(right.language) || left.name.localeCompare(right.name);
+      });
+  };
+  const voiceDetails = (voice: SpeechVoice) => {
+    const details = voice as SpeechVoice & { requiresNetwork?: boolean; localService?: boolean };
+    if (details.localService === true || details.requiresNetwork === false) return t.voiceOffline;
+    if (details.requiresNetwork === true || details.localService === false) return t.voiceNetwork;
+    return voice.quality;
+  };
+  const voiceLabel = (language: SpeechLanguage, selected: string | null) => {
+    const voice = languageVoices(language).find(item => item.identifier === selected);
+    return voice ? `${voice.language} — ${voice.name}` : t.voiceAuto;
+  };
   const previewVoice = (language: SpeechLanguage) => {
     if (!p.voiceFeedbackEnabled || a.audio.hasActiveAudio() || isSpeechActive()) return;
     const release = reserveSpeech(SETTINGS_SPEECH_OWNER);
@@ -39,10 +67,24 @@ export default function SettingsScreen() {
     const available = languageVoices(language);
     return <View style={{ gap: 8 }}>
       <Text style={styles.label}>{language === 'french' ? 'Voix française' : 'English voice'}</Text>
-      <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected === null }} onPress={() => setSelected(null)} style={[styles.button, styles.secondary, selected === null && { borderColor: colors.primary }]}><Text style={styles.label}>{t.voiceAuto}</Text></Pressable>
-      {available.map(voice => <Pressable key={voice.identifier} accessibilityRole="radio" accessibilityState={{ checked: selected === voice.identifier }} onPress={() => setSelected(voice.identifier)} style={[styles.button, styles.secondary, selected === voice.identifier && { borderColor: colors.primary }]}><Text style={styles.label}>{voice.name}</Text><Text style={styles.body}>{voice.language}{voice.quality ? ` · ${voice.quality}` : ''}</Text></Pressable>)}
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: openLanguage === language }} onPress={() => setOpenLanguage(language)} style={[styles.button, styles.secondary, { alignItems: 'flex-start' }]}>
+        <Text style={[styles.label, { flex: 1 }]} numberOfLines={2}>{voiceLabel(language, selected)}</Text><Text style={styles.label}>⌄</Text>
+      </Pressable>
       {available.length === 0 && !voicesBusy && <Text style={styles.body}>{t.voiceNone}</Text>}
-      <Button label={t.voicePreview} variant="secondary" disabled={!p.voiceFeedbackEnabled || a.audio.hasActiveAudio() || isSpeechActive()} onPress={() => previewVoice(language)} />
+      <Modal visible={openLanguage === language} transparent animationType="slide" onRequestClose={() => setOpenLanguage(null)}>
+        <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: '#00000099' }}>
+          <View style={{ maxHeight: '82%', backgroundColor: colors.card, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, gap: 12 }}>
+            <View style={styles.row}><Text accessibilityRole="header" style={[styles.sectionTitle, { flex: 1 }]}>{language === 'french' ? 'Voix française' : 'English voice'}</Text><Pressable accessibilityRole="button" accessibilityLabel={t.close} onPress={() => setOpenLanguage(null)}><Text style={styles.label}>×</Text></Pressable></View>
+            <ScrollView nestedScrollEnabled contentContainerStyle={{ gap: 8 }}>
+              <Pressable accessibilityRole="radio" accessibilityState={{ checked: selected === null }} onPress={() => { setSelected(null); setOpenLanguage(null); }} style={[styles.button, styles.secondary, selected === null && { borderColor: colors.primary }]}><Text style={[styles.label, { flex: 1 }]}>{t.voiceAuto}</Text></Pressable>
+              {available.map(voice => <Pressable key={voice.identifier} accessibilityRole="radio" accessibilityState={{ checked: selected === voice.identifier }} onPress={() => { setSelected(voice.identifier); setOpenLanguage(null); }} style={[styles.button, styles.secondary, { alignItems: 'flex-start' }, selected === voice.identifier && { borderColor: colors.primary }]}>
+                <View style={{ flex: 1, minWidth: 0 }}><Text style={styles.label} numberOfLines={2}>{voice.language} — {voice.name}</Text><Text style={styles.body} numberOfLines={2}>{voiceDetails(voice)}</Text></View>
+              </Pressable>)}
+              {available.length === 0 && <Text style={styles.body}>{t.voiceNone}</Text>}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>;
   };
   return <Screen>
@@ -69,8 +111,9 @@ export default function SettingsScreen() {
       <Text style={styles.label}>{t.speed}</Text><View accessibilityRole="radiogroup" style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{(['slow', 'normal', 'fast'] as SpeechSpeed[]).map(speed => <Pressable key={speed} accessibilityRole="radio" accessibilityState={{ checked: speed === p.speechSpeed }} onPress={() => p.setSpeed(speed)} style={[styles.button, styles.secondary, { flex: 1, minWidth: 90 }, speed === p.speechSpeed && { borderColor: colors.primary }]}><Text style={styles.label}>{t[speed]}</Text></Pressable>)}</View>
       {voicesBusy && <Text style={styles.body}>{t.voiceLoading}</Text>}
       {voicesError && <Notice text={t.voiceUnavailable} />}
-      {voiceSelector('english', p.englishVoiceId, p.setEnglishVoice)}
-      {voiceSelector('french', p.frenchVoiceId, p.setFrenchVoice)}
+      {voiceSelector('english', englishVoiceId, setEnglishVoice)}
+      {voiceSelector('french', frenchVoiceId, setFrenchVoice)}
+      <Button label={t.voicePreview} variant="secondary" disabled={!p.voiceFeedbackEnabled || a.audio.hasActiveAudio() || isSpeechActive()} onPress={() => previewVoice(french ? 'french' : 'english')} />
       <Button label={t.voiceRefresh} variant="secondary" busy={voicesBusy} disabled={voicesBusy || a.audio.hasActiveAudio() || isSpeechActive()} onPress={() => { void refreshVoices(); }} />
       <Button label={t.testVoice} variant="secondary" disabled={a.audio.hasActiveAudio() || isSpeechActive()} onPress={() => { previewVoice(french ? 'french' : 'english'); }} />
       {(a.speechStatus === 'error' || a.speechStatus === 'unavailable') && <Notice text={t.voiceUnavailable} />}

@@ -12,7 +12,7 @@ export default function DashboardRequests() {
   const french = preferences.language === 'French';
   return <>
     {dashboardRequests.error && <Notice error text={french ? 'Demandes de connexion indisponibles.' : 'Connection requests are temporarily unavailable.'} />}
-    {dashboardVoice.feedback && <Notice text={dashboardVoice.feedback} />}
+    {dashboardVoice.feedback && (!dashboardVoice.feedbackRequestId || dashboardRequests.requests.some(request => request.request_id === dashboardVoice.feedbackRequestId)) && <Notice text={dashboardVoice.feedback} />}
     {dashboardRequests.requests.map(request => <Card key={request.request_id}>
       <Text accessibilityRole="header" accessibilityLiveRegion="polite" style={styles.sectionTitle}>{request.dashboard_name}</Text>
       <Text style={styles.body}>{french

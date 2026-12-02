@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import type { useLocalAudio } from './useLocalAudio';
 import { isPendingRequest, type DashboardRequest } from '../services/dashboardLinks';
 import { confirmDashboardVoice, discardDashboardRecording, interpretDashboardVoice, type VoiceAction } from '../services/dashboardVoice';
-import { isSpeechActive, reserveSpeech, speakToCompletion } from '../services/speechService';
+import { getSpeechIssue, isSpeechActive, reserveSpeech, speakToCompletion, subscribeSpeech } from '../services/speechService';
 import { ApiError, RequestTimeoutError } from '../services/walklinApi';
 import { observeSpeechBoundary } from '../services/conversation';
 
@@ -48,6 +48,17 @@ function errorMessage(status: number, french: boolean) {
   }
 }
 
+function speechIssueMessage(issue: ReturnType<typeof getSpeechIssue>, french: boolean) {
+  switch (issue) {
+    case 'voice_unavailable': return french ? 'La voix sélectionnée est indisponible. Choisissez une autre voix.' : 'The selected voice is unavailable. Choose another voice.';
+    case 'busy':
+    case 'audio_busy': return french ? 'La lecture audio est occupée. Réessayez ou utilisez les boutons.' : 'Speech is temporarily busy. Try again or use the buttons.';
+    case 'cancelled': return french ? 'La lecture vocale a été interrompue. Utilisez les boutons.' : 'Speech was interrupted. Use the buttons.';
+    case 'timeout': return french ? 'La confirmation vocale a expiré. Utilisez les boutons.' : 'Voice confirmation timed out. Use the buttons.';
+    default: return french ? 'Le service de confirmation vocale est indisponible. Utilisez les boutons.' : 'Voice confirmation service is unavailable. Use the buttons.';
+  }
+}
+
 export function useDashboardVoice(token: string | undefined, requests: DashboardRequest[], french: boolean, voiceEnabled: boolean,
   handsFreeOrAudio: boolean | Audio,
   audioOrDecision: Audio | ((id: string, action: VoiceAction) => void),
@@ -63,6 +74,20 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
   const latest = useRef({ token, requests, voiceEnabled, handsFreeEnabled, audio, onDecision, onAuthLost });
   const [view, setView] = useState<{ id: string; phase: Phase; prompt: string; automatic: boolean } | null>(null);
   const [feedback, setFeedback] = useState('');
+  const [feedbackRequestId, setFeedbackRequestId] = useState<string | null>(null);
+  const feedbackIdRef = useRef<string | null>(null);
+  function showFeedback(requestId: string, message: string) {
+    if (current.current && current.current.request.request_id !== requestId) return;
+    feedbackIdRef.current = requestId;
+    setFeedbackRequestId(requestId);
+    setFeedback(message);
+  }
+  function clearFeedback(requestId?: string) {
+    if (requestId && feedbackIdRef.current !== requestId) return;
+    feedbackIdRef.current = null;
+    setFeedbackRequestId(null);
+    setFeedback('');
+  }
   const beginRef = useRef<(request: DashboardRequest, automatic?: boolean) => void>(() => {});
   useLayoutEffect(() => { latest.current = { token, requests, voiceEnabled, handsFreeEnabled, audio, onDecision, onAuthLost }; },
     [token, requests, voiceEnabled, handsFreeEnabled, audio, onDecision, onAuthLost]);
@@ -97,9 +122,19 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
     return () => { subscription.remove(); if (current.current) releaseRef.current(current.current, false); };
   }, []);
   useEffect(() => {
+    if (typeof subscribeSpeech !== 'function') return undefined;
+    return subscribeSpeech(status => {
+      if ((status === 'speaking' || status === 'idle') && !current.current && feedbackIdRef.current) clearFeedback(feedbackIdRef.current);
+    });
+  }, []);
+  useEffect(() => {
     const run = current.current;
     if (run && (run.token !== token || (run.phase !== 'complete' &&
-        !requests.some(request => request.request_id === run.request.request_id)))) releaseRef.current(run);
+        !requests.some(request => request.request_id === run.request.request_id)))) {
+      clearFeedback(run.request.request_id);
+      releaseRef.current(run);
+    }
+    if (feedbackIdRef.current && !requests.some(request => request.request_id === feedbackIdRef.current)) clearFeedback(feedbackIdRef.current);
   }, [requests, token]);
 
   useEffect(() => {
@@ -118,7 +153,7 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
     const deadline = Math.min(Date.parse(run.request.expires_at), run.challenge?.expiresAt ?? Infinity);
     run.deadline = setTimeout(() => {
       if (current.current !== run) return;
-      setFeedback(run.language === 'fr' ? 'Le délai a expiré.' : 'The voice decision window expired.');
+      showFeedback(run.request.request_id, run.language === 'fr' ? 'Le délai a expiré.' : 'The voice decision window expired.');
       release(run);
     }, Math.max(0, deadline - Date.now()));
   }
@@ -130,10 +165,14 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
     if (latest.current.voiceEnabled) {
       prompted = await speakToCompletion(message, run.language === 'fr' ? 'french' : 'english', run.controller.signal, run.capture.owner);
     }
-    if (run.automatic && !prompted) {
-      setFeedback(run.language === 'fr' ? 'La confirmation vocale est indisponible. Utilisez les boutons.' : 'Voice feedback is unavailable. Use the buttons.');
-      release(run);
-      return;
+    if (!valid(run)) return;
+    if (!prompted) {
+      const issue = typeof getSpeechIssue === 'function' ? getSpeechIssue() : null;
+      showFeedback(run.request.request_id, speechIssueMessage(issue, run.language === 'fr'));
+      if (run.automatic) {
+        release(run);
+        return;
+      }
     }
     if (valid(run)) {
       setPhase(run, 'ready');
@@ -145,12 +184,12 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
     if (!token || current.current || AppState.currentState !== 'active' || !isPendingRequest(request) ||
         !requests.some(item => item.request_id === request.request_id) ||
         (automatic && (!voiceEnabled || !handsFreeEnabled || audio.micPermission !== true))) return;
-    setFeedback('');
+    clearFeedback();
     const capture = audio.reserveRecording(discardDashboardRecording);
     const releaseSpeech = capture && reserveSpeech(capture.owner);
     if (!capture || !releaseSpeech) {
       capture?.release();
-      setFeedback(french ? 'Attendez que l’audio se termine, puis réessayez.' : 'Wait for the current audio to finish, then retry.');
+      showFeedback(request.request_id, french ? 'Attendez que l’audio se termine, puis réessayez.' : 'Wait for the current audio to finish, then retry.');
       return;
     }
     const run: Run = { request, token, language: french ? 'fr' : 'en', controller: new AbortController(),
@@ -177,14 +216,14 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
       const now = Date.now();
       if (!status.isRecording) {
         clearInterval(run.silenceMonitor);
-        setFeedback(run.language === 'fr' ? 'Le microphone s’est arrêté. Réessayez.' : 'The microphone stopped before a command was heard. Try again.');
+        showFeedback(run.request.request_id, run.language === 'fr' ? 'Le microphone s’est arrêté. Réessayez.' : 'The microphone stopped before a command was heard. Try again.');
         release(run);
         return;
       }
       boundary = observeSpeechBoundary(boundary, status.metering, now, { thresholdDb: -42, maxOnsetGapMs: 500 });
       if (boundary.lastSpeech === null && now - startedAt >= 5000) {
         clearInterval(run.silenceMonitor);
-        setFeedback(run.language === 'fr' ? 'Aucune parole détectée. Réessayez.' : 'No speech detected. Try again.');
+        showFeedback(run.request.request_id, run.language === 'fr' ? 'Aucune parole détectée. Réessayez.' : 'No speech detected. Try again.');
         release(run);
       } else if (boundary.lastSpeech !== null && now - boundary.lastSpeech >= 1150) {
         clearInterval(run.silenceMonitor);
@@ -192,7 +231,7 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
       } else if (now - startedAt >= 8000) {
         clearInterval(run.silenceMonitor);
         if (boundary.lastSpeech === null) {
-          setFeedback(run.language === 'fr' ? 'Aucune parole détectée. Réessayez.' : 'No speech detected. Try again.');
+          showFeedback(run.request.request_id, run.language === 'fr' ? 'Aucune parole détectée. Réessayez.' : 'No speech detected. Try again.');
           release(run);
         } else {
           void submit(run.request.request_id);
@@ -204,13 +243,13 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
   async function record(id: string) {
     const run = current.current;
     if (!run || run.request.request_id !== id || run.phase !== 'ready' || !valid(run) || isSpeechActive()) return;
-    setFeedback('');
+    clearFeedback();
     setPhase(run, 'starting');
     const capture = latest.current.audio;
     const started = await capture.startRecording(undefined, () => valid(run), run.capture.owner);
     if (!valid(run)) return;
     if (!started) {
-      setFeedback(run.language === 'fr' ? 'Microphone indisponible. Vérifiez son autorisation ou utilisez les boutons.' :
+      showFeedback(run.request.request_id, run.language === 'fr' ? 'Microphone indisponible. Vérifiez son autorisation ou utilisez les boutons.' :
         'Microphone unavailable. Check its permission or use the buttons.');
       release(run);
       return;
@@ -249,7 +288,7 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
         return;
       }
       if (result.status === 'uncertain') {
-        setFeedback(result.reason === 'mismatched_confirmation'
+        showFeedback(run.request.request_id, result.reason === 'mismatched_confirmation'
           ? (fr ? 'La confirmation ne correspond pas.' : 'The confirmation did not match.')
           : (fr ? 'Commande incertaine. Réessayez ou utilisez les boutons.' : 'The command was unclear. Try again or use the buttons.'));
         release(run);
@@ -261,13 +300,19 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
       const message = result.action === 'approve'
         ? (fr ? `${run.request.dashboard_name} a été autorisé.` : `${run.request.dashboard_name} was approved.`)
         : (fr ? `La demande de ${run.request.dashboard_name} a été refusée.` : `${run.request.dashboard_name} was rejected.`);
-      setFeedback(message);
-      if (latest.current.voiceEnabled) await speakToCompletion(message, fr ? 'french' : 'english', signal, run.capture.owner);
+      showFeedback(run.request.request_id, message);
+      if (latest.current.voiceEnabled) {
+        const played = await speakToCompletion(message, fr ? 'french' : 'english', signal, run.capture.owner);
+        if (!played && current.current === run) {
+          const issue = typeof getSpeechIssue === 'function' ? getSpeechIssue() : null;
+          showFeedback(run.request.request_id, speechIssueMessage(issue, fr));
+        }
+      }
       release(run);
     } catch (error) {
       if (!valid(run)) return;
       const status = error instanceof ApiError ? error.status : error instanceof RequestTimeoutError ? 504 : 0;
-      setFeedback(errorMessage(status, fr));
+      showFeedback(run.request.request_id, errorMessage(status, fr));
       release(run);
       if (status === 401 || status === 403) latest.current.onAuthLost();
     } finally {
@@ -277,8 +322,11 @@ export function useDashboardVoice(token: string | undefined, requests: Dashboard
 
   function cancel(id?: string) {
     const run = current.current;
-    if (run && (!id || run.request.request_id === id)) release(run);
+    if (run && (!id || run.request.request_id === id)) {
+      clearFeedback(run.request.request_id);
+      release(run);
+    } else if (id) clearFeedback(id);
   }
 
-  return { view, feedback, begin, record, submit, cancel };
+  return { view, feedback, feedbackRequestId, begin, record, submit, cancel };
 }

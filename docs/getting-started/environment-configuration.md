@@ -106,12 +106,11 @@ WALKLIN_GEMINI_MODEL=<image-capable model available to your account>
 GEMINI_API_KEY=<server-side secret>
 ```
 
-The account-verified example `gemini-3-flash-preview` has worked during
-development, but model availability is account- and time-dependent. The API
-key stays in the backend environment. A camera image is sent only for a
-request carrying `cloud_consent=true`; Gemini is never a continuous frame
-stream. Local fallback remains available when consent is absent or Gemini
-fails.
+The current configured model is `gemini-3.5-flash-lite`; model availability is
+still account- and time-dependent. The API key stays in the backend
+environment. A camera image is sent only for a request carrying
+`cloud_consent=true`; Gemini is never a continuous frame stream. Local
+fallback remains available when consent is absent or Gemini fails.
 
 ## Client-visible values
 

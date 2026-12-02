@@ -487,7 +487,7 @@ test('mobile requests poll in foreground, announce once, prevent duplicate decis
   } finally { screen.unmount(); }
 });
 
-function dashboardVoiceFixture({ action = 'approve', prompt, denied = false, interpret, confirm } = {}) {
+function dashboardVoiceFixture({ action = 'approve', prompt, denied = false, interpret, confirm, handsFree = false } = {}) {
   const calls = [], listeners = new Set();
   const timers = new Map(); let timerId = 0, clips = 0;
   const request = { request_id: 'request-a', dashboard_name: 'Dashboard A', status: 'pending', expires_at: new Date(Date.now() + 90000).toISOString() };
@@ -498,6 +498,7 @@ function dashboardVoiceFixture({ action = 'approve', prompt, denied = false, int
   const owner = Symbol('audio');
   const challenge = { action, id: 'private-confirmation', expiresAt: Date.now() + 60000 };
   const audio = {
+    micPermission: true,
     reserveRecording: () => ({ owner, release: () => calls.push(['release']) }),
     startRecording: async (_, valid, who) => {
       assert.equal(who, owner); assert.ok(valid()); calls.push(['record']);
@@ -507,7 +508,9 @@ function dashboardVoiceFixture({ action = 'approve', prompt, denied = false, int
     cancelRecording: async () => { calls.push(['cleanup']); },
   };
   const decision = (...args) => calls.push(['decision', ...args]);
-  const args = ['phone-token', [request, other], false, true, audio, decision, () => calls.push(['auth-lost'])];
+  const args = handsFree
+    ? ['phone-token', [request, other], false, true, true, audio, decision, () => calls.push(['auth-lost'])]
+    : ['phone-token', [request, other], false, true, audio, decision, () => calls.push(['auth-lost'])];
   const screen = mount('hooks/useDashboardVoice.ts', 'useDashboardVoice', {
     'react-native': { AppState: app },
     '../services/walklinApi': { ApiError: class extends Error {}, RequestTimeoutError: class extends Error {} },
@@ -536,7 +539,8 @@ function dashboardVoiceFixture({ action = 'approve', prompt, denied = false, int
   }, args, {
     setTimeout(fn, delay) { timers.set(++timerId, { fn, delay }); return timerId; },
     clearTimeout(id) { timers.delete(id); },
-    clearInterval() {},
+    setInterval(fn, delay) { timers.set(++timerId, { fn, delay, interval: true }); return timerId; },
+    clearInterval(id) { timers.delete(id); },
   });
   async function begin(item = request) { screen.current.begin(item); await screen.flush(); }
   async function utterance() { await screen.current.record(request.request_id); await screen.current.submit(request.request_id); await screen.flush(); }
@@ -574,6 +578,24 @@ test('dashboard voice fails closed on ambiguous intent and mismatched confirmati
     assert.equal(f.screen.current.view, null);
     f.screen.unmount();
   }
+});
+
+test('dashboard TTS failure is request-scoped and a successful retry clears its warning', async () => {
+  let attempt = 0;
+  const f = dashboardVoiceFixture({ handsFree: true, prompt: () => ++attempt > 1 });
+  await f.screen.current.begin(f.request, true);
+  await f.screen.flush();
+  assert.match(f.screen.current.feedback, /Voice confirmation service is unavailable/);
+  f.screen.current.cancel(f.request.request_id);
+  await f.screen.flush();
+  assert.equal(f.screen.current.feedback, '');
+
+  await f.screen.current.begin(f.request, true);
+  await f.screen.flush();
+  assert.equal(f.screen.current.feedback, '');
+  assert.equal(f.screen.current.view.phase, 'recording');
+  f.screen.current.cancel(f.request.request_id);
+  f.screen.unmount();
 });
 
 test('dashboard voice transport sends only documented multipart fields and validates request and action', async () => {
@@ -920,7 +942,8 @@ test('speech replay retains the last real spoken message and handles unavailable
   await speech.replayLastSpeech(); assert.equal(spoken.length, 0);
   await speech.speak('Bonjour', 'french'); speech.setSpeechSpeed('slow'); await speech.replayLastSpeech();
   assert.equal(spoken.length, 2); assert.equal(spoken[1].message, 'Bonjour'); assert.equal(spoken[1].options.rate, 0.7);
-  voices = []; await speech.replayLastSpeech(); assert.equal(spoken.length, 2); assert.equal(statuses.at(-1), 'unavailable');
+  voices = []; await speech.replayLastSpeech(); assert.equal(spoken.length, 2); assert.equal(statuses.at(-1), 'unavailable'); assert.equal(speech.getSpeechIssue(), 'voice_unavailable');
+  voices = [{ identifier: 'fr', language: 'fr-FR' }]; await speech.speak('Bonjour encore', 'french'); spoken.at(-1).options.onDone(); assert.equal(speech.getSpeechIssue(), null);
   await speech.stopSpeaking(); assert.equal(statuses.at(-1), 'idle');
 });
 

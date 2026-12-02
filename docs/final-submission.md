@@ -164,9 +164,9 @@ a real cloud inference test:
    response should report `provider=gemini` and `cloud_used=true`; consent-off
    requests must not upload an image to Gemini.
 
-Model availability varies by account and can change. The development-verified
-`gemini-3-flash-preview` is an example only; confirm that it is still available
-to the selected account before testing. Never print the key or camera content.
+Model availability varies by account and can change. The configured development
+model is `gemini-3.5-flash-lite`; confirm that it remains available to the
+selected account before testing. Never print the key or camera content.
 
 ## Verification snapshot and final checklist
 

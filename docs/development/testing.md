@@ -95,7 +95,7 @@ recordings, images, prompts, or transcripts.
 The project has previously demonstrated backend regression coverage,
 Samsung WebRTC/dashboard streaming, PostgreSQL frame persistence, OCR, YOLO,
 Faster-Whisper, and Gemini with the account-available model
-gemini-3-flash-preview. These are dated development snapshots, not a promise
+gemini-3.5-flash-lite. These are dated development snapshots, not a promise
 that a fresh checkout has models, credentials, devices, or network access.
 
 The Stage 8 retention decision is also part of the current safety contract:

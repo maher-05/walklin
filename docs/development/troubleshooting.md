@@ -58,8 +58,8 @@ the matching manager; never kill a PID merely because its port matches.
 ## Gemini and local fallback
 
 - Gemini model unavailable: check that the account exposes the configured
-  image-capable model. gemini-3-flash-preview was verified during development,
-  but availability can change.
+  image-capable model, currently `gemini-3.5-flash-lite`. Availability can
+  change.
 - 503/504: classify as provider unavailable/timeout; inspect sanitized backend
   logs and retry later. Do not log keys, images, or prompts.
 - Local fallback answer: confirm cloud_consent was explicitly true and that

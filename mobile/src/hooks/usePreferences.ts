@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setSpeechSpeed, setSpeechVoice, stopSpeaking, type SpeechSpeed, type SpeechLanguage } from '../services/speechService';
 import type { Language } from '../types/assistant';
@@ -53,13 +53,15 @@ export function usePreferences() {
   function setLanguage(value: Language) { setDirty(true); setLanguageState(value); void stopSpeaking(); }
   function setVoiceFeedback(value: boolean) { setDirty(true); setVoiceState(value); if (!value) void stopSpeaking(); }
   function setSpeed(value: SpeechSpeed) { setDirty(true); setSpeedState(value); setSpeechSpeed(value); void stopSpeaking(); }
-  function setVoice(language: SpeechLanguage, value: string | null) {
+  const setVoice = useCallback((language: SpeechLanguage, value: string | null) => {
     setDirty(true); applySpeechVoice(language, value);
     if (language === 'english') setEnglishVoiceState(value); else setFrenchVoiceState(value);
     void stopSpeaking();
-  }
+  }, []);
+  const setEnglishVoice = useCallback((value: string | null) => setVoice('english', value), [setVoice]);
+  const setFrenchVoice = useCallback((value: string | null) => setVoice('french', value), [setVoice]);
   function setWakeEnabled(value: boolean) { setDirty(true); setWakeState(value); }
   function setProactiveWarnings(value: boolean) { setDirty(true); setProactiveState(value); }
   function setCloudConsent(value: boolean) { cloud.current = value; setDirty(true); setCloudState(value); }
-  return { proactiveWarnings, setProactiveWarnings, cloudConsent, getCloudConsent, setCloudConsent, wakeEnabled, setWakeEnabled, language, setLanguage, voiceFeedbackEnabled, setVoiceFeedback, speechSpeed, setSpeed, englishVoiceId, frenchVoiceId, setEnglishVoice: (value: string | null) => setVoice('english', value), setFrenchVoice: (value: string | null) => setVoice('french', value), loaded, saveFailed };
+  return { proactiveWarnings, setProactiveWarnings, cloudConsent, getCloudConsent, setCloudConsent, wakeEnabled, setWakeEnabled, language, setLanguage, voiceFeedbackEnabled, setVoiceFeedback, speechSpeed, setSpeed, englishVoiceId, frenchVoiceId, setEnglishVoice, setFrenchVoice, loaded, saveFailed };
 }

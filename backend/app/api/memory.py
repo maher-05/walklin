@@ -225,7 +225,8 @@ async def _search(owner: MemoryOwner, body: MemorySearchRequest) -> MemorySearch
             explanation=str(row.get("explanation", "")),
         )
         object_specific_text = bool(result.object_match or result.supporting_object_labels or result.yolo_evidence)
-        if text_request and object_specific_text and not result.associated_ocr_texts:
+        ocr_has_boxes = any(isinstance(item, dict) and item.get("bbox") for item in result.ocr_evidence)
+        if text_request and object_specific_text and ocr_has_boxes and not result.associated_ocr_texts:
             result.status = "uncertain"
             result.verified = False
         results.append(result)
@@ -271,7 +272,8 @@ async def ask_memory(
     if result.status == "confirmed":
         confirmed = next(item for item in result.results if item.status == "confirmed")
         object_specific_text = bool(confirmed.object_match or confirmed.supporting_object_labels or confirmed.yolo_evidence)
-        if text_request and object_specific_text and not confirmed.associated_ocr_texts:
+        ocr_has_boxes = any(isinstance(item, dict) and item.get("bbox") for item in confirmed.ocr_evidence)
+        if text_request and object_specific_text and ocr_has_boxes and not confirmed.associated_ocr_texts:
             answer = (
                 "I found an earlier scene containing the requested object, but I couldn't reliably read the writing."
                 if body.language == "en" else
